@@ -1,0 +1,894 @@
+import { useMemo, useState } from 'react';
+import {
+  FileText,
+  Loader2,
+  Printer,
+  CheckSquare,
+  BookOpen,
+} from 'lucide-react';
+import type { Language, QuestionPaperResult } from '../types';
+import { ReadAloudButton } from '../components/ReadAloudButton';
+
+interface QuestionPaperGeneratorProps {
+  lang: Language;
+}
+
+const PRESETS = [
+  {
+    marks: 20,
+    durationEn: '45 Minutes',
+    durationOr: '୪୫ ମିନିଟ୍',
+    mcqCount: 4,
+    mcqMarks: 1,
+    fillCount: 4,
+    fillMarks: 1,
+    shortCount: 3,
+    shortMarks: 2,
+    longCount: 1,
+    longMarks: 6,
+  },
+  {
+    marks: 30,
+    durationEn: '1 Hour 30 Minutes',
+    durationOr: '୧ ଘଣ୍ଟା ୩୦ ମିନିଟ୍',
+    mcqCount: 5,
+    mcqMarks: 1,
+    fillCount: 5,
+    fillMarks: 1,
+    shortCount: 5,
+    shortMarks: 2,
+    longCount: 2,
+    longMarks: 5,
+  },
+  {
+    marks: 50,
+    durationEn: '2 Hours',
+    durationOr: '୨ ଘଣ୍ଟା',
+    mcqCount: 10,
+    mcqMarks: 1,
+    fillCount: 5,
+    fillMarks: 1,
+    shortCount: 5,
+    shortMarks: 3,
+    longCount: 4,
+    longMarks: 5,
+  },
+  {
+    marks: 80,
+    durationEn: '3 Hours',
+    durationOr: '୩ ଘଣ୍ଟା',
+    mcqCount: 10,
+    mcqMarks: 1,
+    fillCount: 10,
+    fillMarks: 1,
+    shortCount: 10,
+    shortMarks: 3,
+    longCount: 6,
+    longMarks: 5,
+  },
+];
+
+export function QuestionPaperGenerator({ lang }: QuestionPaperGeneratorProps) {
+  const isOr = lang === 'or';
+
+  // Form state
+  const [schoolName, setSchoolName] = useState('Govt. Nodal High School, Sambalpur');
+  const [examTitle, setExamTitle] = useState('Half-Yearly Examination');
+  const [grade, setGrade] = useState('Class 10');
+  const [subject, setSubject] = useState('Science');
+  const [chapter, setChapter] = useState('Light - Reflection and Refraction');
+  const [duration, setDuration] = useState('1 Hour 30 Minutes');
+  const [difficulty, setDifficulty] = useState<'Easy' | 'Standard' | 'Challenging'>('Standard');
+
+  // Question distribution
+  const [mcqCount, setMcqCount] = useState(5);
+  const [mcqMarks, setMcqMarks] = useState(1);
+  const [fillCount, setFillCount] = useState(5);
+  const [fillMarks, setFillMarks] = useState(1);
+  const [shortCount, setShortCount] = useState(5);
+  const [shortMarks, setShortMarks] = useState(2);
+  const [longCount, setLongCount] = useState(2);
+  const [longMarks, setLongMarks] = useState(5);
+
+  const [includeAnswerKeyInPrint, setIncludeAnswerKeyInPrint] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [paper, setPaper] = useState<QuestionPaperResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const totalMarks = useMemo(
+    () =>
+      mcqCount * mcqMarks +
+      fillCount * fillMarks +
+      shortCount * shortMarks +
+      longCount * longMarks,
+    [mcqCount, mcqMarks, fillCount, fillMarks, shortCount, shortMarks, longCount, longMarks]
+  );
+
+  const applyPreset = (preset: (typeof PRESETS)[number]) => {
+    setMcqCount(preset.mcqCount);
+    setMcqMarks(preset.mcqMarks);
+    setFillCount(preset.fillCount);
+    setFillMarks(preset.fillMarks);
+    setShortCount(preset.shortCount);
+    setShortMarks(preset.shortMarks);
+    setLongCount(preset.longCount);
+    setLongMarks(preset.longMarks);
+    setDuration(isOr ? preset.durationOr : preset.durationEn);
+  };
+
+  const handleGenerate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chapter.trim() || totalMarks <= 0) return;
+
+    setGenerating(true);
+    setError(null);
+
+    try {
+      const resp = await fetch('/api/learner/question-paper', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schoolName: schoolName.trim() || 'Govt. Nodal High School',
+          examTitle: examTitle.trim() || 'Unit Examination',
+          grade,
+          subject,
+          chapter: chapter.trim(),
+          duration: duration.trim() || '1 Hour 30 Minutes',
+          difficulty,
+          totalMarks,
+          distribution: {
+            mcqCount,
+            mcqMarks,
+            fillCount,
+            fillMarks,
+            shortCount,
+            shortMarks,
+            longCount,
+            longMarks,
+          },
+          lang,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || 'Failed to generate question paper.');
+      }
+      setPaper(data as QuestionPaperResult);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not generate question paper.');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handlePrintPdf = () => {
+    window.print();
+  };
+
+  // Continuous numbering across sections
+  const sectionOffsets = useMemo(() => {
+    if (!paper) return { mcq: 1, fill: 1, short: 1, long: 1 };
+    const mcqStart = 1;
+    const fillStart = mcqStart + paper.mcqs.length;
+    const shortStart = fillStart + paper.fillBlanks.length;
+    const longStart = shortStart + paper.shortAnswers.length;
+    return { mcq: mcqStart, fill: fillStart, short: shortStart, long: longStart };
+  }, [paper]);
+
+  const paperSpeechSummary = useMemo(() => {
+    if (!paper) return '';
+    const intro = isOr
+      ? `${paper.schoolName}, ${paper.examTitle}। ଶ୍ରେଣୀ: ${paper.grade}, ବିଷୟ: ${paper.subject}, ଅଧ୍ୟାୟ: ${paper.chapter}। ମୋଟ ନମ୍ବର: ${paper.totalMarks}, ସମୟ: ${paper.duration}।`
+      : `${paper.schoolName}, ${paper.examTitle}. ${paper.grade}, ${paper.subject}, Chapter: ${paper.chapter}. Full marks: ${paper.totalMarks}, Time: ${paper.duration}.`;
+    const sampleQs = [
+      ...paper.mcqs.slice(0, 3).map((q) => q.question),
+      ...paper.shortAnswers.slice(0, 2).map((q) => q.question),
+    ].join(' ');
+    return `${intro} ${sampleQs}`;
+  }, [paper, isOr]);
+
+  return (
+    <div className="space-y-6">
+      {/* CONFIGURATION PANEL (Hidden when printing) */}
+      <form
+        onSubmit={handleGenerate}
+        className="no-print print:hidden rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-6"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 pb-4">
+          <div className="space-y-1">
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 flex items-center gap-2">
+              <FileText className="w-6 h-6 text-emerald-800 shrink-0" />
+              <span>
+                {isOr
+                  ? 'ପ୍ରଶ୍ନପତ୍ର ନିର୍ମାତା (Printable A4 PDF)'
+                  : 'Question Paper Generator (Printable A4 PDF)'}
+              </span>
+            </h2>
+            <p className="text-sm text-slate-600">
+              {isOr
+                ? 'ଶ୍ରେଣୀ, ବିଷୟ, ଅଧ୍ୟାୟ ଓ ନମ୍ବର ବିଭାଜନ ବାଛି ଉତ୍ତର ସୂଚୀ (Answer Key) ସହ ପ୍ରିଣ୍ଟ ଯୋଗ୍ୟ ବିଦ୍ୟାଳୟ ପ୍ରଶ୍ନପତ୍ର ତିଆରି କରନ୍ତୁ।'
+                : 'Generate a formal, print-ready A4 school exam paper with a separate Answer Key & Marking Scheme.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span className="text-xs font-semibold text-slate-600">
+              {isOr ? 'ତୁରନ୍ତ ନମ୍ବର ସେଟ୍:' : 'Quick Presets:'}
+            </span>
+            {PRESETS.map((p) => (
+              <button
+                key={p.marks}
+                type="button"
+                onClick={() => applyPreset(p)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-mono-tabular font-bold border transition-colors cursor-pointer min-h-[36px] ${
+                  totalMarks === p.marks
+                    ? 'bg-emerald-800 text-white border-emerald-900'
+                    : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                {p.marks} {isOr ? 'ନଂ' : 'M'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* School & Exam Metadata */}
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+          <div className="sm:col-span-6">
+            <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+              {isOr ? 'ବିଦ୍ୟାଳୟର ନାମ (School Name)' : 'School Name'}
+            </label>
+            <input
+              type="text"
+              value={schoolName}
+              onChange={(e) => setSchoolName(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm sm:text-base text-slate-900 min-h-[46px]"
+              required
+            />
+          </div>
+
+          <div className="sm:col-span-6">
+            <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+              {isOr ? 'ପରୀକ୍ଷାର ନାମ (Exam Title)' : 'Examination Title'}
+            </label>
+            <input
+              type="text"
+              value={examTitle}
+              onChange={(e) => setExamTitle(e.target.value)}
+              placeholder={isOr ? 'ଯଥା: ଅର୍ଦ୍ଧବାର୍ଷିକ ପରୀକ୍ଷା' : 'e.g., Half-Yearly Examination'}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm sm:text-base text-slate-900 min-h-[46px]"
+              required
+            />
+          </div>
+
+          <div className="sm:col-span-3">
+            <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+              {isOr ? 'ଶ୍ରେଣୀ' : 'Class'}
+            </label>
+            <select
+              value={grade}
+              onChange={(e) => setGrade(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm sm:text-base text-slate-900 min-h-[46px]"
+            >
+              {[
+                'Class 5',
+                'Class 6',
+                'Class 7',
+                'Class 8',
+                'Class 9',
+                'Class 10',
+                'Class 11',
+                'Class 12',
+              ].map((cls) => (
+                <option key={cls} value={cls}>
+                  {cls}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-3">
+            <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+              {isOr ? 'ବିଷୟ' : 'Subject'}
+            </label>
+            <select
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm sm:text-base text-slate-900 min-h-[46px]"
+            >
+              {[
+                'Science',
+                'Mathematics',
+                'Social Science',
+                'Geography',
+                'History',
+                'English',
+                'Odia Literature',
+                'Computer Science',
+              ].map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-4">
+            <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+              {isOr ? 'ଅଧ୍ୟାୟ / ବିଷୟବସ୍ତୁ' : 'Chapter / Topic'}
+            </label>
+            <input
+              type="text"
+              value={chapter}
+              onChange={(e) => setChapter(e.target.value)}
+              placeholder={
+                isOr
+                  ? 'ଯଥା: ଆଲୋକ - ପ୍ରତିଫଳନ ଓ ପ୍ରତିସରଣ'
+                  : 'e.g., Light - Reflection and Refraction'
+              }
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm sm:text-base text-slate-900 min-h-[46px]"
+              required
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+              {isOr ? 'ସମୟ (Duration)' : 'Duration'}
+            </label>
+            <input
+              type="text"
+              value={duration}
+              onChange={(e) => setDuration(e.target.value)}
+              placeholder="1 Hr 30 Min"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 min-h-[46px]"
+              required
+            />
+          </div>
+
+          <div className="sm:col-span-12">
+            <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+              {isOr ? 'ପ୍ରଶ୍ନର କଠିନତା ସ୍ତର (Difficulty Level)' : 'Difficulty Level'}
+            </label>
+            <div className="inline-flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-100 border border-slate-200">
+              {(
+                [
+                  { id: 'Easy', en: 'Easy (Foundational)', or: 'ସହଜ (ମୌଳିକ)' },
+                  { id: 'Standard', en: 'Standard (Board Level)', or: 'ମଧ୍ୟମ (ବୋର୍ଡ ସ୍ତର)' },
+                  { id: 'Challenging', en: 'Challenging (HOTS)', or: 'କଠିନ (ଉଚ୍ଚ ସ୍ତର)' },
+                ] as const
+              ).map((level) => {
+                const active = difficulty === level.id;
+                return (
+                  <button
+                    key={level.id}
+                    type="button"
+                    onClick={() => setDifficulty(level.id)}
+                    className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer min-h-[40px] ${
+                      active
+                        ? 'bg-emerald-800 text-white shadow-xs'
+                        : 'text-slate-700 hover:bg-white hover:text-slate-900'
+                    }`}
+                  >
+                    {isOr ? level.or : level.en}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Question Distribution Table */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900">
+              {isOr
+                ? 'ପ୍ରଶ୍ନ ବିଭାଜନ ଓ ନମ୍ବର (Question Distribution)'
+                : 'Question Distribution & Marks Allocation'}
+            </h3>
+            <span className="text-base font-mono-tabular font-bold text-emerald-900">
+              {isOr ? 'ମୋଟ ନମ୍ବର:' : 'Total Full Marks:'} {totalMarks}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {[
+              {
+                label: isOr ? 'ବହୁବିକଳ୍ପ (MCQs)' : 'Section A · MCQs',
+                count: mcqCount,
+                setCount: setMcqCount,
+                marks: mcqMarks,
+                setMarks: setMcqMarks,
+                maxCount: 15,
+              },
+              {
+                label: isOr ? 'ଶୂନ୍ୟସ୍ଥାନ ପୂରଣ (Fill Blanks)' : 'Section B · Fill in Blanks',
+                count: fillCount,
+                setCount: setFillCount,
+                marks: fillMarks,
+                setMarks: setFillMarks,
+                maxCount: 10,
+              },
+              {
+                label: isOr ? 'ସଂକ୍ଷିପ୍ତ ଉତ୍ତର (Short Ans)' : 'Section C · Short Answer',
+                count: shortCount,
+                setCount: setShortCount,
+                marks: shortMarks,
+                setMarks: setShortMarks,
+                maxCount: 10,
+              },
+              {
+                label: isOr ? 'ଦୀର୍ଘ ଉତ୍ତର (Long Ans)' : 'Section D · Long Answer',
+                count: longCount,
+                setCount: setLongCount,
+                marks: longMarks,
+                setMarks: setLongMarks,
+                maxCount: 6,
+              },
+            ].map((item, idx) => (
+              <div
+                key={idx}
+                className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <p className="text-xs font-bold text-slate-900">{item.label}</p>
+                  <span className="text-xs font-mono-tabular font-bold text-emerald-800">
+                    = {item.count * item.marks}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      {isOr ? 'ସଂଖ୍ୟା' : 'Questions'}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={item.maxCount}
+                      value={item.count}
+                      onChange={(e) =>
+                        item.setCount(
+                          Math.max(0, Math.min(item.maxCount, Number(e.target.value) || 0))
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-mono-tabular font-bold min-h-[38px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      {isOr ? 'ନମ୍ବର/ପ୍ରଶ୍ନ' : 'Marks/Q'}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={item.marks}
+                      onChange={(e) =>
+                        item.setMarks(Math.max(1, Math.min(10, Number(e.target.value) || 1)))
+                      }
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-mono-tabular font-bold min-h-[38px]"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="submit"
+            disabled={generating || totalMarks <= 0}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-800 text-white px-6 py-3.5 text-base font-semibold hover:bg-emerald-900 disabled:opacity-50 cursor-pointer min-h-[52px]"
+          >
+            {generating ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin" />
+                <span>
+                  {isOr
+                    ? 'ପ୍ରଶ୍ନପତ୍ର ଓ ଉତ୍ତର ସୂଚୀ ପ୍ରସ୍ତୁତ ହେଉଛି...'
+                    : 'Generating Question Paper & Answer Key...'}
+                </span>
+              </>
+            ) : (
+              <>
+                <FileText className="w-5 h-5" />
+                <span>
+                  {isOr ? 'ପ୍ରଶ୍ନପତ୍ର ତିଆରି କରନ୍ତୁ' : 'Generate Question Paper'}
+                </span>
+              </>
+            )}
+          </button>
+
+          {paper && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={includeAnswerKeyInPrint}
+                  onChange={(e) => setIncludeAnswerKeyInPrint(e.target.checked)}
+                  className="w-4 h-4 rounded accent-emerald-800 cursor-pointer"
+                />
+                <span>
+                  {isOr ? 'ପ୍ରିଣ୍ଟରେ ଉତ୍ତର ସୂଚୀ ଯୋଡ଼ନ୍ତୁ' : 'Include Answer Key in Print'}
+                </span>
+              </label>
+
+              <ReadAloudButton text={paperSpeechSummary} lang={lang} />
+
+              <button
+                type="button"
+                onClick={handlePrintPdf}
+                className="inline-flex items-center gap-2 rounded-xl bg-slate-900 text-white px-5 py-3 text-sm font-semibold hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap min-h-[48px]"
+              >
+                <Printer className="w-4 h-4 shrink-0" />
+                <span>{isOr ? 'ପ୍ରିଣ୍ଟ / PDF ସେଭ୍ କରନ୍ତୁ' : 'Print / Save as PDF'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="rounded-lg border border-red-300 bg-red-50 p-4 text-sm font-medium text-red-900"
+          >
+            {error}
+          </div>
+        )}
+      </form>
+
+      {/* PRINTABLE A4 QUESTION PAPER SHEET */}
+      {paper ? (
+        <article className="print-paper-sheet rounded-2xl border border-slate-300 bg-white p-6 sm:p-10 shadow-sm space-y-8 text-slate-950">
+          {/* Official School Examination Header */}
+          <header className="border-b-2 border-slate-900 pb-4 space-y-3">
+            <div className="text-center space-y-1">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight uppercase text-slate-950">
+                {paper.schoolName}
+              </h1>
+              <p className="text-base sm:text-lg font-bold text-slate-800">{paper.examTitle}</p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-y-2 gap-x-4 border-t border-b border-slate-400 py-2.5 text-sm">
+              <div>
+                <span className="font-bold">{isOr ? 'ଶ୍ରେଣୀ:' : 'Class:'}</span> {paper.grade}
+              </div>
+              <div>
+                <span className="font-bold">{isOr ? 'ବିଷୟ:' : 'Subject:'}</span> {paper.subject}
+              </div>
+              <div>
+                <span className="font-bold">{isOr ? 'ସମୟ:' : 'Time:'}</span> {paper.duration}
+              </div>
+              <div className="sm:text-right font-mono-tabular">
+                <span className="font-sans font-bold">
+                  {isOr ? 'ପୂର୍ଣ୍ଣ ନମ୍ବର:' : 'Full Marks:'}
+                </span>{' '}
+                {paper.totalMarks}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-slate-700">
+              <p>
+                <span className="font-bold text-slate-900">
+                  {isOr ? 'ଅଧ୍ୟାୟ / ବିଷୟବସ୍ତୁ:' : 'Chapter / Topic:'}
+                </span>{' '}
+                {paper.chapter}
+              </p>
+              <p className="font-mono-tabular text-slate-600">
+                {isOr ? 'ନାମ: ______________________  ରୋଲ୍ ନଂ: _______' : 'Name: ______________________   Roll No.: _______'}
+              </p>
+            </div>
+
+            {paper.instructions.length > 0 && (
+              <div className="pt-1 text-xs sm:text-sm">
+                <p className="font-bold text-slate-900 mb-1">
+                  {isOr ? 'ସାଧାରଣ ନିର୍ଦ୍ଦେଶାବଳୀ (General Instructions):' : 'General Instructions:'}
+                </p>
+                <ol className="list-decimal pl-5 space-y-0.5 text-slate-800">
+                  {paper.instructions.map((inst, idx) => (
+                    <li key={idx}>{inst}</li>
+                  ))}
+                </ol>
+              </div>
+            )}
+          </header>
+
+          {/* SECTION A: MCQs */}
+          {paper.mcqs.length > 0 && (
+            <section className="space-y-4">
+              <div className="flex items-baseline justify-between border-b border-slate-300 pb-1.5">
+                <h2 className="text-base sm:text-lg font-bold text-slate-950">
+                  {isOr
+                    ? 'ବିଭାଗ - କ: ବହୁବିକଳ୍ପ ପ୍ରଶ୍ନ (Multiple Choice Questions)'
+                    : 'Section A — Multiple Choice Questions'}
+                </h2>
+                <span className="text-sm font-mono-tabular font-bold text-slate-800">
+                  [{paper.mcqs.length} × {paper.marksPerQuestion.mcq} ={' '}
+                  {paper.mcqs.length * paper.marksPerQuestion.mcq}]
+                </span>
+              </div>
+
+              <div className="space-y-4">
+                {paper.mcqs.map((q, idx) => (
+                  <div key={idx} className="print-avoid-break space-y-1.5">
+                    <div className="flex items-start justify-between gap-4">
+                      <p className="text-sm sm:text-base font-semibold text-slate-950">
+                        <span className="font-mono-tabular mr-2">
+                          Q{sectionOffsets.mcq + idx}.
+                        </span>
+                        {q.question}
+                      </p>
+                      <span className="text-xs font-mono-tabular font-bold text-slate-700 shrink-0">
+                        [{paper.marksPerQuestion.mcq}]
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 pl-7 text-sm text-slate-800">
+                      {q.options.map((opt, oIdx) => (
+                        <p key={oIdx}>
+                          <span className="font-mono-tabular font-semibold mr-1.5">
+                            ({String.fromCharCode(65 + oIdx)})
+                          </span>
+                          {opt}
+                        </p>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* SECTION B: Fill in the Blanks */}
+          {paper.fillBlanks.length > 0 && (
+            <section className="space-y-3.5">
+              <div className="flex items-baseline justify-between border-b border-slate-300 pb-1.5">
+                <h2 className="text-base sm:text-lg font-bold text-slate-950">
+                  {isOr
+                    ? 'ବିଭାଗ - ଖ: ଶୂନ୍ୟସ୍ଥାନ ପୂରଣ କରନ୍ତୁ (Fill in the Blanks)'
+                    : 'Section B — Fill in the Blanks'}
+                </h2>
+                <span className="text-sm font-mono-tabular font-bold text-slate-800">
+                  [{paper.fillBlanks.length} × {paper.marksPerQuestion.fill} ={' '}
+                  {paper.fillBlanks.length * paper.marksPerQuestion.fill}]
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {paper.fillBlanks.map((q, idx) => (
+                  <div
+                    key={idx}
+                    className="print-avoid-break flex items-start justify-between gap-4 text-sm sm:text-base"
+                  >
+                    <p className="text-slate-950">
+                      <span className="font-mono-tabular font-semibold mr-2">
+                        Q{sectionOffsets.fill + idx}.
+                      </span>
+                      {q.question}
+                    </p>
+                    <span className="text-xs font-mono-tabular font-bold text-slate-700 shrink-0">
+                      [{paper.marksPerQuestion.fill}]
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* SECTION C: Short Answer */}
+          {paper.shortAnswers.length > 0 && (
+            <section className="space-y-3.5">
+              <div className="flex items-baseline justify-between border-b border-slate-300 pb-1.5">
+                <h2 className="text-base sm:text-lg font-bold text-slate-950">
+                  {isOr
+                    ? 'ବିଭାଗ - ଗ: ସଂକ୍ଷିପ୍ତ ଉତ୍ତରମୂଳକ ପ୍ରଶ୍ନ (Short Answer Questions)'
+                    : 'Section C — Short Answer Questions'}
+                </h2>
+                <span className="text-sm font-mono-tabular font-bold text-slate-800">
+                  [{paper.shortAnswers.length} × {paper.marksPerQuestion.short} ={' '}
+                  {paper.shortAnswers.length * paper.marksPerQuestion.short}]
+                </span>
+              </div>
+
+              <div className="space-y-3">
+                {paper.shortAnswers.map((q, idx) => (
+                  <div
+                    key={idx}
+                    className="print-avoid-break flex items-start justify-between gap-4 text-sm sm:text-base"
+                  >
+                    <p className="text-slate-950">
+                      <span className="font-mono-tabular font-semibold mr-2">
+                        Q{sectionOffsets.short + idx}.
+                      </span>
+                      {q.question}
+                    </p>
+                    <span className="text-xs font-mono-tabular font-bold text-slate-700 shrink-0">
+                      [{paper.marksPerQuestion.short}]
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* SECTION D: Long Answer */}
+          {paper.longAnswers.length > 0 && (
+            <section className="space-y-3.5">
+              <div className="flex items-baseline justify-between border-b border-slate-300 pb-1.5">
+                <h2 className="text-base sm:text-lg font-bold text-slate-950">
+                  {isOr
+                    ? 'ବିଭାଗ - ଘ: ଦୀର୍ଘ ଉତ୍ତରମୂଳକ ପ୍ରଶ୍ନ (Long Answer Questions)'
+                    : 'Section D — Long Answer Questions'}
+                </h2>
+                <span className="text-sm font-mono-tabular font-bold text-slate-800">
+                  [{paper.longAnswers.length} × {paper.marksPerQuestion.long} ={' '}
+                  {paper.longAnswers.length * paper.marksPerQuestion.long}]
+                </span>
+              </div>
+
+              <div className="space-y-3">
+                {paper.longAnswers.map((q, idx) => (
+                  <div
+                    key={idx}
+                    className="print-avoid-break flex items-start justify-between gap-4 text-sm sm:text-base"
+                  >
+                    <p className="text-slate-950">
+                      <span className="font-mono-tabular font-semibold mr-2">
+                        Q{sectionOffsets.long + idx}.
+                      </span>
+                      {q.question}
+                    </p>
+                    <span className="text-xs font-mono-tabular font-bold text-slate-700 shrink-0">
+                      [{paper.marksPerQuestion.long}]
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <div className="text-center text-xs font-semibold tracking-widest uppercase text-slate-500 pt-2">
+            {isOr ? '— ପ୍ରଶ୍ନପତ୍ର ସମାପ୍ତ —' : '— End of Question Paper —'}
+          </div>
+
+          {/* SEPARATE ANSWER KEY & MARKING SCHEME (Starts on new page when printed) */}
+          <section
+            className={`print-page-break border-t-2 border-dashed border-slate-400 pt-8 space-y-6 ${
+              includeAnswerKeyInPrint ? '' : 'no-print print:hidden'
+            }`}
+          >
+            <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3">
+              <div>
+                <h2 className="text-lg sm:text-xl font-bold text-slate-950 flex items-center gap-2">
+                  <CheckSquare className="w-5 h-5 text-emerald-800 no-print print:hidden shrink-0" />
+                  <span>
+                    {isOr
+                      ? 'ଉତ୍ତର ସୂଚୀ ଓ ମୂଲ୍ୟାଙ୍କନ ଯୋଜନା (Answer Key & Marking Scheme)'
+                      : 'Answer Key & Marking Scheme (For Teacher Use)'}
+                  </span>
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+                  {paper.schoolName} · {paper.grade} · {paper.subject} · {paper.chapter}
+                </p>
+              </div>
+              <span className="font-mono-tabular text-sm font-bold text-slate-900">
+                {paper.totalMarks} {isOr ? 'ନମ୍ବର' : 'Marks'}
+              </span>
+            </div>
+
+            {paper.mcqs.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-sm font-bold uppercase tracking-wide text-slate-800">
+                  {isOr ? 'ବିଭାଗ - କ (MCQs)' : 'Section A — MCQ Answers'}
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm">
+                  {paper.mcqs.map((q, idx) => (
+                    <div
+                      key={idx}
+                      className="print-avoid-break rounded-lg border border-slate-200 bg-slate-50/70 p-2.5"
+                    >
+                      <p className="font-bold text-slate-950">
+                        <span className="font-mono-tabular mr-1.5">
+                          Q{sectionOffsets.mcq + idx}:
+                        </span>
+                        ({q.correctOptionLabel}) {q.answer}
+                      </p>
+                      <p className="text-xs text-slate-600 mt-0.5">{q.explanation}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {paper.fillBlanks.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-sm font-bold uppercase tracking-wide text-slate-800">
+                  {isOr ? 'ବିଭାଗ - ଖ (ଶୂନ୍ୟସ୍ଥାନ)' : 'Section B — Fill in the Blanks'}
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
+                  {paper.fillBlanks.map((q, idx) => (
+                    <p key={idx} className="print-avoid-break text-slate-900">
+                      <span className="font-mono-tabular font-bold mr-1.5">
+                        Q{sectionOffsets.fill + idx}:
+                      </span>
+                      <span className="font-semibold">{q.answer}</span>
+                    </p>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {paper.shortAnswers.length > 0 && (
+              <div className="space-y-3">
+                <h3 className="text-sm font-bold uppercase tracking-wide text-slate-800">
+                  {isOr ? 'ବିଭାଗ - ଗ (ସଂକ୍ଷିପ୍ତ ଉତ୍ତର ମୂଲ୍ୟାଙ୍କନ)' : 'Section C — Short Answer Rubric'}
+                </h3>
+                <div className="space-y-3 text-sm">
+                  {paper.shortAnswers.map((q, idx) => (
+                    <div
+                      key={idx}
+                      className="print-avoid-break rounded-lg border border-slate-200 p-3 space-y-1.5"
+                    >
+                      <p className="font-bold text-slate-950">
+                        <span className="font-mono-tabular mr-1.5">
+                          Q{sectionOffsets.short + idx} [{paper.marksPerQuestion.short}]:
+                        </span>
+                        {q.modelAnswer}
+                      </p>
+                      <ul className="list-disc pl-5 text-xs text-slate-700 space-y-0.5">
+                        {q.markingPoints.map((pt, pIdx) => (
+                          <li key={pIdx}>{pt}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {paper.longAnswers.length > 0 && (
+              <div className="space-y-3">
+                <h3 className="text-sm font-bold uppercase tracking-wide text-slate-800">
+                  {isOr ? 'ବିଭାଗ - ଘ (ଦୀର୍ଘ ଉତ୍ତର ମୂଲ୍ୟାଙ୍କନ)' : 'Section D — Long Answer Rubric'}
+                </h3>
+                <div className="space-y-3 text-sm">
+                  {paper.longAnswers.map((q, idx) => (
+                    <div
+                      key={idx}
+                      className="print-avoid-break rounded-lg border border-slate-200 p-3 space-y-1.5"
+                    >
+                      <p className="font-bold text-slate-950">
+                        <span className="font-mono-tabular mr-1.5">
+                          Q{sectionOffsets.long + idx} [{paper.marksPerQuestion.long}]:
+                        </span>
+                        {q.modelAnswer}
+                      </p>
+                      <ul className="list-disc pl-5 text-xs text-slate-700 space-y-0.5">
+                        {q.markingPoints.map((pt, pIdx) => (
+                          <li key={pIdx}>{pt}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        </article>
+      ) : (
+        <div className="no-print print:hidden rounded-2xl border border-slate-200 bg-white p-10 text-center space-y-3">
+          <BookOpen className="w-10 h-10 text-emerald-800 mx-auto" />
+          <h3 className="text-lg font-bold text-slate-900">
+            {isOr
+              ? 'ପ୍ରିଣ୍ଟ ଯୋଗ୍ୟ A4 ପ୍ରଶ୍ନପତ୍ର ଏଠାରେ ଦେଖାଯିବ'
+              : 'Your Printable A4 Question Paper Preview'}
+          </h3>
+          <p className="text-sm sm:text-base text-slate-600 max-w-lg mx-auto">
+            {isOr
+              ? 'ଉପରେ ବିଦ୍ୟାଳୟ ନାମ, ଶ୍ରେଣୀ, ବିଷୟ ଓ ପ୍ରଶ୍ନ ବିଭାଜନ ବାଛି "ପ୍ରଶ୍ନପତ୍ର ତିଆରି କରନ୍ତୁ" ଦବାନ୍ତୁ — ତୁରନ୍ତ ସରକାରୀ ବିଦ୍ୟାଳୟ ଶୈଳୀରେ A4 ପ୍ରଶ୍ନପତ୍ର ଓ ଉତ୍ତର ସୂଚୀ ମିଳିବ।'
+              : 'Configure your Class, Subject, Chapter, and Question Distribution above, then click Generate Question Paper to create an A4 print-ready exam paper with Answer Key & Marking Scheme.'}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

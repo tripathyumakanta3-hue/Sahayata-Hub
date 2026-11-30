@@ -1,0 +1,262 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: "Plus Jakarta Sans", "Noto Sans Oriya", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    --app-canvas: #eef2f6;
+    --app-surface: #ffffff;
+    --app-ink: #0f172a;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: var(--app-canvas);
+    color: var(--app-ink);
+    line-height: 1.55;
+    overscroll-behavior-y: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4 {
+    text-wrap: balance;
+  }
+
+  button,
+  a,
+  [role="button"],
+  [role="tab"] {
+    touch-action: manipulation;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    &:focus-visible {
+      outline: 3px solid #15803d;
+      outline-offset: 2px;
+    }
+  }
+}
+
+/* Native App Fluid Compositor-Only Transitions */
+@keyframes appViewEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes appSheetSlideUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 28px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes appBackdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.app-view-enter {
+  animation: appViewEnter 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.app-sheet-enter {
+  animation: appSheetSlideUp 230ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.app-backdrop-enter {
+  animation: appBackdropFade 180ms ease-out both;
+}
+
+/* Hide scrollbars cleanly for horizontal native tab scrollers */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Elevated Native App Card Hierarchy across all data clusters */
+.app-shell-main section.bg-white.rounded-2xl,
+.app-shell-main article.bg-white.rounded-2xl,
+.app-shell-main form.bg-white.rounded-2xl,
+.app-shell-main > div div.bg-white.rounded-2xl {
+  box-shadow:
+    0 2px 10px -2px rgba(15, 23, 42, 0.06),
+    0 8px 24px -8px rgba(15, 23, 42, 0.08);
+  border-color: rgba(203, 213, 225, 0.72);
+}
+
+.app-elevated-card {
+  background-color: var(--app-surface);
+  border-radius: 1.25rem;
+  border: 1px solid rgba(203, 213, 225, 0.72);
+  box-shadow:
+    0 2px 10px -2px rgba(15, 23, 42, 0.06),
+    0 8px 24px -8px rgba(15, 23, 42, 0.08);
+}
+
+.app-tactile {
+  transition:
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.app-tactile:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.pb-safe {
+  padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@page {
+  size: A4 portrait;
+  margin: 10mm;
+}
+
+.mdm-pdf-capture-root {
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+@media print {
+  *,
+  *::before,
+  *::after {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    color-adjust: exact !important;
+  }
+
+  html,
+  body {
+    width: 100% !important;
+    max-width: 100% !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 10pt !important;
+    line-height: 1.35 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  main,
+  .app-shell-main {
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .app-shell-main section.bg-white.rounded-2xl,
+  .app-shell-main article.bg-white.rounded-2xl,
+  .app-shell-main form.bg-white.rounded-2xl,
+  .app-shell-main > div div.bg-white.rounded-2xl,
+  .app-elevated-card {
+    box-shadow: none !important;
+  }
+
+  .print-paper-sheet {
+    width: 100% !important;
+    max-width: 100% !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .print-paper-sheet .overflow-x-auto,
+  .mdm-pdf-capture-root .overflow-x-auto {
+    overflow: visible !important;
+    width: 100% !important;
+  }
+
+  .print-paper-sheet table,
+  .mdm-pdf-capture-root table {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    border-collapse: collapse !important;
+  }
+
+  .print-paper-sheet thead,
+  .mdm-pdf-capture-root thead {
+    display: table-header-group;
+  }
+
+  .print-paper-sheet tr,
+  .mdm-pdf-capture-root tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-page-break,
+  .mdm-page-break-before {
+    break-before: page !important;
+    page-break-before: always !important;
+    border-top: none !important;
+    padding-top: 0 !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+}

@@ -1,0 +1,1097 @@
+{
+  "entities": {
+    "TeacherProfile": {
+      "title": "TeacherProfile",
+      "description": "Authenticated teacher profile isolated under their own Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the teacher."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Teacher display name from Google Sign-In."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 180,
+          "description": "Verified teacher email address (PII, owner-only access)."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional Google profile avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "OmrClassSection": {
+      "title": "OmrClassSection",
+      "description": "A school class and section owned by a teacher with configurable 2-5 digit OMR roll format.",
+      "type": "object",
+      "properties": {
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner teacher UID."
+        },
+        "className": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Class name such as Class 10."
+        },
+        "section": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "description": "Section identifier such as A or B."
+        },
+        "academicYear": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Optional academic year such as 2025-26."
+        },
+        "rollDigits": {
+          "type": "integer",
+          "enum": [2, 3, 4, 5],
+          "description": "Number of roll number bubbling grid digits (2, 3, 4, or 5)."
+        },
+        "studentCount": {
+          "type": "integer",
+          "description": "Cached student count in this class roster (0 to 500)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["teacherId", "className", "section", "rollDigits", "studentCount", "createdAt", "updatedAt"]
+    },
+    "OmrRosterStudent": {
+      "title": "OmrRosterStudent",
+      "description": "An individual student record stored inside a teacher's class subcollection.",
+      "type": "object",
+      "properties": {
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner teacher UID."
+        },
+        "classId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent class document ID."
+        },
+        "rollNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10,
+          "pattern": "^[0-9]{1,10}$",
+          "description": "Numeric zero-padded student roll number."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Student full name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["teacherId", "classId", "rollNumber", "name", "createdAt", "updatedAt"]
+    },
+    "OmrScanResult": {
+      "title": "OmrScanResult",
+      "description": "A scanned and strictly graded OMR student result stored under the teacher's UID.",
+      "type": "object",
+      "properties": {
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner teacher UID."
+        },
+        "examId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional linked OmrExam document ID."
+        },
+        "examTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Exam or assessment title."
+        },
+        "examDate": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Optional exam date (YYYY-MM-DD)."
+        },
+        "questionSetCode": {
+          "type": "string",
+          "enum": ["A", "B", "C", "D"],
+          "description": "Question Set Code (A, B, C, or D) detected or selected for grading."
+        },
+        "classSectionId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional matched class section ID."
+        },
+        "classSectionLabel": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional display label for Class & Section."
+        },
+        "rollNumber": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Student roll number."
+        },
+        "detectedRollNumber": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Optically or AI-detected roll number from the sheet."
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Auto-mapped or teacher-entered student name."
+        },
+        "rosterMatchStatus": {
+          "type": "string",
+          "enum": ["MATCHED", "UNMAPPED", "MANUAL"],
+          "description": "Whether the student name was auto-mapped from the saved class roster."
+        },
+        "scanDurationMs": {
+          "type": "number",
+          "description": "Elapsed scan time in milliseconds."
+        },
+        "totalQuestions": {
+          "type": "integer",
+          "description": "Total questions evaluated (1 to 100)."
+        },
+        "correctCount": {
+          "type": "integer",
+          "description": "Number of strictly correct answers."
+        },
+        "incorrectCount": {
+          "type": "integer",
+          "description": "Number of incorrect single-choice answers."
+        },
+        "unattemptedCount": {
+          "type": "integer",
+          "description": "Number of strictly blank questions."
+        },
+        "invalidMultipleCount": {
+          "type": "integer",
+          "description": "Number of invalidated multi-bubble questions."
+        },
+        "graceCount": {
+          "type": "integer",
+          "description": "Number of grace marks awarded."
+        },
+        "score": {
+          "type": "number",
+          "description": "Final tallied score."
+        },
+        "accuracyPercent": {
+          "type": "number",
+          "description": "Accuracy percentage (0 to 100)."
+        },
+        "sheetNotes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Alignment and scan diagnostics notes."
+        },
+        "breakdown": {
+          "type": "array",
+          "description": "Bounded per-question grading breakdown (max 100 entries)."
+        },
+        "scannedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp string when scanned."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "teacherId",
+        "examTitle",
+        "rollNumber",
+        "studentName",
+        "rosterMatchStatus",
+        "scanDurationMs",
+        "totalQuestions",
+        "correctCount",
+        "incorrectCount",
+        "unattemptedCount",
+        "invalidMultipleCount",
+        "graceCount",
+        "score",
+        "accuracyPercent",
+        "breakdown",
+        "scannedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OmrExam": {
+      "title": "OmrExam",
+      "description": "Teacher-managed OMR Examination linked to a Class & Section with 20-100 MCQs and per-set (A-D) Master Answer Keys.",
+      "type": "object",
+      "properties": {
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner teacher UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Exam name such as Unit Test 1 or Half-Yearly."
+        },
+        "examDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Scheduled exam date in YYYY-MM-DD format."
+        },
+        "classSectionId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Linked Class & Section ID."
+        },
+        "classSectionLabel": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Display label for the linked Class & Section."
+        },
+        "questionCount": {
+          "type": "integer",
+          "description": "Number of MCQ questions (20 to 100)."
+        },
+        "rollDigits": {
+          "type": "integer",
+          "enum": [2, 3, 4, 5],
+          "description": "Roll number bubbling grid digit count."
+        },
+        "activeSetCode": {
+          "type": "string",
+          "enum": ["A", "B", "C", "D"],
+          "description": "Currently selected default Question Set Code."
+        },
+        "answerKeys": {
+          "type": "object",
+          "description": "Separate Master Answer Key strings keyed by Question Set Code (A, B, C, D)."
+        },
+        "examGraceQuestions": {
+          "type": "array",
+          "description": "Optional list of question numbers awarded exam-wide +1 grace marks (max 100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "teacherId",
+        "name",
+        "examDate",
+        "classSectionId",
+        "classSectionLabel",
+        "questionCount",
+        "rollDigits",
+        "activeSetCode",
+        "answerKeys",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AttendanceDailyRecord": {
+      "title": "AttendanceDailyRecord",
+      "description": "Daily class-section attendance record with per-student statuses and aggregated attendance rate.",
+      "type": "object",
+      "properties": {
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner teacher UID."
+        },
+        "classId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Class & section document ID."
+        },
+        "grade": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Class/grade name such as Class 10."
+        },
+        "section": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "description": "Section identifier such as A or B."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Attendance date in YYYY-MM-DD format."
+        },
+        "entries": {
+          "type": "array",
+          "description": "Bounded per-student attendance status entries for this class and date (max 500)."
+        },
+        "presentCount": {
+          "type": "integer",
+          "description": "Number of students marked PRESENT."
+        },
+        "absentCount": {
+          "type": "integer",
+          "description": "Number of students marked ABSENT."
+        },
+        "lateCount": {
+          "type": "integer",
+          "description": "Number of students marked LATE."
+        },
+        "excusedCount": {
+          "type": "integer",
+          "description": "Number of students marked EXCUSED."
+        },
+        "totalStudents": {
+          "type": "integer",
+          "description": "Total students recorded for this class on this date."
+        },
+        "attendanceRate": {
+          "type": "number",
+          "description": "Attendance percentage (0 to 100), counting PRESENT and LATE as attended."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "teacherId",
+        "classId",
+        "grade",
+        "section",
+        "date",
+        "entries",
+        "presentCount",
+        "absentCount",
+        "lateCount",
+        "excusedCount",
+        "totalStudents",
+        "attendanceRate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AttendanceFollowUpNotification": {
+      "title": "AttendanceFollowUpNotification",
+      "description": "Automatic or manual follow-up notification queued when a student falls below 75% attendance.",
+      "type": "object",
+      "properties": {
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner teacher UID."
+        },
+        "studentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Student roster ID."
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Student full name."
+        },
+        "rollNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "description": "Student roll number."
+        },
+        "guardianName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional parent or guardian name."
+        },
+        "classId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Class & section ID."
+        },
+        "grade": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Class/grade label."
+        },
+        "section": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "description": "Section identifier."
+        },
+        "attendancePercent": {
+          "type": "number",
+          "description": "Cumulative attendance percentage at time of alert (0 to 100)."
+        },
+        "daysPresent": {
+          "type": "integer",
+          "description": "Days attended in the active rolling window."
+        },
+        "totalDays": {
+          "type": "integer",
+          "description": "Total school days tracked in the active rolling window."
+        },
+        "triggerMode": {
+          "type": "string",
+          "enum": ["AUTO", "MANUAL"],
+          "description": "Whether the follow-up alert was auto-triggered (< 75%) or manually queued."
+        },
+        "channel": {
+          "type": "string",
+          "enum": ["SMS", "WHATSAPP", "IN_APP"],
+          "description": "Follow-up communication channel."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["QUEUED", "SENT", "ACKNOWLEDGED"],
+          "description": "Notification dispatch lifecycle status."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600,
+          "description": "Parent/guardian follow-up alert message."
+        },
+        "triggeredDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Date when the low-attendance alert was triggered (YYYY-MM-DD)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "teacherId",
+        "studentId",
+        "studentName",
+        "rollNumber",
+        "classId",
+        "grade",
+        "section",
+        "attendancePercent",
+        "daysPresent",
+        "totalDays",
+        "triggerMode",
+        "channel",
+        "status",
+        "message",
+        "triggeredDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrafficIncident": {
+      "title": "TrafficIncident",
+      "description": "Citizen or volunteer reported road hazard (accident, roadblock, waterlogging, or fallen tree) with GPS or landmark location.",
+      "type": "object",
+      "properties": {
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner authenticated user UID."
+        },
+        "hazardType": {
+          "type": "string",
+          "enum": ["ACCIDENT", "ROADBLOCK", "WATERLOGGING", "FALLEN_TREE"],
+          "description": "Category of reported road hazard."
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["LOW", "MODERATE", "HIGH", "CRITICAL"],
+          "description": "Severity level of the road incident."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "DISPATCHED", "RESOLVED"],
+          "description": "Current response status of the incident."
+        },
+        "locationLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Road junction, landmark, or address label."
+        },
+        "latitude": {
+          "type": "number",
+          "description": "Optional GPS latitude (-90 to 90)."
+        },
+        "longitude": {
+          "type": "number",
+          "description": "Optional GPS longitude (-180 to 180)."
+        },
+        "reporterRole": {
+          "type": "string",
+          "enum": ["CITIZEN", "VOLUNTEER"],
+          "description": "Role of the person reporting the incident."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Details of traffic disruption or emergency response needed."
+        },
+        "reportedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp when reported."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "teacherId",
+        "hazardType",
+        "severity",
+        "status",
+        "locationLabel",
+        "reporterRole",
+        "description",
+        "reportedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrafficBusRoute": {
+      "title": "TrafficBusRoute",
+      "description": "Saved public transport or school bus route with live arrival status, crowd level, and school zone proximity.",
+      "type": "object",
+      "properties": {
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner authenticated user UID."
+        },
+        "routeCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Short route code such as MO-16 or SB-04."
+        },
+        "routeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the bus route."
+        },
+        "busType": {
+          "type": "string",
+          "enum": ["PUBLIC_BUS", "SCHOOL_BUS"],
+          "description": "Whether this is a city public bus or a school bus."
+        },
+        "origin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Route starting point."
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Route destination."
+        },
+        "nextStop": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Upcoming stop or junction."
+        },
+        "scheduledTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "description": "Scheduled timing window or departure time."
+        },
+        "etaMinutes": {
+          "type": "integer",
+          "description": "Estimated minutes until arrival (0 to 180)."
+        },
+        "arrivalStatus": {
+          "type": "string",
+          "enum": ["ON_TIME", "DELAYED", "CROWDED"],
+          "description": "Current schedule adherence status."
+        },
+        "crowdLevel": {
+          "type": "string",
+          "enum": ["LOW", "MEDIUM", "FULL"],
+          "description": "Live passenger crowd & seat availability indicator."
+        },
+        "seatsAvailable": {
+          "type": "integer",
+          "description": "Estimated open seats remaining (0 to 120)."
+        },
+        "schoolZoneName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional school zone monitored for 500m 20 km/h speed limit alert."
+        },
+        "distanceToSchoolZoneM": {
+          "type": "integer",
+          "description": "Optional distance in meters to the school zone (0 to 10000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "teacherId",
+        "routeCode",
+        "routeName",
+        "busType",
+        "origin",
+        "destination",
+        "nextStop",
+        "scheduledTime",
+        "etaMinutes",
+        "arrivalStatus",
+        "crowdLevel",
+        "seatsAvailable",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SevaUserProfile": {
+      "title": "SevaUserProfile",
+      "description": "Role-registered Seva & Bazaar participant profile (Farmer, Laborer, or Equipment Owner) with village coordinates and operating radius.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["farmer", "laborer", "equipment_owner"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "village": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "operatingRadiusKm": { "type": "integer" },
+        "verified": { "type": "boolean" },
+        "bio": { "type": "string", "maxLength": 300 },
+        "skills": { "type": "array", "description": "Bounded list of up to 12 farm skills." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "role", "name", "village", "phone", "latitude", "longitude", "operatingRadiusKm", "verified", "bio", "createdAt", "updatedAt"]
+    },
+    "SevaLaborJob": {
+      "title": "SevaLaborJob",
+      "description": "Geo-fenced farm labor requirement posted by a Farmer with village GPS coordinates, operating radius, and accepted worker records.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "employerPhone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "village": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "operatingRadiusKm": { "type": "integer" },
+        "taskType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 400 },
+        "workDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "workersNeeded": { "type": "integer" },
+        "dailyWage": { "type": "integer" },
+        "status": { "type": "string", "enum": ["open", "filled", "completed"] },
+        "acceptedWorkers": { "type": "array", "description": "Bounded array of accepted workers (max 25)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "employerId", "employerName", "employerPhone", "village", "latitude", "longitude", "operatingRadiusKm", "taskType", "description", "workDate", "workersNeeded", "dailyWage", "status", "acceptedWorkers", "createdAt", "updatedAt"]
+    },
+    "SevaWorkerAvailability": {
+      "title": "SevaWorkerAvailability",
+      "description": "Geo-located laborer or crew availability card showing skills, daily wage, operating radius, and availability dates.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "workerPhone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "village": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "operatingRadiusKm": { "type": "integer" },
+        "primarySkill": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "teamSize": { "type": "integer" },
+        "expectedWage": { "type": "integer" },
+        "availableFrom": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "availableTo": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "isAvailableNow": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "workerId", "workerName", "workerPhone", "village", "latitude", "longitude", "operatingRadiusKm", "primarySkill", "teamSize", "expectedWage", "availableFrom", "availableTo", "isAvailableNow", "note", "createdAt", "updatedAt"]
+    },
+    "SevaMachineryListing": {
+      "title": "SevaMachineryListing",
+      "description": "Geo-fenced agricultural equipment rental listing (tractor, harvester, thresher, power tiller) with hourly/daily rates and operating service radius.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerPhone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "village": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "operatingRadiusKm": { "type": "integer" },
+        "category": { "type": "string", "enum": ["tractor", "harvester", "thresher", "power_tiller", "sprayer", "transport"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "specs": { "type": "string", "maxLength": 300 },
+        "hourlyRate": { "type": "integer" },
+        "dailyRate": { "type": "integer" },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "availableFrom": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "availableTo": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "blockedDates": { "type": "array", "description": "Bounded list of blocked ISO dates (max 60)." },
+        "available": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "ownerId", "ownerName", "ownerPhone", "village", "latitude", "longitude", "operatingRadiusKm", "category", "title", "specs", "hourlyRate", "dailyRate", "availableFrom", "availableTo", "blockedDates", "available", "createdAt", "updatedAt"]
+    },
+    "SevaMachineryBooking": {
+      "title": "SevaMachineryBooking",
+      "description": "Direct equipment rental booking between a Farmer and Equipment Owner with status lifecycle.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookingCode": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "listingId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "listingTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["tractor", "harvester", "thresher", "power_tiller", "sprayer", "transport"] },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerPhone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "farmerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "farmerPhone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "village": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "bookingDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "rateMode": { "type": "string", "enum": ["hourly", "daily"] },
+        "units": { "type": "integer" },
+        "unitRate": { "type": "integer" },
+        "totalCost": { "type": "integer" },
+        "status": { "type": "string", "enum": ["confirmed", "completed", "cancelled"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "bookingCode", "listingId", "listingTitle", "category", "ownerId", "ownerName", "ownerPhone", "farmerId", "farmerName", "farmerPhone", "village", "bookingDate", "rateMode", "units", "unitRate", "totalCost", "status", "notes", "createdAt", "updatedAt"]
+    },
+    "SevaTrustReview": {
+      "title": "SevaTrustReview",
+      "description": "Immutable mutual community trust rating and review submitted after job or equipment rental completion.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "engagementType": { "type": "string", "enum": ["job", "rental"] },
+        "engagementId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "engagementTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "fromUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUserName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "fromRole": { "type": "string", "enum": ["farmer", "laborer", "equipment_owner"] },
+        "toUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUserName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "toRole": { "type": "string", "enum": ["farmer", "laborer", "equipment_owner"] },
+        "rating": { "type": "integer" },
+        "tags": { "type": "array", "description": "Bounded review tags (max 6)." },
+        "comment": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "engagementType", "engagementId", "engagementTitle", "fromUserId", "fromUserName", "fromRole", "toUserId", "toUserName", "toRole", "rating", "tags", "comment", "createdAt"]
+    },
+    "KaushalProfile": {
+      "title": "KaushalProfile",
+      "description": "Kaushal Hub (General Services) participant profile supporting Service Seeker and Service Provider roles with trade specialty, service radius, daily rate, and portfolio photos.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["seeker", "provider"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "locality": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "serviceRadiusKm": { "type": "integer" },
+        "tradeCategory": { "type": "string", "enum": ["electrical", "plumbing", "mechanical", "home_improvement", "household"] },
+        "tradeSpecialty": { "type": "string", "maxLength": 100 },
+        "dailyRate": { "type": "integer" },
+        "visitFee": { "type": "integer" },
+        "experienceYears": { "type": "integer" },
+        "portfolioPhotos": { "type": "array", "description": "Bounded array of up to 4 portfolio image paths/URLs." },
+        "availableNow": { "type": "boolean" },
+        "verified": { "type": "boolean" },
+        "bio": { "type": "string", "maxLength": 350 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "role", "name", "phone", "locality", "latitude", "longitude", "serviceRadiusKm", "tradeCategory", "tradeSpecialty", "dailyRate", "visitFee", "experienceYears", "portfolioPhotos", "availableNow", "verified", "bio", "createdAt", "updatedAt"]
+    },
+    "KaushalServiceRequest": {
+      "title": "KaushalServiceRequest",
+      "description": "Location-based service booking, quote request, or emergency geo-fenced dispatch posted by a Service Seeker.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestCode": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "requestMode": { "type": "string", "enum": ["direct_booking", "quote_request", "emergency_broadcast"] },
+        "urgency": { "type": "string", "enum": ["emergency", "same_day", "scheduled"] },
+        "seekerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "seekerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "seekerPhone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "locality": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "tradeCategory": { "type": "string", "enum": ["electrical", "plumbing", "mechanical", "home_improvement", "household"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 450 },
+        "preferredDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "assignedProviderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedProviderName": { "type": "string", "maxLength": 120 },
+        "assignedProviderPhone": { "type": "string", "maxLength": 24 },
+        "notifiedProviderIds": { "type": "array", "description": "Bounded list of up to 25 provider IDs notified within geofence." },
+        "estimatedArrivalMins": { "type": "integer" },
+        "quotedAmount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["open", "quoted", "booked", "in_progress", "completed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "requestCode", "requestMode", "urgency", "seekerId", "seekerName", "seekerPhone", "locality", "latitude", "longitude", "tradeCategory", "title", "description", "preferredDate", "notifiedProviderIds", "estimatedArrivalMins", "quotedAmount", "status", "createdAt", "updatedAt"]
+    },
+    "KaushalReview": {
+      "title": "KaushalReview",
+      "description": "Immutable verified customer rating and review for a skilled tradesperson post-completion.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "tradeCategory": { "type": "string", "enum": ["electrical", "plumbing", "mechanical", "home_improvement", "household"] },
+        "fromUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUserName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "toUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUserName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rating": { "type": "integer" },
+        "tags": { "type": "array", "description": "Bounded quality highlight tags (max 6)." },
+        "comment": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "requestId", "requestTitle", "tradeCategory", "fromUserId", "fromUserName", "toUserId", "toUserName", "rating", "tags", "comment", "createdAt"]
+    },
+    "StudyLibraryResource": {
+      "title": "StudyLibraryResource",
+      "description": "Publicly readable, admin-managed multi-format chapter study resource (PPT, Notes, Flashcards, Quiz, Audio Overview, Video Overview) for Classes 6-10.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "enum": ["Class 6", "Class 7", "Class 8", "Class 9", "Class 10"] },
+        "subject": { "type": "string", "enum": ["Science", "Mathematics", "Social Studies", "English", "Odia"] },
+        "chapterName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "resourceType": { "type": "string", "enum": ["ppt", "notes", "flashcards", "quiz", "audio", "video"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 400 },
+        "resourceUrl": { "type": "string", "maxLength": 1000 },
+        "notesMarkdown": { "type": "string", "maxLength": 40000 },
+        "slides": { "type": "array", "description": "Bounded list of up to 30 embedded slides." },
+        "flashcards": { "type": "array", "description": "Bounded list of up to 60 interactive flip cards." },
+        "quizQuestions": { "type": "array", "description": "Bounded list of up to 30 quiz questions." },
+        "audioTranscript": { "type": "string", "maxLength": 12000 },
+        "durationLabel": { "type": "string", "maxLength": 40 },
+        "isPublic": { "type": "boolean" },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "className", "subject", "chapterName", "resourceType", "title", "description", "isPublic", "uploadedByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/teachers/{teacherId}": {
+      "schema": { "$ref": "#/entities/TeacherProfile" },
+      "description": "Private teacher profile document isolated strictly to the signed-in teacher's UID."
+    },
+    "/teachers/{teacherId}/classes/{classId}": {
+      "schema": { "$ref": "#/entities/OmrClassSection" },
+      "description": "Teacher's managed Classes and Sections with configurable 2-5 digit OMR roll grids."
+    },
+    "/teachers/{teacherId}/classes/{classId}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/OmrRosterStudent" },
+      "description": "Student roster subcollection under each Class & Section for automated Roll-to-Name mapping."
+    },
+    "/teachers/{teacherId}/exams/{examId}": {
+      "schema": { "$ref": "#/entities/OmrExam" },
+      "description": "Exam definitions linked to Classes & Sections with 20-100 MCQs and Set A-D Master Answer Keys."
+    },
+    "/teachers/{teacherId}/omrResults/{resultId}": {
+      "schema": { "$ref": "#/entities/OmrScanResult" },
+      "description": "Scanned and graded OMR student results persisted under the logged-in teacher's UID and linked to exams."
+    },
+    "/teachers/{teacherId}/attendanceRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceDailyRecord" },
+      "description": "Daily per-class attendance records for real-time D3 analytics and offline persistence."
+    },
+    "/teachers/{teacherId}/attendanceNotifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AttendanceFollowUpNotification" },
+      "description": "Automated low-attendance (< 75%) follow-up notifications and dispatch logs."
+    },
+    "/teachers/{teacherId}/trafficIncidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/TrafficIncident" },
+      "description": "Reported road accidents, roadblocks, waterlogging, and fallen tree incidents with GPS/landmark metadata."
+    },
+    "/teachers/{teacherId}/trafficBusRoutes/{routeId}": {
+      "schema": { "$ref": "#/entities/TrafficBusRoute" },
+      "description": "Saved public transport and school bus schedules with crowd level and 500m school zone telemetry."
+    },
+    "/teachers/{teacherId}/sevaProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/SevaUserProfile" },
+      "description": "Role-registered Seva & Bazaar Farmer, Laborer, and Equipment Owner profiles with village GPS and operating radius."
+    },
+    "/teachers/{teacherId}/sevaJobs/{jobId}": {
+      "schema": { "$ref": "#/entities/SevaLaborJob" },
+      "description": "Geo-fenced farm labor requirements with accepted worker records and completion status."
+    },
+    "/teachers/{teacherId}/sevaAvailabilities/{availId}": {
+      "schema": { "$ref": "#/entities/SevaWorkerAvailability" },
+      "description": "Nearby laborer availability listings with skills, operating radius, and daily wage."
+    },
+    "/teachers/{teacherId}/sevaMachinery/{machineId}": {
+      "schema": { "$ref": "#/entities/SevaMachineryListing" },
+      "description": "Geo-fenced agricultural equipment listings with hourly/daily rates and availability dates."
+    },
+    "/teachers/{teacherId}/sevaBookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/SevaMachineryBooking" },
+      "description": "Direct equipment rental bookings and completion receipts."
+    },
+    "/teachers/{teacherId}/sevaReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/SevaTrustReview" },
+      "description": "Immutable mutual community trust ratings and reviews post-completion."
+    },
+    "/teachers/{teacherId}/kaushalProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/KaushalProfile" },
+      "description": "Kaushal Hub Service Seeker and skilled Service Provider profiles with trade category, rates, service radius, and portfolio."
+    },
+    "/teachers/{teacherId}/kaushalRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/KaushalServiceRequest" },
+      "description": "Geo-fenced service dispatches, quotes, and direct bookings between customers and tradespeople."
+    },
+    "/teachers/{teacherId}/kaushalReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/KaushalReview" },
+      "description": "Immutable verified customer ratings and reviews for skilled professionals."
+    },
+    "/studyLibraryResources/{resourceId}": {
+      "schema": { "$ref": "#/entities/StudyLibraryResource" },
+      "description": "Admin-managed Smart Study Library multi-format chapter resources publicly readable by students."
+    }
+  }
+}

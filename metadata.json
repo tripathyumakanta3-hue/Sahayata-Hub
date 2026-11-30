@@ -1,0 +1,6 @@
+{
+  "name": "Gramin Sahayak AI (ଗ୍ରାମୀଣ ସହାୟକ AI)",
+  "description": "Bilingual English & Odia AI welfare platform for farmers, students, visually impaired & elderly citizens, weather disaster alerts, and sign language communication.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

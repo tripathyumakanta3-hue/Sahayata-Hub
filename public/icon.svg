@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="96" fill="#0b6133"/>
+  <!-- Radiant golden sun behind hub sprout -->
+  <g fill="#fbcb38">
+    <path d="M256 98 L266 156 L246 156 Z"/>
+    <path d="M214 106 L236 160 L218 165 Z"/>
+    <path d="M298 106 L294 165 L276 160 Z"/>
+    <path d="M174 126 L208 172 L193 181 Z"/>
+    <path d="M338 126 L319 181 L304 172 Z"/>
+    <path d="M140 158 L184 192 L173 204 Z"/>
+    <path d="M372 158 L339 204 L328 192 Z"/>
+    <circle cx="256" cy="248" r="84"/>
+  </g>
+  <!-- Central connected hub sprout -->
+  <g fill="none" stroke="#0b6133" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M256 218 L256 402"/>
+    <circle cx="256" cy="212" r="18" fill="#0b6133"/>
+  </g>
+  <g fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M256 226 L256 404"/>
+    <circle cx="256" cy="212" r="15" fill="#0b6133"/>
+    <path d="M256 296 C214 294 192 268 196 238 C228 238 250 260 256 296 Z" fill="#ffffff"/>
+    <path d="M256 296 C298 294 320 268 316 238 C284 238 262 260 256 296 Z" fill="#ffffff"/>
+  </g>
+  <!-- Sheltering hands -->
+  <path d="M116 214 C116 202 134 202 138 218 L146 270 L158 264 C166 258 178 262 184 270 L226 310 C238 322 244 338 244 358 L244 396 L180 364 C136 340 116 296 116 244 Z" fill="#ffffff"/>
+  <path d="M396 214 C396 202 378 202 374 218 L366 270 L354 264 C346 258 334 262 328 270 L286 310 C274 322 268 338 268 358 L268 396 L332 364 C376 340 396 296 396 244 Z" fill="#ffffff"/>
+</svg>

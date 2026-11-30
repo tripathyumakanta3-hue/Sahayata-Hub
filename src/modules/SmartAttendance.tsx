@@ -1,0 +1,1568 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BellRing,
+  Calendar,
+  Check,
+  CheckCheck,
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  CloudOff,
+  Copy,
+  Download,
+  LogIn,
+  LogOut,
+  Search,
+  Send,
+  Trash2,
+  UserCheck,
+  Users,
+} from 'lucide-react';
+import type {
+  AttendanceDailyRecord,
+  AttendanceFollowUpNotification,
+  AttendanceNotificationChannel,
+  AttendanceStatus,
+  AttendanceStudentEntry,
+  Language,
+  OmrClassSection,
+  StudentAttendanceSummary,
+} from '../types';
+import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
+import { loadLocalClassRosters } from '../utils/omrRosterStore';
+import { subscribeTeacherClassesWithStudents } from '../utils/omrFirestoreService';
+import {
+  buildDailyRecordFromEntries,
+  buildStarterAttendanceRecords,
+  computeDailyTrendSeries,
+  computeSectionBreakdown,
+  computeStudentSummaries,
+  createAutoNotificationRecord,
+  exportAttendanceExcel,
+  filterAttendanceRecords,
+  formatLongDateLabel,
+  getTodayIsoDate,
+  loadLocalAttendanceNotifications,
+  loadLocalAttendanceRecords,
+  LOW_ATTENDANCE_THRESHOLD,
+  makeAttendanceRecordId,
+  makeAutoNotificationId,
+  saveLocalAttendanceNotifications,
+  saveLocalAttendanceRecords,
+  shiftIsoDate,
+} from '../utils/attendanceStore';
+import {
+  deleteAttendanceNotificationFromFirestore,
+  saveAttendanceRecordToFirestore,
+  subscribeTeacherAttendanceNotifications,
+  subscribeTeacherAttendanceRecords,
+  syncAttendanceSeedBatchToFirestore,
+  updateAttendanceNotificationStatusInFirestore,
+  upsertAttendanceNotificationToFirestore,
+} from '../utils/attendanceFirestoreService';
+import {
+  AttendanceBreakdownD3Chart,
+  AttendanceStatusDonutD3Chart,
+  AttendanceTrendD3Chart,
+} from '../components/attendance/AttendanceD3Charts';
+
+interface SmartAttendanceProps {
+  lang: Language;
+}
+
+const STATUS_OPTIONS: Array<{
+  value: AttendanceStatus;
+  shortEn: string;
+  shortOr: string;
+  labelEn: string;
+  labelOr: string;
+  activeClass: string;
+}> = [
+  {
+    value: 'PRESENT',
+    shortEn: 'P',
+    shortOr: 'ଉ',
+    labelEn: 'Present',
+    labelOr: 'ଉପସ୍ଥିତ',
+    activeClass: 'bg-emerald-700 text-white border-emerald-700',
+  },
+  {
+    value: 'LATE',
+    shortEn: 'L',
+    shortOr: 'ବି',
+    labelEn: 'Late',
+    labelOr: 'ବିଳମ୍ବ',
+    activeClass: 'bg-amber-600 text-white border-amber-600',
+  },
+  {
+    value: 'EXCUSED',
+    shortEn: 'E',
+    shortOr: 'ଛୁ',
+    labelEn: 'Excused',
+    labelOr: 'ଛୁଟି',
+    activeClass: 'bg-blue-600 text-white border-blue-600',
+  },
+  {
+    value: 'ABSENT',
+    shortEn: 'A',
+    shortOr: 'ଅ',
+    labelEn: 'Absent',
+    labelOr: 'ଅନୁପସ୍ଥିତ',
+    activeClass: 'bg-rose-600 text-white border-rose-600',
+  },
+];
+
+export function SmartAttendance({ lang }: SmartAttendanceProps) {
+  const isOr = lang === 'or';
+  const { user, authReady, profileReady, isOnline, signingIn, signIn, signOut } = useFirebaseAuth();
+
+  // Class rosters (shared seamlessly with OMR / Teacher Hub)
+  const [rosters, setRosters] = useState<OmrClassSection[]>(() => loadLocalClassRosters());
+  const [records, setRecords] = useState<AttendanceDailyRecord[]>(() =>
+    loadLocalAttendanceRecords(loadLocalClassRosters())
+  );
+  const [notifications, setNotifications] = useState<AttendanceFollowUpNotification[]>(() =>
+    loadLocalAttendanceNotifications()
+  );
+
+  // Cloud sync metadata
+  const [cloudSynced, setCloudSynced] = useState(false);
+  const [cloudHasRecords, setCloudHasRecords] = useState(false);
+  const [syncingStarter, setSyncingStarter] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+
+  // Filters: Date, Rolling Window, Grade, Section
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIsoDate());
+  const [windowDays, setWindowDays] = useState<7 | 14 | 30>(14);
+  const [gradeFilter, setGradeFilter] = useState<string>('ALL');
+  const [sectionFilter, setSectionFilter] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // Operational panel tab
+  const [activePanel, setActivePanel] = useState<'rollcall' | 'followups'>('rollcall');
+
+  // Auto-Follow-Up Engine configuration
+  const [autoFollowUpEnabled, setAutoFollowUpEnabled] = useState<boolean>(true);
+  const [defaultChannel, setDefaultChannel] = useState<AttendanceNotificationChannel>('SMS');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [actionToast, setActionToast] = useState<string | null>(null);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setActionToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setActionToast(null), 3000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  // Subscribe to Teacher's Firestore Rosters, Attendance Records & Notifications when authenticated
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      const localRosters = loadLocalClassRosters();
+      setRosters(localRosters);
+      setRecords(loadLocalAttendanceRecords(localRosters));
+      setNotifications(loadLocalAttendanceNotifications());
+      setCloudSynced(false);
+      setCloudHasRecords(false);
+      return;
+    }
+    if (!profileReady) return;
+
+    const unsubRosters = subscribeTeacherClassesWithStudents(
+      user.uid,
+      (cloudClasses) => {
+        if (cloudClasses.length > 0) {
+          setRosters(cloudClasses);
+        } else {
+          setRosters(loadLocalClassRosters());
+        }
+      },
+      (err) => setSyncNotice(err.message)
+    );
+
+    const unsubRecords = subscribeTeacherAttendanceRecords(
+      user.uid,
+      (cloudRecords) => {
+        setCloudSynced(true);
+        if (cloudRecords.length > 0) {
+          setCloudHasRecords(true);
+          setRecords(cloudRecords);
+          saveLocalAttendanceRecords(cloudRecords);
+        } else {
+          setCloudHasRecords(false);
+          setRecords(loadLocalAttendanceRecords(loadLocalClassRosters()));
+        }
+      },
+      (err) => setSyncNotice(err.message)
+    );
+
+    const unsubNotifs = subscribeTeacherAttendanceNotifications(
+      user.uid,
+      (cloudNotifs) => {
+        if (cloudNotifs.length > 0) {
+          setNotifications(cloudNotifs);
+          saveLocalAttendanceNotifications(cloudNotifs);
+        }
+      },
+      (err) => setSyncNotice(err.message)
+    );
+
+    return () => {
+      unsubRosters();
+      unsubRecords();
+      unsubNotifs();
+    };
+  }, [authReady, user, profileReady]);
+
+  // Unique Grades & matching Sections derived from saved rosters
+  const availableGrades = useMemo(() => {
+    const set = new Set<string>();
+    rosters.forEach((c) => {
+      if (c.className.trim()) set.add(c.className.trim());
+    });
+    records.forEach((r) => {
+      if (r.grade.trim()) set.add(r.grade.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  }, [rosters, records]);
+
+  const availableSections = useMemo(() => {
+    const set = new Set<string>();
+    rosters.forEach((c) => {
+      if (gradeFilter !== 'ALL' && c.className.trim() !== gradeFilter) return;
+      set.add(c.section.trim() || 'A');
+    });
+    records.forEach((r) => {
+      if (gradeFilter !== 'ALL' && r.grade.trim() !== gradeFilter) return;
+      set.add(r.section.trim() || 'A');
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [rosters, records, gradeFilter]);
+
+  // Reset section filter if it's no longer valid for the newly chosen grade
+  useEffect(() => {
+    if (sectionFilter !== 'ALL' && !availableSections.includes(sectionFilter)) {
+      setSectionFilter('ALL');
+    }
+  }, [sectionFilter, availableSections]);
+
+  // Filtered classes matching current Grade + Section filters
+  const filteredClasses = useMemo(() => {
+    return rosters.filter((c) => {
+      if (gradeFilter !== 'ALL' && c.className.trim() !== gradeFilter) return false;
+      if (sectionFilter !== 'ALL' && (c.section.trim() || 'A') !== sectionFilter) return false;
+      return true;
+    });
+  }, [rosters, gradeFilter, sectionFilter]);
+
+  // Window-filtered attendance records for D3 charts & cumulative student analytics
+  const windowRecords = useMemo(
+    () =>
+      filterAttendanceRecords({
+        records,
+        endDate: selectedDate,
+        windowDays,
+        gradeFilter,
+        sectionFilter,
+      }),
+    [records, selectedDate, windowDays, gradeFilter, sectionFilter]
+  );
+
+  // All-classes window records (ignoring grade/section filter) for the Grade/Section comparison bar chart
+  const allSectionsWindowRecords = useMemo(
+    () =>
+      filterAttendanceRecords({
+        records,
+        endDate: selectedDate,
+        windowDays,
+        gradeFilter: 'ALL',
+        sectionFilter: 'ALL',
+      }),
+    [records, selectedDate, windowDays]
+  );
+
+  // Real-Time D3 Data Series
+  const dailyTrendSeries = useMemo(
+    () => computeDailyTrendSeries(windowRecords, lang),
+    [windowRecords, lang]
+  );
+
+  const studentSummaries = useMemo(
+    () =>
+      computeStudentSummaries({
+        rosters,
+        records: windowRecords,
+        gradeFilter,
+        sectionFilter,
+        threshold: LOW_ATTENDANCE_THRESHOLD,
+      }),
+    [rosters, windowRecords, gradeFilter, sectionFilter]
+  );
+
+  const allStudentSummaries = useMemo(
+    () =>
+      computeStudentSummaries({
+        rosters,
+        records: allSectionsWindowRecords,
+        gradeFilter: 'ALL',
+        sectionFilter: 'ALL',
+        threshold: LOW_ATTENDANCE_THRESHOLD,
+      }),
+    [rosters, allSectionsWindowRecords]
+  );
+
+  const sectionBreakdownSeries = useMemo(
+    () => computeSectionBreakdown(allSectionsWindowRecords, allStudentSummaries),
+    [allSectionsWindowRecords, allStudentSummaries]
+  );
+
+  const summaryByStudentKey = useMemo(() => {
+    const map = new Map<string, StudentAttendanceSummary>();
+    studentSummaries.forEach((s) => map.set(`${s.classId}::${s.studentId}`, s));
+    return map;
+  }, [studentSummaries]);
+
+  const flaggedStudents = useMemo(
+    () => studentSummaries.filter((s) => s.isLowAttendance),
+    [studentSummaries]
+  );
+
+  // Selected date totals across filtered classes
+  const selectedDateRecords = useMemo(
+    () => windowRecords.filter((r) => r.date === selectedDate),
+    [windowRecords, selectedDate]
+  );
+
+  const selectedDateTotals = useMemo(() => {
+    let presentCount = 0;
+    let lateCount = 0;
+    let excusedCount = 0;
+    let absentCount = 0;
+    let totalStudents = 0;
+
+    selectedDateRecords.forEach((r) => {
+      presentCount += r.presentCount;
+      lateCount += r.lateCount;
+      excusedCount += r.excusedCount;
+      absentCount += r.absentCount;
+      totalStudents += r.totalStudents;
+    });
+
+    const attended = presentCount + lateCount;
+    const attendanceRate =
+      totalStudents > 0 ? Math.round((attended / totalStudents) * 1000) / 10 : 0;
+
+    return {
+      presentCount,
+      lateCount,
+      excusedCount,
+      absentCount,
+      attended,
+      totalStudents,
+      attendanceRate,
+    };
+  }, [selectedDateRecords]);
+
+  // Rolling period average attendance %
+  const rollingAverageRate = useMemo(() => {
+    let attended = 0;
+    let total = 0;
+    windowRecords.forEach((r) => {
+      attended += r.presentCount + r.lateCount;
+      total += r.totalStudents;
+    });
+    return total > 0 ? Math.round((attended / total) * 1000) / 10 : 0;
+  }, [windowRecords]);
+
+  // Automatic < 75% Follow-Up Notification Queueing Engine
+  useEffect(() => {
+    if (!autoFollowUpEnabled) return;
+    const allFlagged = allStudentSummaries.filter((s) => s.isLowAttendance);
+    if (allFlagged.length === 0) return;
+
+    setNotifications((prev) => {
+      const existingById = new Map(prev.map((n) => [n.id, n]));
+      let changed = false;
+      const next = [...prev];
+      const newlyCreated: AttendanceFollowUpNotification[] = [];
+
+      for (const stu of allFlagged) {
+        const autoId = makeAutoNotificationId(stu.studentId, stu.classId);
+        const existing = existingById.get(autoId);
+        if (!existing) {
+          const created = createAutoNotificationRecord(
+            stu,
+            defaultChannel,
+            selectedDate,
+            lang,
+            'AUTO'
+          );
+          next.unshift(created);
+          existingById.set(autoId, created);
+          newlyCreated.push(created);
+          changed = true;
+        } else if (
+          existing.status === 'QUEUED' &&
+          Math.abs(existing.attendancePercent - stu.attendancePercent) >= 0.2
+        ) {
+          const idx = next.findIndex((n) => n.id === autoId);
+          if (idx >= 0) {
+            const updated: AttendanceFollowUpNotification = {
+              ...existing,
+              attendancePercent: stu.attendancePercent,
+              daysPresent: stu.daysPresent,
+              totalDays: Math.max(1, stu.totalDays),
+              triggeredDate: selectedDate,
+              updatedAt: new Date().toISOString(),
+            };
+            next[idx] = updated;
+            changed = true;
+          }
+        }
+      }
+
+      if (changed) {
+        saveLocalAttendanceNotifications(next);
+        if (user && profileReady && cloudHasRecords && newlyCreated.length > 0) {
+          newlyCreated.forEach((n) => {
+            void upsertAttendanceNotificationToFirestore(user.uid, n).catch(() => {});
+          });
+        }
+        return next;
+      }
+      return prev;
+    });
+  }, [
+    autoFollowUpEnabled,
+    allStudentSummaries,
+    defaultChannel,
+    selectedDate,
+    lang,
+    user,
+    profileReady,
+    cloudHasRecords,
+  ]);
+
+  // Helper: persist a single updated daily class record locally & to Firestore
+  const commitClassRecord = useCallback(
+    (nextRecord: AttendanceDailyRecord) => {
+      setRecords((prev) => {
+        const idx = prev.findIndex((r) => r.id === nextRecord.id);
+        const updated =
+          idx >= 0
+            ? prev.map((r, i) => (i === idx ? nextRecord : r))
+            : [...prev, nextRecord];
+        saveLocalAttendanceRecords(updated);
+        return updated;
+      });
+
+      if (user && profileReady) {
+        void saveAttendanceRecordToFirestore(user.uid, nextRecord).catch((err) => {
+          setSyncNotice(err instanceof Error ? err.message : 'Cloud save deferred offline.');
+        });
+      }
+    },
+    [user, profileReady]
+  );
+
+  // Get or build editable entries for a class on the selected date
+  const getEntriesForClassDate = useCallback(
+    (cls: OmrClassSection, date: string): AttendanceStudentEntry[] => {
+      const recId = makeAttendanceRecordId(cls.id, date);
+      const existing = records.find((r) => r.id === recId || (r.classId === cls.id && r.date === date));
+      const existingStatusMap = new Map(existing?.entries.map((e) => [e.studentId, e.status]) || []);
+
+      return cls.students.map((stu) => ({
+        studentId: stu.id,
+        rollNumber: stu.rollNumber,
+        studentName: stu.name,
+        guardianName: stu.guardianName,
+        status: existingStatusMap.get(stu.id) ?? 'PRESENT',
+      }));
+    },
+    [records]
+  );
+
+  // Toggle single student status on selectedDate -> triggers instant real-time D3 & <75% recalculation
+  const handleMarkStudentStatus = (
+    cls: OmrClassSection,
+    studentId: string,
+    status: AttendanceStatus
+  ) => {
+    const currentEntries = getEntriesForClassDate(cls, selectedDate);
+    const updatedEntries = currentEntries.map((entry) =>
+      entry.studentId === studentId ? { ...entry, status } : entry
+    );
+    const nextRecord = buildDailyRecordFromEntries(cls, selectedDate, updatedEntries);
+    commitClassRecord(nextRecord);
+  };
+
+  // Mark all students in a class as PRESENT for selectedDate
+  const handleMarkClassAllStatus = (cls: OmrClassSection, status: AttendanceStatus) => {
+    const currentEntries = getEntriesForClassDate(cls, selectedDate);
+    const updatedEntries = currentEntries.map((entry) => ({ ...entry, status }));
+    const nextRecord = buildDailyRecordFromEntries(cls, selectedDate, updatedEntries);
+    commitClassRecord(nextRecord);
+    showToast(
+      isOr
+        ? `${cls.className} (ସେକ୍ସନ୍ ${cls.section}) ସବୁ ଛାତ୍ରଙ୍କୁ ଅପଡେଟ୍ କରାଗଲା`
+        : `Updated ${cls.className} · Sec ${cls.section} (${updatedEntries.length} students)`
+    );
+  };
+
+  // Follow-up notification actions
+  const handleUpdateNotificationStatus = (
+    notif: AttendanceFollowUpNotification,
+    status: 'SENT' | 'ACKNOWLEDGED',
+    channelOverride?: AttendanceNotificationChannel
+  ) => {
+    const channel = channelOverride ?? notif.channel;
+    const now = new Date().toISOString();
+    setNotifications((prev) => {
+      const updated = prev.map((n) =>
+        n.id === notif.id ? { ...n, status, channel, updatedAt: now } : n
+      );
+      saveLocalAttendanceNotifications(updated);
+      return updated;
+    });
+
+    if (user && profileReady) {
+      void updateAttendanceNotificationStatusInFirestore(user.uid, notif.id, status, channel).catch(
+        () => {}
+      );
+    }
+
+    showToast(
+      status === 'SENT'
+        ? isOr
+          ? `${notif.studentName} ଙ୍କ ଅଭିଭାବକଙ୍କୁ ${channel} ସତର୍କତା ପଠାଗଲା`
+          : `Dispatched ${channel} follow-up alert for ${notif.studentName}`
+        : isOr
+        ? `${notif.studentName} ଙ୍କ ଫଲୋ-ଅପ୍ ସମାପ୍ତ ଚିହ୍ନିତ ହେଲା`
+        : `Marked ${notif.studentName} follow-up as acknowledged`
+    );
+  };
+
+  const handleSendAllQueued = () => {
+    const queued = filteredNotifications.filter((n) => n.status === 'QUEUED');
+    if (queued.length === 0) return;
+    const queuedIds = new Set(queued.map((n) => n.id));
+    const now = new Date().toISOString();
+
+    setNotifications((prev) => {
+      const updated = prev.map((n) =>
+        queuedIds.has(n.id)
+          ? { ...n, status: 'SENT' as const, channel: defaultChannel, updatedAt: now }
+          : n
+      );
+      saveLocalAttendanceNotifications(updated);
+      return updated;
+    });
+
+    if (user && profileReady) {
+      queued.forEach((n) => {
+        void updateAttendanceNotificationStatusInFirestore(
+          user.uid,
+          n.id,
+          'SENT',
+          defaultChannel
+        ).catch(() => {});
+      });
+    }
+
+    showToast(
+      isOr
+        ? `${queued.length} ଜଣ ଅଭିଭାବକଙ୍କୁ ${defaultChannel} ସତର୍କତା ପଠାଗଲା`
+        : `Dispatched ${queued.length} queued ${defaultChannel} follow-up alerts`
+    );
+  };
+
+  const handleQueueManualFollowUp = (stu: StudentAttendanceSummary) => {
+    const notif = createAutoNotificationRecord(stu, defaultChannel, selectedDate, lang, 'MANUAL');
+    setNotifications((prev) => {
+      const updated = [notif, ...prev];
+      saveLocalAttendanceNotifications(updated);
+      return updated;
+    });
+    if (user && profileReady) {
+      void upsertAttendanceNotificationToFirestore(user.uid, notif).catch(() => {});
+    }
+    showToast(
+      isOr
+        ? `${stu.studentName} ଙ୍କ ପାଇଁ ଫଲୋ-ଅପ୍ ସତର୍କତା ଯୋଡ଼ାଗଲା`
+        : `Queued follow-up alert for ${stu.studentName}`
+    );
+  };
+
+  const handleDeleteNotification = (notifId: string) => {
+    setNotifications((prev) => {
+      const updated = prev.filter((n) => n.id !== notifId);
+      saveLocalAttendanceNotifications(updated);
+      return updated;
+    });
+    if (user && profileReady) {
+      void deleteAttendanceNotificationFromFirestore(user.uid, notifId).catch(() => {});
+    }
+  };
+
+  const handleCopyMessage = async (notif: AttendanceFollowUpNotification) => {
+    try {
+      await navigator.clipboard.writeText(notif.message);
+      setCopiedId(notif.id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === notif.id ? null : prev)), 2000);
+    } catch {
+      showToast(isOr ? 'କପି ହୋଇପାରିଲା ନାହିଁ' : 'Could not access clipboard');
+    }
+  };
+
+  const handleSyncStarterToCloud = async () => {
+    if (!user || !profileReady) return;
+    setSyncingStarter(true);
+    setSyncNotice(null);
+    try {
+      const seedRecords = records.length > 0 ? records : buildStarterAttendanceRecords(rosters);
+      await syncAttendanceSeedBatchToFirestore(
+        user.uid,
+        seedRecords,
+        notifications,
+        new Set(),
+        new Set()
+      );
+      setCloudHasRecords(true);
+      showToast(
+        isOr
+          ? 'ସମସ୍ତ ଉପସ୍ଥାନ ତଥ୍ୟ କ୍ଲାଉଡ୍‌ରେ ସୁରକ୍ଷିତ ଭାବେ ସିଙ୍କ୍ ହେଲା'
+          : 'Synced attendance history & alerts to your cloud account'
+      );
+    } catch (err) {
+      setSyncNotice(err instanceof Error ? err.message : 'Cloud sync failed.');
+    } finally {
+      setSyncingStarter(false);
+    }
+  };
+
+  // Filtered notifications matching current Grade + Section
+  const filteredNotifications = useMemo(() => {
+    return notifications.filter((n) => {
+      if (gradeFilter !== 'ALL' && n.grade !== gradeFilter) return false;
+      if (sectionFilter !== 'ALL' && n.section !== sectionFilter) return false;
+      return true;
+    });
+  }, [notifications, gradeFilter, sectionFilter]);
+
+  const queuedNotifCount = useMemo(
+    () => filteredNotifications.filter((n) => n.status === 'QUEUED').length,
+    [filteredNotifications]
+  );
+
+  const handleSelectSectionFromChart = useCallback((grade: string, section: string) => {
+    setGradeFilter((prevGrade) => {
+      if (prevGrade === grade) {
+        setSectionFilter((prevSec) => {
+          if (prevSec === section) {
+            return 'ALL';
+          }
+          return section;
+        });
+        return prevGrade === grade && sectionFilter === section ? 'ALL' : grade;
+      }
+      setSectionFilter(section);
+      return grade;
+    });
+  }, [sectionFilter]);
+
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+
+  return (
+    <div className="space-y-5">
+      {/* TOP HEADER & TEACHER CLOUD SYNC STRIP */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2.5">
+              <UserCheck className="w-6 h-6 text-emerald-700 shrink-0" />
+              <span>{isOr ? 'ଦୈନିକ ସ୍ମାର୍ଟ ଉପସ୍ଥାନ ଡ୍ୟାଶବୋର୍ଡ' : 'Daily Smart Attendance'}</span>
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+              {isOr
+                ? 'ରିଅଲ୍-ଟାଇମ୍ D3 ଚାର୍ଟ, ତାରିଖ/ଶ୍ରେଣୀ/ସେକ୍ସନ୍ ଫିଲ୍ଟର୍ ଏବଂ 75% ରୁ କମ୍ ଉପସ୍ଥାନ ପାଇଁ ସ୍ୱୟଂଚାଳିତ ଫଲୋ-ଅପ୍ ସତର୍କତା।'
+                : 'Real-time D3 attendance analytics with date, grade & section filters and automatic <75% follow-up alerts.'}
+            </p>
+          </div>
+
+          {/* Auth & Sync Actions */}
+          <div className="flex flex-wrap items-center gap-2">
+            {user ? (
+              <>
+                <div className="text-xs text-slate-600 mr-1 flex items-center gap-1.5 font-medium">
+                  {isOnline ? (
+                    <Cloud className="w-4 h-4 text-emerald-700 shrink-0" />
+                  ) : (
+                    <CloudOff className="w-4 h-4 text-amber-600 shrink-0" />
+                  )}
+                  <span className="truncate max-w-[160px] font-semibold text-slate-800">
+                    {user.displayName || user.email}
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span>
+                    {!isOnline
+                      ? isOr
+                        ? 'ଅଫଲାଇନ୍ କ୍ୟାଶ୍'
+                        : 'Offline Cache'
+                      : cloudSynced && cloudHasRecords
+                      ? isOr
+                        ? 'କ୍ଲାଉଡ୍ ସିଙ୍କ୍'
+                        : 'Cloud Synced'
+                      : isOr
+                      ? 'ସ୍ଥାନୀୟ ତଥ୍ୟ'
+                      : 'Local Ready'}
+                  </span>
+                </div>
+
+                {!cloudHasRecords && cloudSynced && (
+                  <button
+                    type="button"
+                    disabled={syncingStarter}
+                    onClick={() => void handleSyncStarterToCloud()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+                  >
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {syncingStarter
+                        ? isOr
+                          ? 'ସିଙ୍କ୍ ହେଉଛି...'
+                          : 'Syncing...'
+                        : isOr
+                        ? 'କ୍ଲାଉଡ୍‌ରେ ସିଙ୍କ୍ କରନ୍ତୁ'
+                        : 'Sync to Cloud'}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void signOut()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 text-xs font-semibold cursor-pointer min-h-[40px]"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isOr ? 'ସାଇନ୍ ଆଉଟ୍' : 'Sign Out'}</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={() => void signIn()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+              >
+                <LogIn className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span>
+                  {signingIn
+                    ? isOr
+                      ? 'ସାଇନ୍ ଇନ୍ ହେଉଛି...'
+                      : 'Signing in...'
+                    : isOr
+                    ? 'Google କ୍ଲାଉଡ୍ ସିଙ୍କ୍'
+                    : 'Sign In for Cloud Sync'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                exportAttendanceExcel({
+                  records: windowRecords,
+                  studentSummaries,
+                  notifications: filteredNotifications,
+                  selectedDate,
+                  gradeFilter,
+                  sectionFilter,
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>{isOr ? 'ଏକ୍ସେଲ୍ ରିପୋର୍ଟ' : 'Export Excel'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* FILTER TOOLBAR: DATE · TREND WINDOW · GRADE · SECTION */}
+        <div className="pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+          {/* Date Picker with Prev / Today / Next */}
+          <div className="lg:col-span-4 space-y-1">
+            <label className="block text-xs font-bold text-slate-600">
+              {isOr ? 'ତାରିଖ ବାଛନ୍ତୁ' : 'Attendance Date'}
+            </label>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Previous day"
+                onClick={() => setSelectedDate((d) => shiftIsoDate(d, -1))}
+                className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 w-11 h-11 shrink-0 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="relative flex-1">
+                <Calendar className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="date"
+                  value={selectedDate}
+                  max={getTodayIsoDate()}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedDate(e.target.value);
+                  }}
+                  aria-label="Select attendance date"
+                  className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2.5 text-sm font-mono-tabular font-semibold text-slate-900 min-h-[44px]"
+                />
+              </div>
+              <button
+                type="button"
+                aria-label="Next day"
+                disabled={selectedDate >= getTodayIsoDate()}
+                onClick={() => setSelectedDate((d) => shiftIsoDate(d, 1))}
+                className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 w-11 h-11 shrink-0 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              {selectedDate !== getTodayIsoDate() && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(getTodayIsoDate())}
+                  className="rounded-xl border border-emerald-700/30 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-3 text-xs font-bold min-h-[44px] cursor-pointer whitespace-nowrap"
+                >
+                  {isOr ? 'ଆଜି' : 'Today'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Grade Filter */}
+          <div className="lg:col-span-3 space-y-1">
+            <label className="block text-xs font-bold text-slate-600">
+              {isOr ? 'ଶ୍ରେଣୀ (Grade)' : 'Grade / Class'}
+            </label>
+            <select
+              value={gradeFilter}
+              onChange={(e) => setGradeFilter(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 min-h-[44px]"
+            >
+              <option value="ALL">{isOr ? 'ସମସ୍ତ ଶ୍ରେଣୀ' : 'All Grades'}</option>
+              {availableGrades.map((g) => (
+                <option key={g} value={g}>
+                  {g}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Section Filter */}
+          <div className="lg:col-span-2 space-y-1">
+            <label className="block text-xs font-bold text-slate-600">
+              {isOr ? 'ସେକ୍ସନ୍ (Section)' : 'Section'}
+            </label>
+            <select
+              value={sectionFilter}
+              onChange={(e) => setSectionFilter(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 min-h-[44px]"
+            >
+              <option value="ALL">{isOr ? 'ସମସ୍ତ ସେକ୍ସନ୍' : 'All Sections'}</option>
+              {availableSections.map((sec) => (
+                <option key={sec} value={sec}>
+                  {isOr ? `ସେକ୍ସନ୍ ${sec}` : `Section ${sec}`}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Rolling Trend Range Selector */}
+          <div className="lg:col-span-3 space-y-1">
+            <label className="block text-xs font-bold text-slate-600">
+              {isOr ? 'ଧାରା ଅବଧି (Trend)' : 'Trend Window'}
+            </label>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 min-h-[44px]">
+              {([7, 14, 30] as const).map((days) => {
+                const active = windowDays === days;
+                return (
+                  <button
+                    key={days}
+                    type="button"
+                    onClick={() => setWindowDays(days)}
+                    className={`rounded-lg text-xs font-bold font-mono-tabular transition-colors cursor-pointer min-h-[34px] ${
+                      active
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {days}D
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {(syncNotice || actionToast) && (
+          <div
+            className={`rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 ${
+              syncNotice
+                ? 'bg-amber-50 border border-amber-200 text-amber-900'
+                : 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+            }`}
+          >
+            <span>{syncNotice || actionToast}</span>
+            {syncNotice && (
+              <button
+                type="button"
+                onClick={() => setSyncNotice(null)}
+                className="text-xs font-bold underline cursor-pointer"
+              >
+                {isOr ? 'ବନ୍ଦ' : 'Dismiss'}
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 4-COLUMN KPI SUMMARY STRIP */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold text-slate-500">
+            {isOr ? 'ବଛା ତାରିଖ ଉପସ୍ଥାନ' : 'Selected Date Rate'}
+          </p>
+          <p
+            className={`text-2xl sm:text-3xl font-extrabold font-mono-tabular mt-1 ${
+              selectedDateTotals.totalStudents === 0
+                ? 'text-slate-400'
+                : selectedDateTotals.attendanceRate < LOW_ATTENDANCE_THRESHOLD
+                ? 'text-rose-600'
+                : selectedDateTotals.attendanceRate < 85
+                ? 'text-amber-600'
+                : 'text-emerald-700'
+            }`}
+          >
+            {selectedDateTotals.totalStudents > 0
+              ? `${selectedDateTotals.attendanceRate.toFixed(1)}%`
+              : '--'}
+          </p>
+          <p className="text-xs text-slate-500 mt-1 truncate">
+            {formatLongDateLabel(selectedDate, lang)}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold text-slate-500">
+            {isOr ? 'ଉପସ୍ଥିତ / ମୋଟ ଛାତ୍ର' : 'Attended Today'}
+          </p>
+          <p className="text-2xl sm:text-3xl font-extrabold font-mono-tabular text-slate-900 mt-1">
+            {selectedDateTotals.attended}
+            <span className="text-base font-semibold text-slate-400">
+              {' '}
+              / {selectedDateTotals.totalStudents}
+            </span>
+          </p>
+          <p className="text-xs text-slate-500 mt-1 font-mono-tabular">
+            {selectedDateTotals.absentCount} {isOr ? 'ଅନୁପସ୍ଥିତ' : 'absent'} ·{' '}
+            {selectedDateTotals.lateCount} {isOr ? 'ବିଳମ୍ବ' : 'late'}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold text-slate-500">
+            {isOr ? `${windowDays} ଦିନ ହାରାହାରି` : `${windowDays}-Day Rolling Avg`}
+          </p>
+          <p
+            className={`text-2xl sm:text-3xl font-extrabold font-mono-tabular mt-1 ${
+              rollingAverageRate < LOW_ATTENDANCE_THRESHOLD
+                ? 'text-rose-600'
+                : rollingAverageRate < 85
+                ? 'text-amber-600'
+                : 'text-emerald-700'
+            }`}
+          >
+            {dailyTrendSeries.length > 0 ? `${rollingAverageRate.toFixed(1)}%` : '--'}
+          </p>
+          <p className="text-xs text-slate-500 mt-1 font-mono-tabular">
+            {dailyTrendSeries.length} {isOr ? 'ବିଦ୍ୟାଳୟ ଦିବସ' : 'school days tracked'}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setActivePanel('followups')}
+          className={`text-left rounded-2xl border p-4 transition-colors cursor-pointer ${
+            flaggedStudents.length > 0
+              ? 'border-rose-300 bg-rose-50/70 hover:bg-rose-50'
+              : 'border-slate-200 bg-white hover:bg-slate-50'
+          }`}
+        >
+          <p className="text-xs font-semibold text-rose-800 flex items-center justify-between gap-1">
+            <span>{isOr ? '75% ରୁ କମ୍ (ସତର୍କତା)' : 'Flagged Below 75%'}</span>
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+          </p>
+          <p className="text-2xl sm:text-3xl font-extrabold font-mono-tabular text-rose-700 mt-1">
+            {flaggedStudents.length}
+          </p>
+          <p className="text-xs text-rose-800/80 mt-1 font-medium">
+            {queuedNotifCount > 0
+              ? isOr
+                ? `${queuedNotifCount} ଟି ଅଟୋ-ସତର୍କତା ପଠାଇବାକୁ ବାକି`
+                : `${queuedNotifCount} auto-alerts queued · View`
+              : isOr
+              ? 'ଫଲୋ-ଅପ୍ କେନ୍ଦ୍ର ଦେଖନ୍ତୁ'
+              : 'Open follow-up center'}
+          </p>
+        </button>
+      </section>
+
+      {/* REAL-TIME D3 CHARTS GRID */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Primary D3 Multi-Day Attendance Trend Chart */}
+        <div className="lg:col-span-8 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                {isOr ? 'ରିଅଲ୍-ଟାଇମ୍ ଉପସ୍ଥାନ ଧାରା (D3)' : 'Real-Time Attendance Trend'}
+              </h3>
+              <p className="text-xs text-slate-500">
+                {isOr
+                  ? 'ଯେକୌଣସି ତାରିଖ ବିନ୍ଦୁରେ କ୍ଲିକ୍ କରି ସେହି ଦିନର ରୋଲ୍ କଲ୍ ଦେଖନ୍ତୁ · ଲାଲ୍ ରେଖା = 75% ସୀମା'
+                  : 'Click any date point to inspect roll call · Dashed red line marks the 75% alert threshold'}
+              </p>
+            </div>
+            <span className="text-xs font-mono-tabular font-semibold text-slate-500">
+              {gradeFilter === 'ALL' ? (isOr ? 'ସମସ୍ତ ଶ୍ରେଣୀ' : 'All Grades') : gradeFilter} ·{' '}
+              {sectionFilter === 'ALL'
+                ? isOr
+                  ? 'ସମସ୍ତ ସେକ୍ସନ୍'
+                  : 'All Sections'
+                : `Sec ${sectionFilter}`}
+            </span>
+          </div>
+
+          <AttendanceTrendD3Chart
+            data={dailyTrendSeries}
+            selectedDate={selectedDate}
+            threshold={LOW_ATTENDANCE_THRESHOLD}
+            lang={lang}
+            onSelectDate={(iso) => setSelectedDate(iso)}
+          />
+        </div>
+
+        {/* Right Column: Selected Date D3 Donut + Grade/Section D3 Bar Breakdown */}
+        <div className="lg:col-span-4 space-y-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                {isOr ? 'ବଛା ଦିନର ବିଭାଜନ' : 'Selected Date Breakdown'}
+              </h3>
+              <span className="text-xs font-mono-tabular text-slate-500">{selectedDate}</span>
+            </div>
+            <AttendanceStatusDonutD3Chart
+              presentCount={selectedDateTotals.presentCount}
+              lateCount={selectedDateTotals.lateCount}
+              excusedCount={selectedDateTotals.excusedCount}
+              absentCount={selectedDateTotals.absentCount}
+              attendanceRate={selectedDateTotals.attendanceRate}
+              threshold={LOW_ATTENDANCE_THRESHOLD}
+              lang={lang}
+            />
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                {isOr ? 'ଶ୍ରେଣୀ ଓ ସେକ୍ସନ୍ ତୁଳନା' : 'By Grade & Section'}
+              </h3>
+              <span className="text-[11px] text-slate-500">
+                {isOr ? 'ଫିଲ୍ଟର୍ ପାଇଁ କ୍ଲିକ୍ କରନ୍ତୁ' : 'Click bar to filter'}
+              </span>
+            </div>
+            <AttendanceBreakdownD3Chart
+              data={sectionBreakdownSeries}
+              activeGrade={gradeFilter}
+              activeSection={sectionFilter}
+              threshold={LOW_ATTENDANCE_THRESHOLD}
+              lang={lang}
+              onSelectClass={handleSelectSectionFromChart}
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* OPERATIONAL SWITCHER: DAILY ROLL CALL vs. LOW ATTENDANCE (<75%) AUTO FOLLOW-UP */}
+      <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActivePanel('rollcall')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold cursor-pointer min-h-[44px] transition-colors ${
+                activePanel === 'rollcall'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Users className="w-4 h-4 shrink-0" />
+              <span>{isOr ? 'ଦୈନିକ ରୋଲ୍ କଲ୍' : 'Daily Roll Call'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActivePanel('followups')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold cursor-pointer min-h-[44px] transition-colors ${
+                activePanel === 'followups'
+                  ? 'bg-rose-700 text-white'
+                  : 'bg-white border border-rose-300 text-rose-800 hover:bg-rose-50'
+              }`}
+            >
+              <BellRing className="w-4 h-4 shrink-0" />
+              <span>
+                {isOr
+                  ? `<75% ଫଲୋ-ଅପ୍ (${flaggedStudents.length})`
+                  : `<75% Follow-Ups (${flaggedStudents.length})`}
+              </span>
+            </button>
+          </div>
+
+          {activePanel === 'rollcall' && (
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={isOr ? 'ନାମ କିମ୍ବା ରୋଲ୍ ଖୋଜନ୍ତୁ...' : 'Search student or roll...'}
+                className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900 min-h-[42px]"
+              />
+            </div>
+          )}
+        </div>
+
+        {/* PANEL A: INTERACTIVE DAILY ROLL CALL SHEET */}
+        {activePanel === 'rollcall' && (
+          <div className="divide-y divide-slate-200">
+            {filteredClasses.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                {isOr
+                  ? 'ଏହି ଫିଲ୍ଟର୍ ପାଇଁ କୌଣସି ଶ୍ରେଣୀ ରୋଷ୍ଟର୍ ମିଳିଲା ନାହିଁ।'
+                  : 'No class rosters match the active grade and section filter.'}
+              </div>
+            ) : (
+              filteredClasses.map((cls) => {
+                const entries = getEntriesForClassDate(cls, selectedDate);
+                const visibleEntries = normalizedSearch
+                  ? entries.filter(
+                      (e) =>
+                        e.studentName.toLowerCase().includes(normalizedSearch) ||
+                        e.rollNumber.toLowerCase().includes(normalizedSearch)
+                    )
+                  : entries;
+
+                const classRec = buildDailyRecordFromEntries(cls, selectedDate, entries);
+
+                return (
+                  <div key={cls.id} className="p-4 sm:p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-base font-bold text-slate-900">
+                          {cls.className} · {isOr ? `ସେକ୍ସନ୍ ${cls.section}` : `Section ${cls.section}`}
+                        </h4>
+                        <p className="text-xs text-slate-500 font-mono-tabular">
+                          {classRec.presentCount + classRec.lateCount}/{classRec.totalStudents}{' '}
+                          {isOr ? 'ଉପସ୍ଥିତ' : 'attended'} ({classRec.attendanceRate.toFixed(1)}%) ·{' '}
+                          {selectedDate}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleMarkClassAllStatus(cls, 'PRESENT')}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-700/30 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+                        >
+                          <CheckCheck className="w-4 h-4 shrink-0" />
+                          <span>{isOr ? 'ସମସ୍ତଙ୍କୁ ଉପସ୍ଥିତ' : 'Mark All Present'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                            <th className="py-2 pr-3 w-16">{isOr ? 'ରୋଲ୍' : 'Roll'}</th>
+                            <th className="py-2 pr-3">{isOr ? 'ଛାତ୍ର / ଛାତ୍ରୀ' : 'Student'}</th>
+                            <th className="py-2 pr-3 text-right w-28">
+                              {isOr ? `${windowDays}D ହାର` : `${windowDays}D Rate`}
+                            </th>
+                            <th className="py-2 text-right min-w-[208px]">
+                              {isOr ? 'ଆଜିର ସ୍ଥିତି' : 'Mark Status'}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-sm">
+                          {visibleEntries.map((entry) => {
+                            const stuSummary = summaryByStudentKey.get(
+                              `${cls.id}::${entry.studentId}`
+                            );
+                            const pct = stuSummary?.attendancePercent ?? 100;
+                            const isAtRisk = stuSummary?.isLowAttendance ?? false;
+
+                            return (
+                              <tr
+                                key={entry.studentId}
+                                className={isAtRisk ? 'bg-rose-50/40' : 'hover:bg-slate-50/70'}
+                              >
+                                <td className="py-3 pr-3 font-mono-tabular font-bold text-slate-700">
+                                  {entry.rollNumber}
+                                </td>
+                                <td className="py-3 pr-3">
+                                  <div className="font-semibold text-slate-900 flex items-center gap-2">
+                                    <span>{entry.studentName}</span>
+                                    {isAtRisk && (
+                                      <span className="text-[11px] font-bold text-rose-700 inline-flex items-center gap-1">
+                                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                        {isOr ? '75% ରୁ କମ୍' : '<75% Flag'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {entry.guardianName && (
+                                    <p className="text-xs text-slate-500">
+                                      {isOr ? 'ଅଭିଭାବକ:' : 'Guardian:'} {entry.guardianName}
+                                    </p>
+                                  )}
+                                </td>
+                                <td className="py-3 pr-3 text-right font-mono-tabular">
+                                  <span
+                                    className={`font-extrabold ${
+                                      isAtRisk
+                                        ? 'text-rose-700'
+                                        : pct < 85
+                                        ? 'text-amber-700'
+                                        : 'text-emerald-700'
+                                    }`}
+                                  >
+                                    {pct.toFixed(1)}%
+                                  </span>
+                                  {stuSummary && (
+                                    <span className="block text-[11px] text-slate-500">
+                                      {stuSummary.daysPresent}/{stuSummary.totalDays}d
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 text-right">
+                                  <div className="inline-flex items-center gap-1">
+                                    {STATUS_OPTIONS.map((opt) => {
+                                      const active = entry.status === opt.value;
+                                      return (
+                                        <button
+                                          key={opt.value}
+                                          type="button"
+                                          title={isOr ? opt.labelOr : opt.labelEn}
+                                          aria-pressed={active}
+                                          onClick={() =>
+                                            handleMarkStudentStatus(cls, entry.studentId, opt.value)
+                                          }
+                                          className={`min-w-[44px] min-h-[44px] px-2.5 rounded-xl border text-xs font-extrabold transition-colors cursor-pointer ${
+                                            active
+                                              ? opt.activeClass
+                                              : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                          }`}
+                                        >
+                                          {isOr ? opt.shortOr : opt.shortEn}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* PANEL B: LOW ATTENDANCE (<75%) FLAG LIST & AUTOMATIC FOLLOW-UP NOTIFICATIONS */}
+        {activePanel === 'followups' && (
+          <div className="p-4 sm:p-5 space-y-5">
+            {/* Auto-Notification Engine Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoFollowUpEnabled}
+                  onClick={() => setAutoFollowUpEnabled((v) => !v)}
+                  className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm font-bold cursor-pointer min-h-[44px] ${
+                    autoFollowUpEnabled
+                      ? 'bg-emerald-50 border-emerald-700/40 text-emerald-950'
+                      : 'bg-slate-100 border-slate-300 text-slate-600'
+                  }`}
+                >
+                  <BellRing className="w-4 h-4 shrink-0" />
+                  <span>
+                    {autoFollowUpEnabled
+                      ? isOr
+                        ? 'ଅଟୋ-ଫ୍ଲାଗ୍ (<75%): ଚାଲୁ'
+                        : 'Auto-Flag & Queue (<75%): ON'
+                      : isOr
+                      ? 'ଅଟୋ-ଫ୍ଲାଗ୍ (<75%): ବନ୍ଦ'
+                      : 'Auto-Flag & Queue (<75%): OFF'}
+                  </span>
+                </button>
+
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">
+                  {(['SMS', 'WHATSAPP', 'IN_APP'] as const).map((ch) => (
+                    <button
+                      key={ch}
+                      type="button"
+                      onClick={() => setDefaultChannel(ch)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer min-h-[34px] ${
+                        defaultChannel === ch
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {ch === 'IN_APP' ? 'In-App' : ch}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={queuedNotifCount === 0}
+                onClick={handleSendAllQueued}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-40 text-white px-4 py-2.5 text-xs sm:text-sm font-bold cursor-pointer min-h-[44px]"
+              >
+                <Send className="w-4 h-4 shrink-0" />
+                <span>
+                  {isOr
+                    ? `ସମସ୍ତ ${queuedNotifCount} ଟି ସତର୍କତା ପଠାନ୍ତୁ`
+                    : `Send All Queued Alerts (${queuedNotifCount})`}
+                </span>
+              </button>
+            </div>
+
+            {/* Flagged Students Under 75% Table */}
+            <div className="space-y-2.5">
+              <h4 className="text-sm font-bold text-slate-900">
+                {isOr
+                  ? `75% ରୁ କମ୍ ଉପସ୍ଥାନ ଥିବା ଛାତ୍ରଛାତ୍ରୀ (${flaggedStudents.length})`
+                  : `Flagged At-Risk Students Below 75% (${flaggedStudents.length})`}
+              </h4>
+
+              {flaggedStudents.length === 0 ? (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-5 text-sm font-semibold text-emerald-900">
+                  {isOr
+                    ? 'ଏହି ଫିଲ୍ଟର୍ ଅଧୀନରେ ସମସ୍ତ ଛାତ୍ରଛାତ୍ରୀଙ୍କ ଉପସ୍ଥାନ 75% କିମ୍ବା ଅଧିକ ଅଛି।'
+                    : 'All students in the selected scope are currently at or above the 75% attendance threshold.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                  {flaggedStudents.map((stu) => {
+                    const existingNotif = filteredNotifications.find(
+                      (n) => n.studentId === stu.studentId && n.classId === stu.classId
+                    );
+                    return (
+                      <div
+                        key={`${stu.classId}-${stu.studentId}`}
+                        className="p-4 bg-white flex flex-col md:flex-row md:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                            <span className="font-mono-tabular text-xs font-bold text-slate-500">
+                              #{stu.rollNumber}
+                            </span>
+                            <span className="text-sm sm:text-base font-bold text-slate-900">
+                              {stu.studentName}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-500">
+                              {stu.grade} · Sec {stu.section}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 font-mono-tabular">
+                            <strong className="text-rose-700">
+                              {stu.attendancePercent.toFixed(1)}%
+                            </strong>{' '}
+                            ({stu.daysPresent}/{stu.totalDays} {isOr ? 'ଦିନ' : 'days'}) ·{' '}
+                            {stu.daysAbsent} {isOr ? 'ଅନୁପସ୍ଥିତ' : 'absent'}
+                            {stu.guardianName ? ` · ${stu.guardianName}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {existingNotif ? (
+                            <span
+                              className={`text-xs font-bold font-mono-tabular ${
+                                existingNotif.status === 'ACKNOWLEDGED'
+                                  ? 'text-emerald-700'
+                                  : existingNotif.status === 'SENT'
+                                  ? 'text-blue-700'
+                                  : 'text-amber-700'
+                              }`}
+                            >
+                              {existingNotif.triggerMode} · {existingNotif.status} (
+                              {existingNotif.channel})
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleQueueManualFollowUp(stu)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+                            >
+                              <BellRing className="w-3.5 h-3.5 shrink-0" />
+                              <span>{isOr ? 'ସତର୍କତା ଯୋଡ଼ନ୍ତୁ' : 'Queue Follow-Up'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Automatic Follow-Up Notification Dispatch Queue & Audit Log */}
+            <div className="space-y-2.5">
+              <h4 className="text-sm font-bold text-slate-900">
+                {isOr
+                  ? `ସ୍ୱୟଂଚାଳିତ ଫଲୋ-ଅପ୍ ସୂଚନା ତାଲିକା (${filteredNotifications.length})`
+                  : `Automated Follow-Up Notification Queue & Log (${filteredNotifications.length})`}
+              </h4>
+
+              {filteredNotifications.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  {isOr
+                    ? 'କୌଣସି ଫଲୋ-ଅପ୍ ସୂଚନା ଏପର୍ଯ୍ୟନ୍ତ ସୃଷ୍ଟି ହୋଇନାହିଁ।'
+                    : 'No follow-up notifications have been queued yet.'}
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                  {filteredNotifications.map((notif) => {
+                    const isCopied = copiedId === notif.id;
+                    return (
+                      <div key={notif.id} className="p-4 bg-white space-y-2.5">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+                              <span className="font-bold text-slate-900">{notif.studentName}</span>
+                              <span className="text-xs font-mono-tabular text-slate-500">
+                                #{notif.rollNumber} · {notif.grade} Sec {notif.section}
+                              </span>
+                              <span className="text-xs font-mono-tabular font-bold text-rose-700">
+                                {notif.attendancePercent.toFixed(1)}%
+                              </span>
+                            </div>
+                            <p className="text-[11px] font-mono-tabular text-slate-500 mt-0.5">
+                              {notif.triggerMode === 'AUTO'
+                                ? isOr
+                                  ? 'ଅଟୋ-ଟ୍ରିଗର୍ (<75%)'
+                                  : 'Auto-Triggered (<75%)'
+                                : isOr
+                                ? 'ମାନୁଆଲ୍ ଫଲୋ-ଅପ୍'
+                                : 'Manual Follow-Up'}{' '}
+                              · {notif.channel} · {notif.triggeredDate} ·{' '}
+                              <span
+                                className={
+                                  notif.status === 'ACKNOWLEDGED'
+                                    ? 'text-emerald-700 font-bold'
+                                    : notif.status === 'SENT'
+                                    ? 'text-blue-700 font-bold'
+                                    : 'text-amber-700 font-bold'
+                                }
+                              >
+                                {notif.status}
+                              </span>
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {notif.status === 'QUEUED' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateNotificationStatus(notif, 'SENT', defaultChannel)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white px-3 py-2 text-xs font-bold cursor-pointer min-h-[38px]"
+                              >
+                                <Send className="w-3.5 h-3.5 shrink-0" />
+                                <span>{isOr ? 'ପଠାନ୍ତୁ' : 'Send Now'}</span>
+                              </button>
+                            )}
+
+                            {notif.status === 'SENT' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateNotificationStatus(notif, 'ACKNOWLEDGED')
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white px-3 py-2 text-xs font-bold cursor-pointer min-h-[38px]"
+                              >
+                                <Check className="w-3.5 h-3.5 shrink-0" />
+                                <span>{isOr ? 'ଅଭିଭାବକ ପ୍ରତିକ୍ରିୟା' : 'Mark Acknowledged'}</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyMessage(notif)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 text-xs font-semibold cursor-pointer min-h-[38px]"
+                            >
+                              {isCopied ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>
+                                {isCopied
+                                  ? isOr
+                                    ? 'କପି ହେଲା'
+                                    : 'Copied'
+                                  : isOr
+                                  ? 'ସନ୍ଦେଶ କପି'
+                                  : 'Copy'}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              aria-label="Delete notification"
+                              onClick={() => handleDeleteNotification(notif.id)}
+                              className="inline-flex items-center justify-center rounded-lg border border-slate-200 hover:border-rose-300 hover:bg-rose-50 text-slate-500 hover:text-rose-700 w-9 h-9 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="text-xs sm:text-sm text-slate-700 bg-slate-50 rounded-xl px-3.5 py-2.5 leading-relaxed">
+                          {notif.message}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

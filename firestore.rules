@@ -1,0 +1,1186 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Default-Deny Catch-All Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Reusable Hardened Global Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerifiedOwner(teacherId) {
+      return isVerifiedUser() && request.auth.uid == teacherId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'tripathyumakanta3@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function teacherExists(teacherId) {
+      return exists(/databases/$(database)/documents/teachers/$(teacherId));
+    }
+
+    function teacherExistsAfter(teacherId) {
+      return existsAfter(/databases/$(database)/documents/teachers/$(teacherId));
+    }
+
+    function ownsParentClass(teacherId, classId) {
+      return exists(/databases/$(database)/documents/teachers/$(teacherId)/classes/$(classId)) &&
+        get(/databases/$(database)/documents/teachers/$(teacherId)/classes/$(classId)).data.teacherId == request.auth.uid;
+    }
+
+    function ownsParentClassAfter(teacherId, classId) {
+      return existsAfter(/databases/$(database)/documents/teachers/$(teacherId)/classes/$(classId)) &&
+        getAfter(/databases/$(database)/documents/teachers/$(teacherId)/classes/$(classId)).data.teacherId == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Pillar 2: Standalone Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidTeacherProfile(data, teacherId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == teacherId && data.uid == request.auth.uid && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClassSection(data, teacherId) {
+      return data.keys().hasAll(['teacherId', 'className', 'section', 'rollDigits', 'studentCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['teacherId', 'className', 'section', 'academicYear', 'rollDigits', 'studentCount', 'createdAt', 'updatedAt']) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 60 &&
+        data.section is string && data.section.size() >= 1 && data.section.size() <= 20 &&
+        (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 20)) &&
+        data.rollDigits is int && data.rollDigits in [2, 3, 4, 5] &&
+        data.studentCount is int && data.studentCount >= 0 && data.studentCount <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRosterStudent(data, teacherId, classId) {
+      return data.keys().hasAll(['teacherId', 'classId', 'rollNumber', 'name', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['teacherId', 'classId', 'rollNumber', 'name', 'createdAt', 'updatedAt']) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.classId is string && data.classId == classId && isValidId(data.classId) &&
+        data.rollNumber is string && data.rollNumber.size() >= 1 && data.rollNumber.size() <= 10 && data.rollNumber.matches('^[0-9]{1,10}$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOmrExam(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'name', 'examDate', 'classSectionId', 'classSectionLabel',
+          'questionCount', 'rollDigits', 'activeSetCode', 'answerKeys', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'name', 'examDate', 'classSectionId', 'classSectionLabel',
+          'questionCount', 'rollDigits', 'activeSetCode', 'answerKeys',
+          'examGraceQuestions', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.examDate is string && data.examDate.size() == 10 && data.examDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.classSectionId is string && (data.classSectionId == '' || isValidId(data.classSectionId)) &&
+        data.classSectionLabel is string && data.classSectionLabel.size() <= 80 &&
+        data.questionCount is int && data.questionCount >= 20 && data.questionCount <= 100 &&
+        data.rollDigits is int && data.rollDigits in [2, 3, 4, 5] &&
+        data.activeSetCode is string && data.activeSetCode in ['A', 'B', 'C', 'D'] &&
+        data.answerKeys is map &&
+        data.answerKeys.keys().hasOnly(['A', 'B', 'C', 'D']) &&
+        (!('A' in data.answerKeys) || (data.answerKeys.A is string && data.answerKeys.A.size() <= 1200)) &&
+        (!('B' in data.answerKeys) || (data.answerKeys.B is string && data.answerKeys.B.size() <= 1200)) &&
+        (!('C' in data.answerKeys) || (data.answerKeys.C is string && data.answerKeys.C.size() <= 1200)) &&
+        (!('D' in data.answerKeys) || (data.answerKeys.D is string && data.answerKeys.D.size() <= 1200)) &&
+        (!('examGraceQuestions' in data) || (data.examGraceQuestions is list && data.examGraceQuestions.size() <= 100 && (data.examGraceQuestions.size() == 0 || data.examGraceQuestions[0] is int))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOmrScanResult(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'examTitle', 'rollNumber', 'studentName', 'rosterMatchStatus',
+          'scanDurationMs', 'totalQuestions', 'correctCount', 'incorrectCount',
+          'unattemptedCount', 'invalidMultipleCount', 'graceCount', 'score',
+          'accuracyPercent', 'breakdown', 'scannedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'examId', 'examTitle', 'examDate', 'questionSetCode',
+          'classSectionId', 'classSectionLabel',
+          'rollNumber', 'detectedRollNumber', 'studentName', 'rosterMatchStatus',
+          'scanDurationMs', 'totalQuestions', 'correctCount', 'incorrectCount',
+          'unattemptedCount', 'invalidMultipleCount', 'graceCount', 'score',
+          'accuracyPercent', 'sheetNotes', 'breakdown', 'scannedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        (!('examId' in data) || (data.examId is string && data.examId.size() <= 128)) &&
+        data.examTitle is string && data.examTitle.size() >= 1 && data.examTitle.size() <= 120 &&
+        (!('examDate' in data) || (data.examDate is string && data.examDate.size() <= 20)) &&
+        (!('questionSetCode' in data) || (data.questionSetCode is string && data.questionSetCode in ['A', 'B', 'C', 'D'])) &&
+        (!('classSectionId' in data) || (data.classSectionId is string && data.classSectionId.size() <= 128)) &&
+        (!('classSectionLabel' in data) || (data.classSectionLabel is string && data.classSectionLabel.size() <= 80)) &&
+        data.rollNumber is string && data.rollNumber.size() <= 20 &&
+        (!('detectedRollNumber' in data) || (data.detectedRollNumber is string && data.detectedRollNumber.size() <= 20)) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        data.rosterMatchStatus is string && data.rosterMatchStatus in ['MATCHED', 'UNMAPPED', 'MANUAL'] &&
+        data.scanDurationMs is number && data.scanDurationMs >= 0 && data.scanDurationMs <= 600000 &&
+        data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100 &&
+        data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 100 &&
+        data.incorrectCount is int && data.incorrectCount >= 0 && data.incorrectCount <= 100 &&
+        data.unattemptedCount is int && data.unattemptedCount >= 0 && data.unattemptedCount <= 100 &&
+        data.invalidMultipleCount is int && data.invalidMultipleCount >= 0 && data.invalidMultipleCount <= 100 &&
+        data.graceCount is int && data.graceCount >= 0 && data.graceCount <= 100 &&
+        data.score is number && data.score >= -100 && data.score <= 100 &&
+        data.accuracyPercent is number && data.accuracyPercent >= 0 && data.accuracyPercent <= 100 &&
+        (!('sheetNotes' in data) || (data.sheetNotes is string && data.sheetNotes.size() <= 500)) &&
+        data.breakdown is list && data.breakdown.size() <= 100 && (data.breakdown.size() == 0 || data.breakdown[0] is map) &&
+        data.scannedAt is string && data.scannedAt.size() >= 10 && data.scannedAt.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceRecord(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'classId', 'grade', 'section', 'date', 'entries',
+          'presentCount', 'absentCount', 'lateCount', 'excusedCount',
+          'totalStudents', 'attendanceRate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'classId', 'grade', 'section', 'date', 'entries',
+          'presentCount', 'absentCount', 'lateCount', 'excusedCount',
+          'totalStudents', 'attendanceRate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.classId is string && isValidId(data.classId) &&
+        data.grade is string && data.grade.size() >= 1 && data.grade.size() <= 60 &&
+        data.section is string && data.section.size() >= 1 && data.section.size() <= 20 &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.entries is list && data.entries.size() <= 500 && (data.entries.size() == 0 || data.entries[0] is map) &&
+        data.presentCount is int && data.presentCount >= 0 && data.presentCount <= 500 &&
+        data.absentCount is int && data.absentCount >= 0 && data.absentCount <= 500 &&
+        data.lateCount is int && data.lateCount >= 0 && data.lateCount <= 500 &&
+        data.excusedCount is int && data.excusedCount >= 0 && data.excusedCount <= 500 &&
+        data.totalStudents is int && data.totalStudents >= 0 && data.totalStudents <= 500 &&
+        data.attendanceRate is number && data.attendanceRate >= 0 && data.attendanceRate <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceNotification(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'studentId', 'studentName', 'rollNumber', 'classId',
+          'grade', 'section', 'attendancePercent', 'daysPresent', 'totalDays',
+          'triggerMode', 'channel', 'status', 'message', 'triggeredDate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'studentId', 'studentName', 'rollNumber', 'guardianName',
+          'classId', 'grade', 'section', 'attendancePercent', 'daysPresent', 'totalDays',
+          'triggerMode', 'channel', 'status', 'message', 'triggeredDate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.studentId is string && isValidId(data.studentId) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        data.rollNumber is string && data.rollNumber.size() >= 1 && data.rollNumber.size() <= 20 &&
+        (!('guardianName' in data) || (data.guardianName is string && data.guardianName.size() <= 120)) &&
+        data.classId is string && isValidId(data.classId) &&
+        data.grade is string && data.grade.size() >= 1 && data.grade.size() <= 60 &&
+        data.section is string && data.section.size() >= 1 && data.section.size() <= 20 &&
+        data.attendancePercent is number && data.attendancePercent >= 0 && data.attendancePercent <= 100 &&
+        data.daysPresent is int && data.daysPresent >= 0 && data.daysPresent <= 366 &&
+        data.totalDays is int && data.totalDays >= 1 && data.totalDays <= 366 &&
+        data.triggerMode is string && data.triggerMode in ['AUTO', 'MANUAL'] &&
+        data.channel is string && data.channel in ['SMS', 'WHATSAPP', 'IN_APP'] &&
+        data.status is string && data.status in ['QUEUED', 'SENT', 'ACKNOWLEDGED'] &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 600 &&
+        data.triggeredDate is string && data.triggeredDate.size() == 10 && data.triggeredDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrafficIncident(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'hazardType', 'severity', 'status', 'locationLabel',
+          'reporterRole', 'description', 'reportedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'hazardType', 'severity', 'status', 'locationLabel',
+          'latitude', 'longitude', 'reporterRole', 'description', 'reportedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.hazardType is string && data.hazardType in ['ACCIDENT', 'ROADBLOCK', 'WATERLOGGING', 'FALLEN_TREE'] &&
+        data.severity is string && data.severity in ['LOW', 'MODERATE', 'HIGH', 'CRITICAL'] &&
+        data.status is string && data.status in ['ACTIVE', 'DISPATCHED', 'RESOLVED'] &&
+        data.locationLabel is string && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 180 &&
+        (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+        (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+        data.reporterRole is string && data.reporterRole in ['CITIZEN', 'VOLUNTEER'] &&
+        data.description is string && data.description.size() <= 500 &&
+        data.reportedAt is string && data.reportedAt.size() >= 10 && data.reportedAt.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrafficBusRoute(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'routeCode', 'routeName', 'busType', 'origin',
+          'destination', 'nextStop', 'scheduledTime', 'etaMinutes',
+          'arrivalStatus', 'crowdLevel', 'seatsAvailable', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'routeCode', 'routeName', 'busType', 'origin',
+          'destination', 'nextStop', 'scheduledTime', 'etaMinutes',
+          'arrivalStatus', 'crowdLevel', 'seatsAvailable', 'schoolZoneName',
+          'distanceToSchoolZoneM', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.routeCode is string && data.routeCode.size() >= 1 && data.routeCode.size() <= 24 &&
+        data.routeName is string && data.routeName.size() >= 1 && data.routeName.size() <= 120 &&
+        data.busType is string && data.busType in ['PUBLIC_BUS', 'SCHOOL_BUS'] &&
+        data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 100 &&
+        data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 100 &&
+        data.nextStop is string && data.nextStop.size() >= 1 && data.nextStop.size() <= 100 &&
+        data.scheduledTime is string && data.scheduledTime.size() >= 1 && data.scheduledTime.size() <= 30 &&
+        data.etaMinutes is int && data.etaMinutes >= 0 && data.etaMinutes <= 180 &&
+        data.arrivalStatus is string && data.arrivalStatus in ['ON_TIME', 'DELAYED', 'CROWDED'] &&
+        data.crowdLevel is string && data.crowdLevel in ['LOW', 'MEDIUM', 'FULL'] &&
+        data.seatsAvailable is int && data.seatsAvailable >= 0 && data.seatsAvailable <= 120 &&
+        (!('schoolZoneName' in data) || (data.schoolZoneName is string && data.schoolZoneName.size() <= 120)) &&
+        (!('distanceToSchoolZoneM' in data) || (data.distanceToSchoolZoneM is int && data.distanceToSchoolZoneM >= 0 && data.distanceToSchoolZoneM <= 10000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSevaUserProfile(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'role', 'name', 'village', 'phone', 'latitude', 'longitude',
+          'operatingRadiusKm', 'verified', 'bio', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'role', 'name', 'village', 'phone', 'latitude', 'longitude',
+          'operatingRadiusKm', 'verified', 'bio', 'skills', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.role is string && data.role in ['farmer', 'laborer', 'equipment_owner'] &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.village is string && data.village.size() >= 1 && data.village.size() <= 140 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.operatingRadiusKm is int && data.operatingRadiusKm >= 1 && data.operatingRadiusKm <= 150 &&
+        data.verified is bool &&
+        data.bio is string && data.bio.size() <= 300 &&
+        (!('skills' in data) || (data.skills is list && data.skills.size() <= 12 && (data.skills.size() == 0 || data.skills[0] is string))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSevaLaborJob(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'employerId', 'employerName', 'employerPhone', 'village',
+          'latitude', 'longitude', 'operatingRadiusKm', 'taskType', 'description',
+          'workDate', 'workersNeeded', 'dailyWage', 'status', 'acceptedWorkers',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'employerId', 'employerName', 'employerPhone', 'village',
+          'latitude', 'longitude', 'operatingRadiusKm', 'taskType', 'description',
+          'workDate', 'workersNeeded', 'dailyWage', 'status', 'acceptedWorkers',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.employerId is string && isValidId(data.employerId) &&
+        data.employerName is string && data.employerName.size() >= 1 && data.employerName.size() <= 120 &&
+        data.employerPhone is string && data.employerPhone.size() >= 6 && data.employerPhone.size() <= 24 &&
+        data.village is string && data.village.size() >= 1 && data.village.size() <= 140 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.operatingRadiusKm is int && data.operatingRadiusKm >= 1 && data.operatingRadiusKm <= 150 &&
+        data.taskType is string && data.taskType.size() >= 1 && data.taskType.size() <= 100 &&
+        data.description is string && data.description.size() <= 400 &&
+        data.workDate is string && data.workDate.size() == 10 && data.workDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.workersNeeded is int && data.workersNeeded >= 1 && data.workersNeeded <= 50 &&
+        data.dailyWage is int && data.dailyWage >= 100 && data.dailyWage <= 10000 &&
+        data.status is string && data.status in ['open', 'filled', 'completed'] &&
+        data.acceptedWorkers is list && data.acceptedWorkers.size() <= 25 && (data.acceptedWorkers.size() == 0 || data.acceptedWorkers[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSevaWorkerAvailability(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'workerId', 'workerName', 'workerPhone', 'village',
+          'latitude', 'longitude', 'operatingRadiusKm', 'primarySkill', 'teamSize',
+          'expectedWage', 'availableFrom', 'availableTo', 'isAvailableNow', 'note',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'workerId', 'workerName', 'workerPhone', 'village',
+          'latitude', 'longitude', 'operatingRadiusKm', 'primarySkill', 'teamSize',
+          'expectedWage', 'availableFrom', 'availableTo', 'isAvailableNow', 'note',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.workerId is string && isValidId(data.workerId) &&
+        data.workerName is string && data.workerName.size() >= 1 && data.workerName.size() <= 120 &&
+        data.workerPhone is string && data.workerPhone.size() >= 6 && data.workerPhone.size() <= 24 &&
+        data.village is string && data.village.size() >= 1 && data.village.size() <= 140 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.operatingRadiusKm is int && data.operatingRadiusKm >= 1 && data.operatingRadiusKm <= 150 &&
+        data.primarySkill is string && data.primarySkill.size() >= 1 && data.primarySkill.size() <= 100 &&
+        data.teamSize is int && data.teamSize >= 1 && data.teamSize <= 25 &&
+        data.expectedWage is int && data.expectedWage >= 100 && data.expectedWage <= 10000 &&
+        data.availableFrom is string && data.availableFrom.size() == 10 && data.availableFrom.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.availableTo is string && data.availableTo.size() == 10 && data.availableTo.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.isAvailableNow is bool &&
+        data.note is string && data.note.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSevaMachineryListing(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'ownerId', 'ownerName', 'ownerPhone', 'village',
+          'latitude', 'longitude', 'operatingRadiusKm', 'category', 'title',
+          'specs', 'hourlyRate', 'dailyRate', 'availableFrom', 'availableTo',
+          'blockedDates', 'available', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'ownerId', 'ownerName', 'ownerPhone', 'village',
+          'latitude', 'longitude', 'operatingRadiusKm', 'category', 'title',
+          'specs', 'hourlyRate', 'dailyRate', 'imageUrl', 'availableFrom', 'availableTo',
+          'blockedDates', 'available', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.ownerId is string && isValidId(data.ownerId) &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120 &&
+        data.ownerPhone is string && data.ownerPhone.size() >= 6 && data.ownerPhone.size() <= 24 &&
+        data.village is string && data.village.size() >= 1 && data.village.size() <= 140 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.operatingRadiusKm is int && data.operatingRadiusKm >= 1 && data.operatingRadiusKm <= 150 &&
+        data.category is string && data.category in ['tractor', 'harvester', 'thresher', 'power_tiller', 'sprayer', 'transport'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.specs is string && data.specs.size() <= 300 &&
+        data.hourlyRate is int && data.hourlyRate >= 50 && data.hourlyRate <= 50000 &&
+        data.dailyRate is int && data.dailyRate >= 200 && data.dailyRate <= 200000 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 300)) &&
+        data.availableFrom is string && data.availableFrom.size() == 10 && data.availableFrom.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.availableTo is string && data.availableTo.size() == 10 && data.availableTo.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.blockedDates is list && data.blockedDates.size() <= 60 && (data.blockedDates.size() == 0 || data.blockedDates[0] is string) &&
+        data.available is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSevaMachineryBooking(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'bookingCode', 'listingId', 'listingTitle', 'category',
+          'ownerId', 'ownerName', 'ownerPhone', 'farmerId', 'farmerName', 'farmerPhone',
+          'village', 'bookingDate', 'rateMode', 'units', 'unitRate', 'totalCost',
+          'status', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'bookingCode', 'listingId', 'listingTitle', 'category',
+          'ownerId', 'ownerName', 'ownerPhone', 'farmerId', 'farmerName', 'farmerPhone',
+          'village', 'bookingDate', 'rateMode', 'units', 'unitRate', 'totalCost',
+          'status', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.bookingCode is string && data.bookingCode.size() >= 2 && data.bookingCode.size() <= 24 &&
+        data.listingId is string && isValidId(data.listingId) &&
+        data.listingTitle is string && data.listingTitle.size() >= 1 && data.listingTitle.size() <= 140 &&
+        data.category is string && data.category in ['tractor', 'harvester', 'thresher', 'power_tiller', 'sprayer', 'transport'] &&
+        data.ownerId is string && isValidId(data.ownerId) &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120 &&
+        data.ownerPhone is string && data.ownerPhone.size() >= 6 && data.ownerPhone.size() <= 24 &&
+        data.farmerId is string && isValidId(data.farmerId) &&
+        data.farmerName is string && data.farmerName.size() >= 1 && data.farmerName.size() <= 120 &&
+        data.farmerPhone is string && data.farmerPhone.size() >= 6 && data.farmerPhone.size() <= 24 &&
+        data.village is string && data.village.size() >= 1 && data.village.size() <= 140 &&
+        data.bookingDate is string && data.bookingDate.size() == 10 && data.bookingDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.rateMode is string && data.rateMode in ['hourly', 'daily'] &&
+        data.units is int && data.units >= 1 && data.units <= 30 &&
+        data.unitRate is int && data.unitRate >= 50 && data.unitRate <= 200000 &&
+        data.totalCost is int && data.totalCost >= 50 && data.totalCost <= 2000000 &&
+        data.status is string && data.status in ['confirmed', 'completed', 'cancelled'] &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSevaTrustReview(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'engagementType', 'engagementId', 'engagementTitle',
+          'fromUserId', 'fromUserName', 'fromRole', 'toUserId', 'toUserName',
+          'toRole', 'rating', 'tags', 'comment', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'engagementType', 'engagementId', 'engagementTitle',
+          'fromUserId', 'fromUserName', 'fromRole', 'toUserId', 'toUserName',
+          'toRole', 'rating', 'tags', 'comment', 'createdAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.engagementType is string && data.engagementType in ['job', 'rental'] &&
+        data.engagementId is string && isValidId(data.engagementId) &&
+        data.engagementTitle is string && data.engagementTitle.size() >= 1 && data.engagementTitle.size() <= 140 &&
+        data.fromUserId is string && isValidId(data.fromUserId) &&
+        data.fromUserName is string && data.fromUserName.size() >= 1 && data.fromUserName.size() <= 120 &&
+        data.fromRole is string && data.fromRole in ['farmer', 'laborer', 'equipment_owner'] &&
+        data.toUserId is string && isValidId(data.toUserId) &&
+        data.toUserId != data.fromUserId &&
+        data.toUserName is string && data.toUserName.size() >= 1 && data.toUserName.size() <= 120 &&
+        data.toRole is string && data.toRole in ['farmer', 'laborer', 'equipment_owner'] &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        data.tags is list && data.tags.size() <= 6 && (data.tags.size() == 0 || data.tags[0] is string) &&
+        data.comment is string && data.comment.size() <= 400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidKaushalProfile(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'role', 'name', 'phone', 'locality', 'latitude', 'longitude',
+          'serviceRadiusKm', 'tradeCategory', 'tradeSpecialty', 'dailyRate', 'visitFee',
+          'experienceYears', 'portfolioPhotos', 'availableNow', 'verified', 'bio',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'role', 'name', 'phone', 'locality', 'latitude', 'longitude',
+          'serviceRadiusKm', 'tradeCategory', 'tradeSpecialty', 'dailyRate', 'visitFee',
+          'experienceYears', 'portfolioPhotos', 'availableNow', 'verified', 'bio',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.role is string && data.role in ['seeker', 'provider'] &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
+        data.locality is string && data.locality.size() >= 1 && data.locality.size() <= 140 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.serviceRadiusKm is int && data.serviceRadiusKm >= 1 && data.serviceRadiusKm <= 150 &&
+        data.tradeCategory is string && data.tradeCategory in ['electrical', 'plumbing', 'mechanical', 'home_improvement', 'household'] &&
+        data.tradeSpecialty is string && data.tradeSpecialty.size() <= 100 &&
+        data.dailyRate is int && data.dailyRate >= 0 && data.dailyRate <= 50000 &&
+        data.visitFee is int && data.visitFee >= 0 && data.visitFee <= 10000 &&
+        data.experienceYears is int && data.experienceYears >= 0 && data.experienceYears <= 60 &&
+        data.portfolioPhotos is list && data.portfolioPhotos.size() <= 4 && (data.portfolioPhotos.size() == 0 || data.portfolioPhotos[0] is string) &&
+        data.availableNow is bool &&
+        data.verified is bool &&
+        data.bio is string && data.bio.size() <= 350 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidKaushalServiceRequest(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'requestCode', 'requestMode', 'urgency', 'seekerId', 'seekerName',
+          'seekerPhone', 'locality', 'latitude', 'longitude', 'tradeCategory', 'title',
+          'description', 'preferredDate', 'notifiedProviderIds', 'estimatedArrivalMins',
+          'quotedAmount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'requestCode', 'requestMode', 'urgency', 'seekerId', 'seekerName',
+          'seekerPhone', 'locality', 'latitude', 'longitude', 'tradeCategory', 'title',
+          'description', 'preferredDate', 'assignedProviderId', 'assignedProviderName',
+          'assignedProviderPhone', 'notifiedProviderIds', 'estimatedArrivalMins',
+          'quotedAmount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.requestCode is string && data.requestCode.size() >= 2 && data.requestCode.size() <= 24 &&
+        data.requestMode is string && data.requestMode in ['direct_booking', 'quote_request', 'emergency_broadcast'] &&
+        data.urgency is string && data.urgency in ['emergency', 'same_day', 'scheduled'] &&
+        data.seekerId is string && isValidId(data.seekerId) &&
+        data.seekerName is string && data.seekerName.size() >= 1 && data.seekerName.size() <= 120 &&
+        data.seekerPhone is string && data.seekerPhone.size() >= 6 && data.seekerPhone.size() <= 24 &&
+        data.locality is string && data.locality.size() >= 1 && data.locality.size() <= 140 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.tradeCategory is string && data.tradeCategory in ['electrical', 'plumbing', 'mechanical', 'home_improvement', 'household'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() <= 450 &&
+        data.preferredDate is string && data.preferredDate.size() == 10 && data.preferredDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        (!('assignedProviderId' in data) || (data.assignedProviderId is string && isValidId(data.assignedProviderId))) &&
+        (!('assignedProviderName' in data) || (data.assignedProviderName is string && data.assignedProviderName.size() <= 120)) &&
+        (!('assignedProviderPhone' in data) || (data.assignedProviderPhone is string && data.assignedProviderPhone.size() <= 24)) &&
+        data.notifiedProviderIds is list && data.notifiedProviderIds.size() <= 25 && (data.notifiedProviderIds.size() == 0 || data.notifiedProviderIds[0] is string) &&
+        data.estimatedArrivalMins is int && data.estimatedArrivalMins >= 5 && data.estimatedArrivalMins <= 480 &&
+        data.quotedAmount is int && data.quotedAmount >= 0 && data.quotedAmount <= 200000 &&
+        data.status is string && data.status in ['open', 'quoted', 'booked', 'in_progress', 'completed', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidKaushalReview(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'requestId', 'requestTitle', 'tradeCategory', 'fromUserId',
+          'fromUserName', 'toUserId', 'toUserName', 'rating', 'tags', 'comment', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'requestId', 'requestTitle', 'tradeCategory', 'fromUserId',
+          'fromUserName', 'toUserId', 'toUserName', 'rating', 'tags', 'comment', 'createdAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.requestId is string && isValidId(data.requestId) &&
+        data.requestTitle is string && data.requestTitle.size() >= 1 && data.requestTitle.size() <= 140 &&
+        data.tradeCategory is string && data.tradeCategory in ['electrical', 'plumbing', 'mechanical', 'home_improvement', 'household'] &&
+        data.fromUserId is string && isValidId(data.fromUserId) &&
+        data.fromUserName is string && data.fromUserName.size() >= 1 && data.fromUserName.size() <= 120 &&
+        data.toUserId is string && isValidId(data.toUserId) &&
+        data.toUserId != data.fromUserId &&
+        data.toUserName is string && data.toUserName.size() >= 1 && data.toUserName.size() <= 120 &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        data.tags is list && data.tags.size() <= 6 && (data.tags.size() == 0 || data.tags[0] is string) &&
+        data.comment is string && data.comment.size() <= 400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStudyLibraryResource(data, resourceId) {
+      return data.keys().hasAll([
+          'id', 'className', 'subject', 'chapterName', 'resourceType',
+          'title', 'description', 'isPublic', 'uploadedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'className', 'subject', 'chapterName', 'resourceType',
+          'title', 'description', 'resourceUrl', 'notesMarkdown', 'slides',
+          'flashcards', 'quizQuestions', 'audioTranscript', 'durationLabel',
+          'isPublic', 'uploadedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == resourceId && isValidId(data.id) &&
+        data.className is string && data.className in ['Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10'] &&
+        data.subject is string && data.subject in ['Science', 'Mathematics', 'Social Studies', 'English', 'Odia'] &&
+        data.chapterName is string && data.chapterName.size() >= 1 && data.chapterName.size() <= 160 &&
+        data.resourceType is string && data.resourceType in ['ppt', 'notes', 'flashcards', 'quiz', 'audio', 'video'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.description is string && data.description.size() <= 400 &&
+        (!('resourceUrl' in data) || (data.resourceUrl is string && data.resourceUrl.size() <= 1000)) &&
+        (!('notesMarkdown' in data) || (data.notesMarkdown is string && data.notesMarkdown.size() <= 40000)) &&
+        (!('slides' in data) || (data.slides is list && data.slides.size() <= 30 && (data.slides.size() == 0 || data.slides[0] is map))) &&
+        (!('flashcards' in data) || (data.flashcards is list && data.flashcards.size() <= 60 && (data.flashcards.size() == 0 || data.flashcards[0] is map))) &&
+        (!('quizQuestions' in data) || (data.quizQuestions is list && data.quizQuestions.size() <= 30 && (data.quizQuestions.size() == 0 || data.quizQuestions[0] is map))) &&
+        (!('audioTranscript' in data) || (data.audioTranscript is string && data.audioTranscript.size() <= 12000)) &&
+        (!('durationLabel' in data) || (data.durationLabel is string && data.durationLabel.size() <= 40)) &&
+        data.isPublic is bool &&
+        data.uploadedByUid is string && data.uploadedByUid == request.auth.uid && isValidId(data.uploadedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection 1: Teacher Profile (PII Isolated, Owner-Only, No Listing)
+    // -------------------------------------------------------------------------
+    match /teachers/{teacherId} {
+      allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(teacherId) &&
+        isValidId(teacherId) &&
+        isValidTeacherProfile(incoming(), teacherId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(teacherId) &&
+        isValidId(teacherId) &&
+        isValidTeacherProfile(incoming(), teacherId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+      allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId);
+
+      // -----------------------------------------------------------------------
+      // Collection 2: Teacher's Classes & Sections
+      // -----------------------------------------------------------------------
+      match /classes/{classId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(classId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(classId) &&
+          isValidClassSection(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(classId) &&
+          isValidClassSection(incoming(), teacherId) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Update Class Metadata / Roll Format
+            incoming().diff(existing()).affectedKeys().hasOnly(['className', 'section', 'academicYear', 'rollDigits', 'updatedAt']) ||
+            // Action: Sync Student Count
+            incoming().diff(existing()).affectedKeys().hasOnly(['studentCount', 'updatedAt']) ||
+            // Action: Combined Metadata + Student Count Sync
+            incoming().diff(existing()).affectedKeys().hasOnly(['className', 'section', 'academicYear', 'rollDigits', 'studentCount', 'updatedAt'])
+          ) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(classId) && teacherExists(teacherId);
+
+        // ---------------------------------------------------------------------
+        // Collection 3: Student Roster Subcollection under each Class & Section
+        // ---------------------------------------------------------------------
+        match /students/{studentId} {
+          allow get: if isVerifiedOwner(teacherId) &&
+            isValidId(teacherId) &&
+            isValidId(classId) &&
+            isValidId(studentId) &&
+            ownsParentClass(teacherId, classId);
+          allow list: if isVerifiedOwner(teacherId) &&
+            existing().teacherId == request.auth.uid &&
+            existing().classId == classId;
+          allow create: if isVerifiedOwner(teacherId) &&
+            isValidId(teacherId) &&
+            isValidId(classId) &&
+            isValidId(studentId) &&
+            isValidRosterStudent(incoming(), teacherId, classId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            ownsParentClassAfter(teacherId, classId);
+          allow update: if isVerifiedOwner(teacherId) &&
+            isValidId(teacherId) &&
+            isValidId(classId) &&
+            isValidId(studentId) &&
+            isValidRosterStudent(incoming(), teacherId, classId) &&
+            incoming().teacherId == existing().teacherId &&
+            incoming().classId == existing().classId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            (
+              // Action: Edit Student Name or Roll Number
+              incoming().diff(existing()).affectedKeys().hasOnly(['rollNumber', 'name', 'updatedAt']) ||
+              // Action: Reformat Roll Number Only
+              incoming().diff(existing()).affectedKeys().hasOnly(['rollNumber', 'updatedAt']) ||
+              // Action: Rename Student Only
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+            ) &&
+            ownsParentClassAfter(teacherId, classId);
+          allow delete: if isVerifiedOwner(teacherId) &&
+            isValidId(teacherId) &&
+            isValidId(classId) &&
+            isValidId(studentId) &&
+            ownsParentClass(teacherId, classId);
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 3B: Teacher's Exam Definitions & Per-Set Master Answer Keys
+      // -----------------------------------------------------------------------
+      match /exams/{examId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(examId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(examId) &&
+          isValidOmrExam(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(examId) &&
+          isValidOmrExam(incoming(), teacherId) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Edit Exam Metadata (Name, Date, Class/Section, MCQ Count, Roll Format)
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'examDate', 'classSectionId', 'classSectionLabel',
+              'questionCount', 'rollDigits', 'activeSetCode', 'updatedAt'
+            ]) ||
+            // Action: Save Per-Set Master Answer Keys or Exam-Wide Grace Questions
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'activeSetCode', 'answerKeys', 'examGraceQuestions', 'updatedAt'
+            ]) ||
+            // Action: Combined Exam & Master Keys Update
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'examDate', 'classSectionId', 'classSectionLabel',
+              'questionCount', 'rollDigits', 'activeSetCode', 'answerKeys',
+              'examGraceQuestions', 'updatedAt'
+            ])
+          ) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(examId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 4: Scanned & Graded OMR Student Results
+      // -----------------------------------------------------------------------
+      match /omrResults/{resultId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(resultId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(resultId) &&
+          isValidOmrScanResult(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(resultId) &&
+          isValidOmrScanResult(incoming(), teacherId) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Edit Student Metadata / Roster Mapping
+            incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'rollNumber', 'classSectionId', 'classSectionLabel', 'rosterMatchStatus', 'updatedAt']) ||
+            // Action: Re-tally Scores after Manual Override, Answer Key Edit, or Grace Marks
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'examId', 'examTitle', 'examDate', 'questionSetCode',
+              'totalQuestions', 'correctCount', 'incorrectCount',
+              'unattemptedCount', 'invalidMultipleCount', 'graceCount', 'score',
+              'accuracyPercent', 'sheetNotes', 'breakdown', 'updatedAt'
+            ])
+          ) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(resultId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 5: Daily Class-Section Attendance Records
+      // -----------------------------------------------------------------------
+      match /attendanceRecords/{recordId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(recordId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(recordId) &&
+          isValidAttendanceRecord(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(recordId) &&
+          isValidAttendanceRecord(incoming(), teacherId) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().classId == existing().classId &&
+          incoming().date == existing().date &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Update Daily Roll Call Entries & Totals
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'entries', 'presentCount', 'absentCount', 'lateCount',
+              'excusedCount', 'totalStudents', 'attendanceRate', 'updatedAt'
+            ]) ||
+            // Action: Sync Class Grade/Section Labels alongside Attendance Entries
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'grade', 'section', 'entries', 'presentCount', 'absentCount',
+              'lateCount', 'excusedCount', 'totalStudents', 'attendanceRate', 'updatedAt'
+            ])
+          ) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(recordId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 6: Low-Attendance (< 75%) Follow-Up Notifications
+      // -----------------------------------------------------------------------
+      match /attendanceNotifications/{notificationId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(notificationId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(notificationId) &&
+          isValidAttendanceNotification(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(notificationId) &&
+          isValidAttendanceNotification(incoming(), teacherId) &&
+          existing().status != 'ACKNOWLEDGED' &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().studentId == existing().studentId &&
+          incoming().classId == existing().classId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Dispatch or Acknowledge Notification Status
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'channel', 'updatedAt']) ||
+            // Action: Refresh Queued Notification Metrics & Message Before Terminal Acknowledgement
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'attendancePercent', 'daysPresent', 'totalDays', 'channel',
+              'status', 'message', 'triggeredDate', 'updatedAt'
+            ])
+          ) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(notificationId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 7: Traffic AI Road Hazard & Emergency Incident Reports
+      // -----------------------------------------------------------------------
+      match /trafficIncidents/{incidentId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(incidentId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(incidentId) &&
+          isValidTrafficIncident(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(incidentId) &&
+          isValidTrafficIncident(incoming(), teacherId) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().reportedAt == existing().reportedAt &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Update Response Status Only
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            // Action: Update Incident Details, Severity, or Status
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'hazardType', 'severity', 'status', 'locationLabel', 'latitude', 'longitude', 'description', 'updatedAt'
+            ])
+          ) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(incidentId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 8: Traffic AI Public Transport & School Bus Routes
+      // -----------------------------------------------------------------------
+      match /trafficBusRoutes/{routeId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(routeId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(routeId) &&
+          isValidTrafficBusRoute(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(routeId) &&
+          isValidTrafficBusRoute(incoming(), teacherId) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Update Live Arrival, Crowd, Seat Availability, or School Zone Distance
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'nextStop', 'etaMinutes', 'arrivalStatus', 'crowdLevel', 'seatsAvailable', 'distanceToSchoolZoneM', 'updatedAt'
+            ]) ||
+            // Action: Edit Full Route Metadata & Telemetry
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'routeCode', 'routeName', 'busType', 'origin', 'destination', 'nextStop',
+              'scheduledTime', 'etaMinutes', 'arrivalStatus', 'crowdLevel', 'seatsAvailable',
+              'schoolZoneName', 'distanceToSchoolZoneM', 'updatedAt'
+            ])
+          ) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(routeId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 9: Seva & Bazaar Role-Based User Profiles
+      // -----------------------------------------------------------------------
+      match /sevaProfiles/{profileId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(profileId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(profileId) &&
+          isValidSevaUserProfile(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(profileId) &&
+          isValidSevaUserProfile(incoming(), teacherId) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'name', 'village', 'phone', 'latitude', 'longitude',
+            'operatingRadiusKm', 'bio', 'skills', 'updatedAt'
+          ]) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(profileId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 10: Seva Geo-Fenced Farm Labor Jobs
+      // -----------------------------------------------------------------------
+      match /sevaJobs/{jobId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(jobId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(jobId) &&
+          isValidSevaLaborJob(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(jobId) &&
+          isValidSevaLaborJob(incoming(), teacherId) &&
+          existing().status != 'completed' &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().employerId == existing().employerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Laborer Accepts Job or Farmer Marks Completed
+            incoming().diff(existing()).affectedKeys().hasOnly(['acceptedWorkers', 'status', 'updatedAt']) ||
+            // Action: Mark Completed Only
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(jobId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 11: Seva Nearby Laborer Availabilities
+      // -----------------------------------------------------------------------
+      match /sevaAvailabilities/{availId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(availId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(availId) &&
+          isValidSevaWorkerAvailability(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(availId) &&
+          isValidSevaWorkerAvailability(incoming(), teacherId) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().workerId == existing().workerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'isAvailableNow', 'expectedWage', 'operatingRadiusKm', 'availableFrom', 'availableTo', 'note', 'updatedAt'
+          ]) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(availId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 12: Bazaar Geo-Fenced Equipment Listings
+      // -----------------------------------------------------------------------
+      match /sevaMachinery/{machineId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(machineId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(machineId) &&
+          isValidSevaMachineryListing(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(machineId) &&
+          isValidSevaMachineryListing(incoming(), teacherId) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Toggle Calendar Blocked Dates or Availability
+            incoming().diff(existing()).affectedKeys().hasOnly(['blockedDates', 'available', 'updatedAt']) ||
+            // Action: Update Rates or Operating Radius
+            incoming().diff(existing()).affectedKeys().hasOnly(['hourlyRate', 'dailyRate', 'operatingRadiusKm', 'specs', 'available', 'updatedAt'])
+          ) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(machineId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 13: Bazaar Direct Equipment Rental Bookings
+      // -----------------------------------------------------------------------
+      match /sevaBookings/{bookingId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(bookingId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(bookingId) &&
+          isValidSevaMachineryBooking(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(bookingId) &&
+          isValidSevaMachineryBooking(incoming(), teacherId) &&
+          existing().status == 'confirmed' &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().listingId == existing().listingId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().farmerId == existing().farmerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(bookingId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 14: Seva & Bazaar Immutable Mutual Trust Reviews
+      // -----------------------------------------------------------------------
+      match /sevaReviews/{reviewId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(reviewId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(reviewId) &&
+          isValidSevaTrustReview(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if false;
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(reviewId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 15: Kaushal Hub Skilled Professional & Seeker Profiles
+      // -----------------------------------------------------------------------
+      match /kaushalProfiles/{profileId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(profileId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(profileId) &&
+          isValidKaushalProfile(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(profileId) &&
+          isValidKaushalProfile(incoming(), teacherId) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'name', 'phone', 'locality', 'latitude', 'longitude',
+            'serviceRadiusKm', 'tradeCategory', 'tradeSpecialty', 'dailyRate',
+            'visitFee', 'experienceYears', 'portfolioPhotos', 'availableNow', 'bio', 'updatedAt'
+          ]) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(profileId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 16: Kaushal Hub Geo-Fenced Service Dispatches & Bookings
+      // -----------------------------------------------------------------------
+      match /kaushalRequests/{requestId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(requestId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(requestId) &&
+          isValidKaushalServiceRequest(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(requestId) &&
+          isValidKaushalServiceRequest(incoming(), teacherId) &&
+          !(existing().status in ['completed', 'cancelled']) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().seekerId == existing().seekerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Provider Quotes, Accepts Dispatch, or Starts Service
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'assignedProviderId', 'assignedProviderName', 'assignedProviderPhone',
+              'estimatedArrivalMins', 'quotedAmount', 'status', 'updatedAt'
+            ]) ||
+            // Action: Status Transition (Booked -> In Progress -> Completed / Cancelled)
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(requestId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 17: Kaushal Hub Immutable Verified Trade Reviews
+      // -----------------------------------------------------------------------
+      match /kaushalReviews/{reviewId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(reviewId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(reviewId) &&
+          isValidKaushalReview(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if false;
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(reviewId) && teacherExists(teacherId);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection 18: Digital Library Chapter Resources (Public Read, Admin Write)
+    // -------------------------------------------------------------------------
+    match /studyLibraryResources/{resourceId} {
+      allow get: if isValidId(resourceId) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true;
+      allow create: if isAdmin() &&
+        isValidId(resourceId) &&
+        isValidStudyLibraryResource(incoming(), resourceId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(resourceId) &&
+        isValidStudyLibraryResource(incoming(), resourceId) &&
+        incoming().id == existing().id &&
+        incoming().uploadedByUid == existing().uploadedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'className', 'subject', 'chapterName', 'resourceType', 'title',
+          'description', 'resourceUrl', 'notesMarkdown', 'slides', 'flashcards',
+          'quizQuestions', 'audioTranscript', 'durationLabel', 'isPublic', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(resourceId);
+    }
+  }
+}

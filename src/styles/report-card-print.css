@@ -1,0 +1,110 @@
+/* Dedicated Print Stylesheet for Official A4 Portrait Report Cards */
+
+@page {
+  size: A4 portrait;
+  margin: 10mm;
+}
+
+@page report-card-a4 {
+  size: A4 portrait;
+  margin: 10mm;
+}
+
+.report-card-a4,
+.report-card-a4 *,
+.report-card-a4 *::before,
+.report-card-a4 *::after {
+  box-sizing: border-box;
+}
+
+.report-card-a4 {
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.report-card-section {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+@media print {
+  html,
+  body {
+    width: 100%;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .report-card-a4 {
+    page: report-card-a4;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+    width: 100% !important;
+    max-width: 190mm !important;
+    max-height: 277mm !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .report-card-a4.print-page-break {
+    break-before: page !important;
+    page-break-before: always !important;
+  }
+
+  .report-card-a4.print-page-after {
+    break-after: page !important;
+    page-break-after: always !important;
+  }
+
+  .report-card-a4.print-page-after:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+
+  .report-card-frame {
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+    width: 100% !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .report-card-section,
+  .report-card-a4 header,
+  .report-card-a4 section,
+  .report-card-a4 footer,
+  .report-card-a4 thead,
+  .report-card-a4 tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .report-card-table-wrap {
+    overflow: hidden !important;
+    width: 100% !important;
+  }
+
+  .report-card-a4 table {
+    width: 100% !important;
+    max-width: 100% !important;
+    border-collapse: collapse !important;
+    table-layout: auto !important;
+  }
+
+  .report-card-a4 th,
+  .report-card-a4 td {
+    box-sizing: border-box !important;
+    overflow-wrap: break-word;
+    word-break: break-word;
+  }
+}
