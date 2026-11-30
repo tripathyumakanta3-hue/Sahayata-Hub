@@ -1,15 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  Camera,
-  ExternalLink,
   ImagePlus,
   Loader2,
   MessageSquareText,
-  ScanSearch,
   Send,
   Sparkles,
   Trash2,
-  Zap,
 } from 'lucide-react';
 import type { Language } from '../../types';
 import { TRANSLATIONS } from '../../i18n/translations';
@@ -52,11 +48,6 @@ interface AiDoubtSolverProps {
   selectedSubjectMeta: SubjectMeta;
 }
 
-const GOOGLE_LENS_ANDROID_INTENT =
-  'intent://lens.google.com/#Intent;scheme=https;package=com.google.ar.lens;S.browser_fallback_url=https%3A%2F%2Flens.google.com%2F;end';
-const GOOGLE_LENS_WEB_URL = 'https://lens.google.com/';
-const GOOGLE_LENS_ALT_WEB_URL = 'https://www.google.com/?olud';
-
 export function AiDoubtSolver({
   lang,
   grade,
@@ -79,11 +70,6 @@ export function AiDoubtSolver({
   const [doubtError, setDoubtError] = useState<string | null>(null);
 
   const threadEndRef = useRef<HTMLDivElement | null>(null);
-
-  const isAndroid = useMemo(() => {
-    if (typeof navigator === 'undefined') return false;
-    return /android/i.test(navigator.userAgent);
-  }, []);
 
   useEffect(() => {
     setAnswerLang((prev) => {
@@ -201,64 +187,11 @@ export function AiDoubtSolver({
     }
   };
 
-  const primaryLensHref = isAndroid ? GOOGLE_LENS_ANDROID_INTENT : GOOGLE_LENS_WEB_URL;
-  const fallbackLensHref = isAndroid ? GOOGLE_LENS_WEB_URL : GOOGLE_LENS_ALT_WEB_URL;
-
   const isBusy = solveStage !== 'idle';
 
   return (
     <div className="space-y-5">
-      {/* PRIMARY FAST OPTION: INSTANT GOOGLE LENS LAUNCHER */}
-      <section className="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50 via-white to-teal-50/70 p-5 sm:p-6 shadow-xs">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-12 h-12 rounded-xl bg-emerald-800 text-white flex items-center justify-center shrink-0">
-              <ScanSearch className="w-6 h-6" />
-            </div>
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-semibold text-emerald-800">
-                <span className="inline-flex items-center gap-1">
-                  <Zap className="w-3.5 h-3.5" />
-                  <span>{isOr ? 'ତୁରନ୍ତ ବିକଳ୍ପ · ଶୂନ୍ୟ ଅପେକ୍ଷା' : 'Instant Option · Zero Wait'}</span>
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{isAndroid ? (isOr ? 'Android ଆପ୍ ସିଧା ଖୋଲିବ' : 'Direct Android Lens App') : (isOr ? 'Google Lens ୱେବ୍' : 'Google Lens Web')}</span>
-              </div>
-              <h2 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
-                {isOr ? 'Google Lens ରେ ସନ୍ଦେହ ସ୍କାନ୍ କରନ୍ତୁ' : 'Scan Doubt with Google Lens'}
-              </h2>
-              <p className="text-sm text-slate-600">
-                {isOr
-                  ? 'ତୁରନ୍ତ ହୋମୱାର୍କ ଓ ଚିତ୍ର ସନ୍ଧାନ ପାଇଁ ସିଧାସଳଖ Google Lens କ୍ୟାମେରା ଖୋଲେ।'
-                  : 'Opens Google Lens camera directly for instant homework & diagram search.'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <a
-              href={primaryLensHref}
-              {...(isAndroid ? {} : { target: '_blank', rel: 'noopener noreferrer' })}
-              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-800 text-white text-sm sm:text-base font-semibold hover:bg-emerald-900 transition-colors whitespace-nowrap shrink-0 min-h-[48px]"
-            >
-              <Camera className="w-4 h-4 shrink-0" />
-              <span>{isOr ? 'Google Lens ଖୋଲନ୍ତୁ' : 'Scan Doubt with Google Lens'}</span>
-              <ExternalLink className="w-4 h-4 shrink-0 opacity-90" />
-            </a>
-            <a
-              href={fallbackLensHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-3 rounded-xl border border-slate-300 bg-white text-slate-800 text-sm font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 min-h-[48px]"
-            >
-              <span>{isOr ? 'ବ୍ରାଉଜରରେ ଖୋଲନ୍ତୁ' : 'Open Web Fallback'}</span>
-              <ExternalLink className="w-3.5 h-3.5 shrink-0 text-slate-500" />
-            </a>
-          </div>
-        </div>
-      </section>
-
-      {/* SECONDARY OPTION: HIGH-SPEED BUILT-IN STEP-BY-STEP DOUBT SOLVER */}
+      {/* BUILT-IN STEP-BY-STEP DOUBT SOLVER */}
       <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden flex flex-col">
         {/* Header with Class/Subject metadata & Output Language Toggle */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-slate-50">

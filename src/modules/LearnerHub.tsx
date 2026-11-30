@@ -398,8 +398,8 @@ export function LearnerHub({ lang }: LearnerHubProps) {
       id: 'doubt',
       label: isOr ? 'AI ସନ୍ଦେହ ସମାଧାନ' : 'AI Doubt Solver',
       desc: isOr
-        ? 'Google Lens ତୁରନ୍ତ ସ୍କାନ୍ ଓ ଫଟୋ/ଟେକ୍ସଟ୍ ସୋପାନ-କ୍ରମେ ସମାଧାନ'
-        : 'Instant Google Lens scan plus fast step-by-step text & photo doubt solver',
+        ? 'ଫଟୋ ଓ ଟେକ୍ସଟ୍ ମାଧ୍ୟମରେ ଦ୍ରୁତ ସୋପାନ-କ୍ରମେ ପାଠ୍ୟପୁସ୍ତକ ସନ୍ଦେହ ସମାଧାନ'
+        : 'Fast step-by-step text & photo textbook doubt solver',
       icon: MessageSquareText,
     },
     {
