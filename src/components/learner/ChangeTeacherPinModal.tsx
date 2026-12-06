@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, RotateCcw, X } from 'lucide-react';
 import type { Language } from '../../types';
 import {
@@ -6,7 +7,7 @@ import {
   isUsingDefaultTeacherPin,
   isValidTeacherPin,
   resetTeacherPinToDefault,
-  saveCustomTeacherPin,
+  saveCustomTeacherPinDetailed,
   verifyTeacherPin,
 } from '../../utils/teacherPinStorage';
 
@@ -30,10 +31,19 @@ export function ChangeTeacherPinModal({
   const [showDigits, setShowDigits] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
 
   const isDefault = open ? isUsingDefaultTeacherPin() : true;
 
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
+    clearCloseTimer();
     if (open) {
       setCurrentPin('');
       setNewPin('');
@@ -42,96 +52,129 @@ export function ChangeTeacherPinModal({
       setError(null);
       setSavedNotice(null);
     }
-  }, [open]);
+    return () => {
+      clearCloseTimer();
+    };
+  }, [open, clearCloseTimer]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        clearCloseTimer();
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, clearCloseTimer]);
 
   if (!open) return null;
 
   const sanitizePin = (raw: string) => raw.replace(/\D/g, '').slice(0, 4);
+
+  const handleCloseSafe = () => {
+    clearCloseTimer();
+    onClose();
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSavedNotice(null);
 
-    if (!verifyTeacherPin(currentPin)) {
+    try {
+      if (!verifyTeacherPin(currentPin)) {
+        setError(
+          isOr
+            ? 'ବର୍ତ୍ତମାନର PIN ଭୁଲ୍ ଅଛି। ଦୟାକରି ସଠିକ୍ ୪-ଅଙ୍କ PIN ଦିଅନ୍ତୁ।'
+            : 'Current PIN is incorrect. Please enter your active 4-digit PIN.'
+        );
+        return;
+      }
+
+      if (!isValidTeacherPin(newPin)) {
+        setError(
+          isOr
+            ? 'ନୂତନ PIN ଠିକ୍ ୪ଟି ସଂଖ୍ୟା ହେବା ଆବଶ୍ୟକ।'
+            : 'New PIN must be exactly 4 numeric digits.'
+        );
+        return;
+      }
+
+      if (newPin !== confirmPin) {
+        setError(
+          isOr
+            ? 'ନୂତନ PIN ଏବଂ ନିଶ୍ଚିତ PIN ମେଳ ଖାଉନାହିଁ।'
+            : 'New PIN and confirmation PIN do not match.'
+        );
+        return;
+      }
+
+      const result = saveCustomTeacherPinDetailed(newPin);
+      if (!result.saved) {
+        setError(
+          isOr
+            ? 'PIN ସଂରକ୍ଷଣ କରିହେଲା ନାହିଁ। ପୁନଃ ଚେଷ୍ଟା କରନ୍ତୁ।'
+            : 'Could not save PIN on this device. Please try again.'
+        );
+        return;
+      }
+
+      const msg = result.persistedToDevice
+        ? isOr
+          ? 'ଶିକ୍ଷକ PIN ସଫଳତାର ସହିତ ଅପଡେଟ୍ ହୋଇଛି।'
+          : 'Teacher PIN updated successfully.'
+        : isOr
+        ? 'ଶିକ୍ଷକ PIN ଏହି ସେସନ୍ ପାଇଁ ଅପଡେଟ୍ ହୋଇଛି।'
+        : 'Teacher PIN updated for this session.';
+      setSavedNotice(msg);
+      onPinUpdated(msg);
+      clearCloseTimer();
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        onClose();
+      }, 600);
+    } catch {
       setError(
         isOr
-          ? 'ବର୍ତ୍ତମାନର PIN ଭୁଲ୍ ଅଛି। ଦୟାକରି ସଠିକ୍ ୪-ଅଙ୍କ PIN ଦିଅନ୍ତୁ।'
-          : 'Current PIN is incorrect. Please enter your active 4-digit PIN.'
+          ? 'PIN ଅପଡେଟ୍ କରିବାରେ ତ୍ରୁଟି ହେଲା। ପୁନଃ ଚେଷ୍ଟା କରନ୍ତୁ।'
+          : 'Unexpected error updating PIN. Please try again.'
       );
-      return;
     }
-
-    if (!isValidTeacherPin(newPin)) {
-      setError(
-        isOr
-          ? 'ନୂତନ PIN ଠିକ୍ ୪ଟି ସଂଖ୍ୟା ହେବା ଆବଶ୍ୟକ।'
-          : 'New PIN must be exactly 4 numeric digits.'
-      );
-      return;
-    }
-
-    if (newPin !== confirmPin) {
-      setError(
-        isOr
-          ? 'ନୂତନ PIN ଏବଂ ନିଶ୍ଚିତ PIN ମେଳ ଖାଉନାହିଁ।'
-          : 'New PIN and confirmation PIN do not match.'
-      );
-      return;
-    }
-
-    const saved = saveCustomTeacherPin(newPin);
-    if (!saved) {
-      setError(
-        isOr
-          ? 'PIN ସଂରକ୍ଷଣ କରିହେଲା ନାହିଁ। ପୁନଃ ଚେଷ୍ଟା କରନ୍ତୁ।'
-          : 'Could not save PIN on this device. Please try again.'
-      );
-      return;
-    }
-
-    const msg = isOr
-      ? 'ଶିକ୍ଷକ PIN ସଫଳତାର ସହିତ ଅପଡେଟ୍ ହୋଇଛି।'
-      : 'Teacher PIN updated successfully.';
-    setSavedNotice(msg);
-    onPinUpdated(msg);
-    window.setTimeout(() => {
-      onClose();
-    }, 650);
   };
 
   const handleResetDemo = () => {
-    resetTeacherPinToDefault();
-    const msg = isOr
-      ? `ଶିକ୍ଷକ PIN ପୁନଃ ଡେମୋ PIN (${DEFAULT_TEACHER_PIN}) କୁ ସେଟ୍ ହୋଇଛି।`
-      : `Teacher PIN reset to Demo PIN (${DEFAULT_TEACHER_PIN}).`;
-    setSavedNotice(msg);
-    onPinUpdated(msg);
-    window.setTimeout(() => {
-      onClose();
-    }, 650);
+    try {
+      resetTeacherPinToDefault();
+      const msg = isOr
+        ? `ଶିକ୍ଷକ PIN ପୁନଃ ଡେମୋ PIN (${DEFAULT_TEACHER_PIN}) କୁ ସେଟ୍ ହୋଇଛି।`
+        : `Teacher PIN reset to Demo PIN (${DEFAULT_TEACHER_PIN}).`;
+      setSavedNotice(msg);
+      onPinUpdated(msg);
+      clearCloseTimer();
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        onClose();
+      }, 600);
+    } catch {
+      setError(
+        isOr
+          ? 'ଡେମୋ PIN ପୁନଃସେଟ୍ କରିହେଲା ନାହିଁ।'
+          : 'Could not reset PIN right now. Please try again.'
+      );
+    }
   };
 
-  return (
+  const modalContent = (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="change-teacher-pin-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs app-backdrop-enter"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs app-backdrop-enter"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleCloseSafe();
       }}
     >
       <div className="w-full max-w-md rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden app-sheet-enter">
@@ -157,7 +200,7 @@ export function ChangeTeacherPinModal({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseSafe}
             aria-label={isOr ? 'ବନ୍ଦ କରନ୍ତୁ' : 'Close'}
             className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-950 inline-flex items-center justify-center shrink-0 cursor-pointer"
           >
@@ -268,7 +311,7 @@ export function ChangeTeacherPinModal({
           <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCloseSafe}
               className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-700 hover:bg-slate-50 cursor-pointer min-h-[44px] whitespace-nowrap"
             >
               {isOr ? 'ବାତିଲ୍' : 'Cancel'}
@@ -301,4 +344,9 @@ export function ChangeTeacherPinModal({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

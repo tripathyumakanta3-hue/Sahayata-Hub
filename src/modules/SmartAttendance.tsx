@@ -237,11 +237,16 @@ export function SmartAttendance({
     };
   }, []);
 
+  const rostersRef = useRef(rosters);
+  useEffect(() => {
+    rostersRef.current = rosters;
+  }, [rosters]);
+
   // Subscribe to Teacher's Firestore Attendance Records & Notifications when authenticated
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
-      setRecords(loadLocalAttendanceRecords(rosters));
+      setRecords(loadLocalAttendanceRecords(rostersRef.current));
       setNotifications(loadLocalAttendanceNotifications());
       setCloudSynced(false);
       setCloudHasRecords(false);
@@ -249,77 +254,104 @@ export function SmartAttendance({
     }
     if (!profileReady) return;
 
-    const unsubRecords = subscribeTeacherAttendanceRecords(
-      user.uid,
-      (cloudRecords) => {
-        setCloudSynced(true);
-        if (cloudRecords.length > 0) {
-          setCloudHasRecords(true);
-          setRecords(cloudRecords);
-          saveLocalAttendanceRecords(cloudRecords);
-        } else {
-          setCloudHasRecords(false);
-          setRecords(loadLocalAttendanceRecords(rosters));
+    const unsubscribers: Array<() => void> = [];
+    const safeSubscribe = (register: () => () => void) => {
+      try {
+        const unsub = register();
+        if (typeof unsub === 'function') {
+          unsubscribers.push(unsub);
         }
-      },
-      (err) => setSyncNotice(err.message)
+      } catch (err) {
+        setSyncNotice(
+          err instanceof Error ? err.message : 'Working in offline mode with local records.'
+        );
+      }
+    };
+
+    safeSubscribe(() =>
+      subscribeTeacherAttendanceRecords(
+        user.uid,
+        (cloudRecords) => {
+          setCloudSynced(true);
+          if (cloudRecords.length > 0) {
+            setCloudHasRecords(true);
+            setRecords(cloudRecords);
+            saveLocalAttendanceRecords(cloudRecords);
+          } else {
+            setCloudHasRecords(false);
+            setRecords(loadLocalAttendanceRecords(rostersRef.current));
+          }
+        },
+        (err) => setSyncNotice(err.message)
+      )
     );
 
-    const unsubNotifs = subscribeTeacherAttendanceNotifications(
-      user.uid,
-      (cloudNotifs) => {
-        if (cloudNotifs.length > 0) {
-          setNotifications(cloudNotifs);
-          saveLocalAttendanceNotifications(cloudNotifs);
-        }
-      },
-      (err) => setSyncNotice(err.message)
+    safeSubscribe(() =>
+      subscribeTeacherAttendanceNotifications(
+        user.uid,
+        (cloudNotifs) => {
+          if (cloudNotifs.length > 0) {
+            setNotifications(cloudNotifs);
+            saveLocalAttendanceNotifications(cloudNotifs);
+          }
+        },
+        (err) => setSyncNotice(err.message)
+      )
     );
 
-    const unsubOmrExams = subscribeTeacherExams(
-      user.uid,
-      (cloudExams) => {
-        if (cloudExams.length > 0) setOmrExams(cloudExams);
-      },
-      () => {}
+    safeSubscribe(() =>
+      subscribeTeacherExams(
+        user.uid,
+        (cloudExams) => {
+          if (cloudExams.length > 0) setOmrExams(cloudExams);
+        },
+        () => {}
+      )
     );
 
-    const unsubOmrResults = subscribeTeacherOmrResults(
-      user.uid,
-      (cloudResults) => {
-        if (cloudResults.length > 0) setOmrResults(cloudResults);
-      },
-      () => {}
+    safeSubscribe(() =>
+      subscribeTeacherOmrResults(
+        user.uid,
+        (cloudResults) => {
+          if (cloudResults.length > 0) setOmrResults(cloudResults);
+        },
+        () => {}
+      )
     );
 
-    const unsubSubjective = subscribeTeacherSubjectiveEvaluations(
-      user.uid,
-      (cloudEvals) => {
-        if (cloudEvals.length > 0) setSubjectiveEvals(cloudEvals);
-      },
-      () => {}
+    safeSubscribe(() =>
+      subscribeTeacherSubjectiveEvaluations(
+        user.uid,
+        (cloudEvals) => {
+          if (cloudEvals.length > 0) setSubjectiveEvals(cloudEvals);
+        },
+        () => {}
+      )
     );
 
-    const unsubScanLogs = subscribeTeacherRegisterScanLogs(
-      user.uid,
-      (cloudLogs) => {
-        if (cloudLogs.length > 0) {
-          setRegisterScanLogs(cloudLogs);
-          saveLocalRegisterScanLogs(cloudLogs);
-        }
-      },
-      () => {}
+    safeSubscribe(() =>
+      subscribeTeacherRegisterScanLogs(
+        user.uid,
+        (cloudLogs) => {
+          if (cloudLogs.length > 0) {
+            setRegisterScanLogs(cloudLogs);
+            saveLocalRegisterScanLogs(cloudLogs);
+          }
+        },
+        () => {}
+      )
     );
 
     return () => {
-      unsubRecords();
-      unsubNotifs();
-      unsubOmrExams();
-      unsubOmrResults();
-      unsubSubjective();
-      unsubScanLogs();
+      unsubscribers.forEach((unsub) => {
+        try {
+          unsub();
+        } catch {
+          // Ignore listener teardown errors offline
+        }
+      });
     };
-  }, [authReady, user, profileReady, rosters]);
+  }, [authReady, user, profileReady]);
 
   // Unique Grades & matching Sections derived from saved rosters
   const availableGrades = useMemo(() => {

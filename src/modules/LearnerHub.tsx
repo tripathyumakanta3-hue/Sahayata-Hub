@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import {
   MessageSquareText,
   ListChecks,
@@ -49,6 +49,7 @@ import { SubjectiveEvaluator } from '../components/learner/SubjectiveEvaluator';
 import { SmartBellScheduler } from '../components/timetable/SmartBellScheduler';
 import { TeacherPinModal } from '../components/learner/TeacherPinModal';
 import { ChangeTeacherPinModal } from '../components/learner/ChangeTeacherPinModal';
+import { TeacherPortalErrorBoundary } from '../components/learner/TeacherPortalErrorBoundary';
 import {
   isTeacherPortalUnlockedInSession,
   setTeacherPortalUnlockedInSession,
@@ -301,8 +302,24 @@ export function LearnerHub({ lang }: LearnerHubProps) {
   );
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pendingTeacherTool, setPendingTeacherTool] = useState<TeacherToolId | null>(null);
+  const pendingTeacherToolRef = useRef<TeacherToolId | null>(null);
+  const transitionRafRef = useRef<number | null>(null);
+  const [isTransitioningRole, startRoleTransition] = useTransition();
   const [changePinModalOpen, setChangePinModalOpen] = useState(false);
   const [pinNotice, setPinNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    pendingTeacherToolRef.current = pendingTeacherTool;
+  }, [pendingTeacherTool]);
+
+  useEffect(() => {
+    return () => {
+      if (transitionRafRef.current !== null) {
+        window.cancelAnimationFrame(transitionRafRef.current);
+        transitionRafRef.current = null;
+      }
+    };
+  }, []);
 
   // Primary role-based sub-tab: Students vs Teachers (only restores Teachers if unlocked in current session)
   const [roleTab, setRoleTab] = useState<LearnerRoleTab>(() => {
@@ -370,32 +387,73 @@ export function LearnerHub({ lang }: LearnerHubProps) {
     return () => window.removeEventListener('sahayata-open-smart-bell', openSmartBell);
   }, []);
 
-  const handleRequestTeachersTab = () => {
-    if (teacherUnlocked) {
-      setRoleTab('teachers');
+  const cancelPendingTransition = useCallback(() => {
+    if (transitionRafRef.current !== null) {
+      window.cancelAnimationFrame(transitionRafRef.current);
+      transitionRafRef.current = null;
+    }
+  }, []);
+
+  const handleRequestStudentsTab = useCallback(() => {
+    cancelPendingTransition();
+    startRoleTransition(() => {
+      setRoleTab('students');
+    });
+  }, [cancelPendingTransition, startRoleTransition]);
+
+  const handleRequestTeachersTab = useCallback(() => {
+    if (teacherUnlocked || isTeacherPortalUnlockedInSession()) {
+      setTeacherUnlocked(true);
+      startRoleTransition(() => {
+        setRoleTab('teachers');
+      });
       return;
     }
     setPendingTeacherTool(null);
+    pendingTeacherToolRef.current = null;
     setPinModalOpen(true);
-  };
+  }, [teacherUnlocked, startRoleTransition]);
 
-  const handleTeacherPinSuccess = () => {
+  const handleTeacherPinSuccess = useCallback(() => {
+    // Phase 1: persist unlock & dismiss the PIN modal immediately so the UI paints cleanly
+    setTeacherPortalUnlockedInSession(true);
     setTeacherUnlocked(true);
     setPinModalOpen(false);
-    setRoleTab('teachers');
-    if (pendingTeacherTool) {
-      setTeacherTool(pendingTeacherTool);
-      setPendingTeacherTool(null);
-    }
-  };
 
-  const handleTeacherPinCancel = () => {
+    const nextTool = pendingTeacherToolRef.current;
+    pendingTeacherToolRef.current = null;
+    setPendingTeacherTool(null);
+
+    // Phase 2: mount the Teacher Dashboard on the next animation frame inside a
+    // non-blocking React transition so heavy modules never freeze touch/PWA UI
+    cancelPendingTransition();
+    const enterDashboard = () => {
+      transitionRafRef.current = null;
+      startRoleTransition(() => {
+        setRoleTab('teachers');
+        if (nextTool) {
+          setTeacherTool(nextTool);
+        }
+      });
+    };
+
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      transitionRafRef.current = window.requestAnimationFrame(enterDashboard);
+    } else {
+      enterDashboard();
+    }
+  }, [cancelPendingTransition, startRoleTransition]);
+
+  const handleTeacherPinCancel = useCallback(() => {
+    cancelPendingTransition();
     setPinModalOpen(false);
     setPendingTeacherTool(null);
+    pendingTeacherToolRef.current = null;
     setRoleTab('students');
-  };
+  }, [cancelPendingTransition]);
 
-  const handleLockTeacherPortal = () => {
+  const handleLockTeacherPortal = useCallback(() => {
+    cancelPendingTransition();
     setTeacherPortalUnlockedInSession(false);
     setTeacherUnlocked(false);
     setRoleTab('students');
@@ -405,7 +463,15 @@ export function LearnerHub({ lang }: LearnerHubProps) {
         ? 'ଶିକ୍ଷକ ପୋର୍ଟାଲ୍ ଲକ୍ ହୋଇଛି। ପୁନଃ ଖୋଲିବା ପାଇଁ ୪-ଅଙ୍କ PIN ଆବଶ୍ୟକ।'
         : 'Teacher Portal locked. A 4-digit PIN is required to re-enter.'
     );
-  };
+  }, [cancelPendingTransition, isOr]);
+
+  const handleCloseChangePinModal = useCallback(() => {
+    setChangePinModalOpen(false);
+  }, []);
+
+  const handlePinUpdated = useCallback((msg: string) => {
+    setPinNotice(msg);
+  }, []);
 
   // Teacher Study Kit state
   const [kitNotes, setKitNotes] = useState('');
@@ -701,7 +767,7 @@ export function LearnerHub({ lang }: LearnerHubProps) {
             type="button"
             role="tab"
             aria-selected={effectiveRoleTab === 'students'}
-            onClick={() => setRoleTab('students')}
+            onClick={handleRequestStudentsTab}
             className={`app-tactile flex items-center justify-center sm:justify-start gap-3 px-4 py-3 rounded-xl text-left transition-colors cursor-pointer min-h-[54px] ${
               effectiveRoleTab === 'students'
                 ? 'bg-emerald-800 text-white shadow-sm'
@@ -838,7 +904,7 @@ export function LearnerHub({ lang }: LearnerHubProps) {
           <SubTabGrid
             items={allTeacherGridItems}
             activeId={teacherTool}
-            onSelect={setTeacherTool}
+            onSelect={(nextTool) => startRoleTransition(() => setTeacherTool(nextTool))}
             ariaLabel={t.learner.roleTeachers}
             compact
           />
@@ -880,6 +946,17 @@ export function LearnerHub({ lang }: LearnerHubProps) {
       </div>
 
       {/* ACTIVE WORKSPACE VIEW */}
+      {isTransitioningRole && (
+        <div
+          role="status"
+          className="rounded-2xl border border-slate-200 bg-white px-4 py-3 flex items-center gap-2.5 text-sm font-semibold text-slate-700"
+        >
+          <Loader2 className="w-4 h-4 animate-spin text-indigo-700 shrink-0" />
+          <span>
+            {isOr ? 'ଡ୍ୟାଶବୋର୍ଡ ପ୍ରସ୍ତୁତ ହେଉଛି...' : 'Opening dashboard view...'}
+          </span>
+        </div>
+      )}
       <div key={activeToolKey} className="app-view-enter">
         {/* ================= STUDENTS SUB-TAB TOOLS (4 CORE PILLARS + 2 UTILITIES) ================= */}
         {effectiveRoleTab === 'students' && (
@@ -929,9 +1006,13 @@ export function LearnerHub({ lang }: LearnerHubProps) {
           </>
         )}
 
-        {/* ================= TEACHERS SUB-TAB TOOLS (PIN-LOCKED) ================= */}
+        {/* ================= TEACHERS SUB-TAB TOOLS (PIN-LOCKED & ERROR-BOUNDARY PROTECTED) ================= */}
         {effectiveRoleTab === 'teachers' && teacherUnlocked && (
-          <>
+          <TeacherPortalErrorBoundary
+            lang={lang}
+            resetKey={teacherTool}
+            onReturnToStudents={handleRequestStudentsTab}
+          >
             {/* TEACHER TOOL 1: OMR SCANNER (FULL EXISTING MODULE INTACT) */}
             {teacherTool === 'omr' && <OmrEvaluator lang={lang} />}
 
@@ -1170,7 +1251,7 @@ export function LearnerHub({ lang }: LearnerHubProps) {
 
             {/* TEACHER TOOL 8: AUTOMATED SMART BELL & BILINGUAL PA ANNOUNCEMENT SCHEDULER */}
             {teacherTool === 'smartbell' && <SmartBellScheduler lang={lang} />}
-          </>
+          </TeacherPortalErrorBoundary>
         )}
       </div>
 
@@ -1186,8 +1267,8 @@ export function LearnerHub({ lang }: LearnerHubProps) {
       <ChangeTeacherPinModal
         open={changePinModalOpen && teacherUnlocked}
         lang={lang}
-        onClose={() => setChangePinModalOpen(false)}
-        onPinUpdated={(msg) => setPinNotice(msg)}
+        onClose={handleCloseChangePinModal}
+        onPinUpdated={handlePinUpdated}
       />
     </div>
   );
