@@ -3,6 +3,31 @@ import type { Language } from '../types';
 export type WakeToneId = 'sunrise' | 'temple_bell' | 'gentle_harp';
 export type AmbientTrackId = 'rain' | 'tanpura' | 'night_breeze' | 'evening_chimes';
 export type AgendaCategory = 'main' | 'health' | 'family' | 'learning' | 'errand';
+export type RoutineTimeSlot = 'morning' | 'work' | 'study' | 'evening';
+export type TaskPriority = 'high' | 'medium' | 'low';
+export type RoutineTemplateId = 'teacher' | 'student' | 'weekend';
+
+export type NewsSourceId = 'otv_odia' | 'otv_en' | 'sambad' | 'aajtak' | 'indianexpress';
+export type NewsSourceGroup = 'odisha' | 'aajtak' | 'indianexpress';
+export type NewsSourceFilter = 'all' | NewsSourceGroup;
+export type NewsLanguage = 'or' | 'hi' | 'en';
+
+export interface LiveHeadlineItem {
+  id: string;
+  title: string;
+  link: string;
+  sourceId: NewsSourceId;
+  sourceGroup: NewsSourceGroup;
+  sourceName: string;
+  publishedAt: string;
+  lang: NewsLanguage;
+}
+
+export interface LiveHeadlinesPayload {
+  fetchedAt: string;
+  sourcesStatus: Record<NewsSourceGroup, 'live' | 'partial' | 'unavailable'>;
+  headlines: LiveHeadlineItem[];
+}
 
 export interface WakeAlarmItem {
   id: string;
@@ -35,6 +60,9 @@ export interface AgendaItem {
   id: string;
   title: string;
   time: string; // HH:MM
+  timeSlot: RoutineTimeSlot;
+  priority: TaskPriority;
+  recurring: boolean;
   category: AgendaCategory;
   isMainAgenda: boolean;
   alertEnabled: boolean;
@@ -68,6 +96,59 @@ const STORAGE_WAKE_ALARMS = 'sahayata_hub_routine_wake_v1';
 const STORAGE_AGENDA = 'sahayata_hub_routine_agenda_v1';
 const STORAGE_BEDTIME = 'sahayata_hub_routine_bedtime_v1';
 const STORAGE_BRIEFING_CACHE = 'sahayata_hub_routine_briefing_v1';
+const STORAGE_LIVE_HEADLINES = 'sahayata_hub_live_headlines_v1';
+
+export function inferTimeSlotFromHHMM(hhmm: string): RoutineTimeSlot {
+  const [hRaw] = hhmm.split(':');
+  const h = Number(hRaw);
+  if (Number.isNaN(h)) return 'morning';
+  if (h < 9) return 'morning';
+  if (h < 16) return 'work';
+  if (h < 19) return 'study';
+  return 'evening';
+}
+
+export const ROUTINE_TIME_SLOTS: Array<{
+  id: RoutineTimeSlot;
+  labelEn: string;
+  labelOr: string;
+  rangeEn: string;
+  rangeOr: string;
+  defaultTime: string;
+}> = [
+  {
+    id: 'morning',
+    labelEn: 'Morning Routine',
+    labelOr: 'ସକାଳ ରୁଟିନ୍',
+    rangeEn: '5:00 AM – 9:00 AM',
+    rangeOr: 'ସକାଳ ୫:୦୦ – ୯:୦୦',
+    defaultTime: '06:30',
+  },
+  {
+    id: 'work',
+    labelEn: 'School / Work Hours',
+    labelOr: 'ବିଦ୍ୟାଳୟ / କାର୍ଯ୍ୟ ସମୟ',
+    rangeEn: '9:00 AM – 4:00 PM',
+    rangeOr: 'ସକାଳ ୯:୦୦ – ଅପରାହ୍ଣ ୪:୦୦',
+    defaultTime: '10:00',
+  },
+  {
+    id: 'study',
+    labelEn: 'Tuition / Study',
+    labelOr: 'ଟ୍ୟୁସନ୍ / ଅଧ୍ୟୟନ',
+    rangeEn: '4:00 PM – 7:00 PM',
+    rangeOr: 'ଅପରାହ୍ଣ ୪:୦୦ – ସନ୍ଧ୍ୟା ୭:୦୦',
+    defaultTime: '17:00',
+  },
+  {
+    id: 'evening',
+    labelEn: 'Evening & Personal',
+    labelOr: 'ସନ୍ଧ୍ୟା ଓ ବ୍ୟକ୍ତିଗତ',
+    rangeEn: '7:00 PM – 10:30 PM',
+    rangeOr: 'ସନ୍ଧ୍ୟା ୭:୦୦ – ରାତି ୧୦:୩୦',
+    defaultTime: '20:00',
+  },
+];
 
 export function getTodayIsoDate(): string {
   const d = new Date();
@@ -127,34 +208,350 @@ export const DEFAULT_WAKE_ALARMS: WakeAlarmItem[] = [
 export const DEFAULT_AGENDAS: AgendaItem[] = [
   {
     id: 'ag-default-1',
-    title: 'Morning Walk, Pranayama & Hydration',
-    time: '06:30',
+    title: 'Morning Walk, Pranayama & Warm Water',
+    time: '06:15',
+    timeSlot: 'morning',
+    priority: 'high',
+    recurring: true,
     category: 'health',
     isMainAgenda: true,
     alertEnabled: true,
     completed: false,
-    notes: '20 minutes brisk walk and 2 glasses of warm water.',
+    notes: '20 minutes brisk walk and hydration before starting the day.',
   },
   {
     id: 'ag-default-2',
-    title: 'Primary Work / Farm / Study Deep Focus Block',
+    title: 'School / Primary Work Deep Focus Block',
     time: '09:30',
+    timeSlot: 'work',
+    priority: 'high',
+    recurring: true,
     category: 'main',
     isMainAgenda: true,
     alertEnabled: true,
     completed: false,
-    notes: 'Complete highest-priority task before midday.',
+    notes: 'Complete highest-priority classes, registers, or office tasks before lunch.',
   },
   {
     id: 'ag-default-3',
-    title: 'Family Check-in & Afternoon Planning Review',
-    time: '16:30',
-    category: 'family',
+    title: 'Afternoon Study / Skill Revision Session',
+    time: '17:00',
+    timeSlot: 'study',
+    priority: 'medium',
+    recurring: true,
+    category: 'learning',
     isMainAgenda: false,
     alertEnabled: true,
     completed: false,
   },
+  {
+    id: 'ag-default-4',
+    title: 'Family Dinner & Next-Day Checklist',
+    time: '20:30',
+    timeSlot: 'evening',
+    priority: 'low',
+    recurring: true,
+    category: 'family',
+    isMainAgenda: false,
+    alertEnabled: false,
+    completed: false,
+  },
 ];
+
+export const ROUTINE_TEMPLATES: Array<{
+  id: RoutineTemplateId;
+  nameEn: string;
+  nameOr: string;
+  summaryEn: string;
+  summaryOr: string;
+}> = [
+  {
+    id: 'teacher',
+    nameEn: 'Teacher / School Day',
+    nameOr: 'ଶିକ୍ଷକ / ବିଦ୍ୟାଳୟ ଦିନ',
+    summaryEn: 'Assembly prep, classes, MDM/register check, evening tuition & family time',
+    summaryOr: 'ପ୍ରାର୍ଥନା ସଭା, ପାଠପଢ଼ା, ରେଜିଷ୍ଟର, ସନ୍ଧ୍ୟା ଟ୍ୟୁସନ୍ ଓ ପରିବାର ସମୟ',
+  },
+  {
+    id: 'student',
+    nameEn: 'Student Exam Prep Day',
+    nameOr: 'ଛାତ୍ର ପରୀକ୍ଷା ପ୍ରସ୍ତୁତି ଦିନ',
+    summaryEn: 'Early formula revision, school lectures, tuition & timed mock quiz',
+    summaryOr: 'ସକାଳ ସୂତ୍ର ଅଭ୍ୟାସ, ବିଦ୍ୟାଳୟ, ଟ୍ୟୁସନ୍ ଓ ମକ୍ କୁଇଜ୍ ଅଭ୍ୟାସ',
+  },
+  {
+    id: 'weekend',
+    nameEn: 'Holiday / Weekend',
+    nameOr: 'ଛୁଟି / ରବିବାର ଦିନ',
+    summaryEn: 'Relaxed walk, home errands, hobby reading & weekly planning reset',
+    summaryOr: 'ଆରାମଦାୟକ ସକାଳ ଭ୍ରମଣ, ଘରୋଇ କାମ, ପରିବାର ଓ ସାପ୍ତାହିକ ଯୋଜନା',
+  },
+];
+
+export function buildTemplateAgendas(templateId: RoutineTemplateId, lang: Language): AgendaItem[] {
+  const isOr = lang === 'or';
+  const ts = Date.now();
+
+  if (templateId === 'teacher') {
+    return [
+      {
+        id: `tpl-t-${ts}-1`,
+        title: isOr ? 'ସକାଳ ଭ୍ରମଣ, ଯୋଗ ଓ ଜଳଖିଆ' : 'Morning Walk, Yoga & Breakfast',
+        time: '05:45',
+        timeSlot: 'morning',
+        priority: 'high',
+        recurring: true,
+        category: 'health',
+        isMainAgenda: true,
+        alertEnabled: true,
+        completed: false,
+      },
+      {
+        id: `tpl-t-${ts}-2`,
+        title: isOr ? 'ପାଠ୍ୟ ଯୋଜନା ଓ ସକାଳ ପ୍ରାର୍ଥନା ସଭା ପ୍ରସ୍ତୁତି' : 'Lesson Plan & Morning Assembly Prep',
+        time: '07:30',
+        timeSlot: 'morning',
+        priority: 'high',
+        recurring: true,
+        category: 'main',
+        isMainAgenda: true,
+        alertEnabled: true,
+        completed: false,
+        notes: isOr ? 'ଆଜିର କ୍ଲାସ୍ ନୋଟ୍ସ ଓ ପ୍ରଶ୍ନୋତ୍ତର ଯାଞ୍ଚ' : 'Review today’s chapter points and quiz questions',
+      },
+      {
+        id: `tpl-t-${ts}-3`,
+        title: isOr ? 'ବିଦ୍ୟାଳୟ ଶ୍ରେଣୀ ପାଠପଢ଼ା ଓ ଉପସ୍ଥାନ' : 'School Classes & Attendance Roll',
+        time: '09:45',
+        timeSlot: 'work',
+        priority: 'high',
+        recurring: true,
+        category: 'main',
+        isMainAgenda: true,
+        alertEnabled: true,
+        completed: false,
+      },
+      {
+        id: `tpl-t-${ts}-4`,
+        title: isOr ? 'ମଧ୍ୟାହ୍ନ ଭୋଜନ (MDM) ତଦାରଖ ଓ ଖାତା ଯାଞ୍ଚ' : 'Mid-Day Meal Check & Notebook Grading',
+        time: '13:30',
+        timeSlot: 'work',
+        priority: 'medium',
+        recurring: true,
+        category: 'main',
+        isMainAgenda: false,
+        alertEnabled: true,
+        completed: false,
+      },
+      {
+        id: `tpl-t-${ts}-5`,
+        title: isOr ? 'ସନ୍ଧ୍ୟା ଟ୍ୟୁସନ୍ / ଛାତ୍ର ସନ୍ଦେହ ସମାଧାନ' : 'Evening Tuition & Student Doubt Clearing',
+        time: '17:00',
+        timeSlot: 'study',
+        priority: 'medium',
+        recurring: true,
+        category: 'learning',
+        isMainAgenda: false,
+        alertEnabled: true,
+        completed: false,
+      },
+      {
+        id: `tpl-t-${ts}-6`,
+        title: isOr ? 'ପରିବାର ସହ ରାତ୍ରି ଭୋଜନ ଓ ଆସନ୍ତାକାଲିର ପ୍ରସ୍ତୁତି' : 'Family Dinner & Tomorrow’s Lesson Bag',
+        time: '20:30',
+        timeSlot: 'evening',
+        priority: 'low',
+        recurring: true,
+        category: 'family',
+        isMainAgenda: false,
+        alertEnabled: false,
+        completed: false,
+      },
+    ];
+  }
+
+  if (templateId === 'student') {
+    return [
+      {
+        id: `tpl-s-${ts}-1`,
+        title: isOr ? 'ସକାଳ ସୂତ୍ର ଓ କଠିନ ବିଷୟ ପୁନରାବୃତ୍ତି' : 'Early Formula & Key Definitions Revision',
+        time: '05:30',
+        timeSlot: 'morning',
+        priority: 'high',
+        recurring: true,
+        category: 'learning',
+        isMainAgenda: true,
+        alertEnabled: true,
+        completed: false,
+        notes: isOr ? 'ଗଣିତ ଓ ବିଜ୍ଞାନ ସୂତ୍ର ୪୫ ମିନିଟ୍ ଅଭ୍ୟାସ' : '45 minutes focused Math & Science recall',
+      },
+      {
+        id: `tpl-s-${ts}-2`,
+        title: isOr ? 'ପୂର୍ବବର୍ଷ ପ୍ରଶ୍ନପତ୍ର ଅଭ୍ୟାସ (Mock Practice)' : 'Previous Year Question Paper Practice',
+        time: '07:00',
+        timeSlot: 'morning',
+        priority: 'high',
+        recurring: true,
+        category: 'learning',
+        isMainAgenda: true,
+        alertEnabled: true,
+        completed: false,
+      },
+      {
+        id: `tpl-s-${ts}-3`,
+        title: isOr ? 'ବିଦ୍ୟାଳୟ / କଲେଜ କ୍ଲାସ୍ ଓ ନୋଟ୍ସ ଲେଖା' : 'School / College Lectures & Active Notes',
+        time: '09:30',
+        timeSlot: 'work',
+        priority: 'high',
+        recurring: true,
+        category: 'main',
+        isMainAgenda: true,
+        alertEnabled: false,
+        completed: false,
+      },
+      {
+        id: `tpl-s-${ts}-4`,
+        title: isOr ? 'ମଧ୍ୟାହ୍ନ ବିଶ୍ରାମ ଓ ସ୍ୱାସ୍ଥ୍ୟକର ଭୋଜନ' : 'Lunch Break & 25-Min Power Rest',
+        time: '14:30',
+        timeSlot: 'work',
+        priority: 'low',
+        recurring: true,
+        category: 'health',
+        isMainAgenda: false,
+        alertEnabled: false,
+        completed: false,
+      },
+      {
+        id: `tpl-s-${ts}-5`,
+        title: isOr ? 'ଟ୍ୟୁସନ୍ ଓ ଦୁର୍ବଳ ଅଧ୍ୟାୟ ଗଭୀର ଅଧ୍ୟୟନ' : 'Tuition & Weak-Chapter Deep Study',
+        time: '16:30',
+        timeSlot: 'study',
+        priority: 'high',
+        recurring: true,
+        category: 'learning',
+        isMainAgenda: true,
+        alertEnabled: true,
+        completed: false,
+      },
+      {
+        id: `tpl-s-${ts}-6`,
+        title: isOr ? 'ଫ୍ଲାସ୍‌କାର୍ଡ ଓ କୁଇଜ୍ ସ୍ୱ-ମୂଲ୍ୟାୟନ' : 'Flashcards & Self-Assessment Quiz',
+        time: '19:30',
+        timeSlot: 'evening',
+        priority: 'medium',
+        recurring: true,
+        category: 'learning',
+        isMainAgenda: false,
+        alertEnabled: true,
+        completed: false,
+      },
+      {
+        id: `tpl-s-${ts}-7`,
+        title: isOr ? 'ବହି ବ୍ୟାଗ୍ ସଜାଡ଼ି ଶୀଘ୍ର ବିଶ୍ରାମ' : 'Pack Study Desk & Screen-Free Wind-Down',
+        time: '21:30',
+        timeSlot: 'evening',
+        priority: 'low',
+        recurring: true,
+        category: 'health',
+        isMainAgenda: false,
+        alertEnabled: true,
+        completed: false,
+      },
+    ];
+  }
+
+  // Holiday / Weekend
+  return [
+    {
+      id: `tpl-w-${ts}-1`,
+      title: isOr ? 'ଧୀର ସକାଳ ଭ୍ରମଣ, ଚା ଓ ସକାଳ ଖବର' : 'Relaxed Morning Walk, Tea & Headlines',
+      time: '07:00',
+      timeSlot: 'morning',
+      priority: 'medium',
+      recurring: true,
+      category: 'health',
+      isMainAgenda: true,
+      alertEnabled: true,
+      completed: false,
+    },
+    {
+      id: `tpl-w-${ts}-2`,
+      title: isOr ? 'ଘରୋଇ କାମ ଓ ବଜାର ସଉଦା' : 'Home Organization & Market Errands',
+      time: '10:00',
+      timeSlot: 'work',
+      priority: 'medium',
+      recurring: false,
+      category: 'errand',
+      isMainAgenda: false,
+      alertEnabled: true,
+      completed: false,
+    },
+    {
+      id: `tpl-w-${ts}-3`,
+      title: isOr ? 'ପରିବାର ସହ ସମୟ ଓ ମଧ୍ୟାହ୍ନ ଭୋଜନ' : 'Family Lunch & Relaxed Catch-Up',
+      time: '13:00',
+      timeSlot: 'work',
+      priority: 'low',
+      recurring: true,
+      category: 'family',
+      isMainAgenda: false,
+      alertEnabled: false,
+      completed: false,
+    },
+    {
+      id: `tpl-w-${ts}-4`,
+      title: isOr ? 'ପସନ୍ଦର ବହି ପଠନ / ସୃଜନଶୀଳ ଅଭ୍ୟାସ' : 'Personal Hobby, Reading or Skill Practice',
+      time: '17:00',
+      timeSlot: 'study',
+      priority: 'medium',
+      recurring: true,
+      category: 'learning',
+      isMainAgenda: false,
+      alertEnabled: false,
+      completed: false,
+    },
+    {
+      id: `tpl-w-${ts}-5`,
+      title: isOr ? 'ଆସନ୍ତା ସପ୍ତାହର ଲକ୍ଷ୍ୟ ଓ ଯୋଜନା ସମୀକ୍ଷା' : 'Weekly Review & Next Week Planning',
+      time: '19:45',
+      timeSlot: 'evening',
+      priority: 'high',
+      recurring: true,
+      category: 'main',
+      isMainAgenda: true,
+      alertEnabled: true,
+      completed: false,
+    },
+  ];
+}
+
+export function resetRoutineForTomorrow(items: AgendaItem[]): {
+  nextItems: AgendaItem[];
+  carriedHabitsCount: number;
+  clearedOneOffCount: number;
+} {
+  let carriedHabitsCount = 0;
+  let clearedOneOffCount = 0;
+  const nextItems: AgendaItem[] = [];
+
+  for (const item of items) {
+    if (item.recurring) {
+      carriedHabitsCount += 1;
+      nextItems.push({ ...item, completed: false });
+    } else if (item.completed) {
+      clearedOneOffCount += 1;
+    } else {
+      // Unfinished one-off tasks stay pending for tomorrow
+      nextItems.push(item);
+    }
+  }
+
+  return {
+    nextItems: nextItems.sort((a, b) => a.time.localeCompare(b.time)),
+    carriedHabitsCount,
+    clearedOneOffCount,
+  };
+}
 
 export const DEFAULT_BEDTIME_CONFIG: BedtimeConfig = {
   enabled: true,
@@ -194,9 +591,38 @@ export function saveWakeAlarms(alarms: WakeAlarmItem[]): void {
   safeWrite(STORAGE_WAKE_ALARMS, alarms);
 }
 
+function normalizeAgendaItem(raw: Partial<AgendaItem>, index: number): AgendaItem {
+  const time = typeof raw.time === 'string' && /^\d{2}:\d{2}$/.test(raw.time) ? raw.time : '09:00';
+  const validSlots: RoutineTimeSlot[] = ['morning', 'work', 'study', 'evening'];
+  const timeSlot: RoutineTimeSlot =
+    raw.timeSlot && validSlots.includes(raw.timeSlot) ? raw.timeSlot : inferTimeSlotFromHHMM(time);
+  const validPriorities: TaskPriority[] = ['high', 'medium', 'low'];
+  const priority: TaskPriority =
+    raw.priority && validPriorities.includes(raw.priority)
+      ? raw.priority
+      : raw.isMainAgenda
+      ? 'high'
+      : 'medium';
+
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : `ag-${Date.now()}-${index}`,
+    title: typeof raw.title === 'string' ? raw.title : 'Daily Task',
+    time,
+    timeSlot,
+    priority,
+    recurring: typeof raw.recurring === 'boolean' ? raw.recurring : true,
+    category: raw.category || 'main',
+    isMainAgenda: Boolean(raw.isMainAgenda ?? priority === 'high'),
+    alertEnabled: typeof raw.alertEnabled === 'boolean' ? raw.alertEnabled : true,
+    completed: Boolean(raw.completed),
+    notes: typeof raw.notes === 'string' && raw.notes.trim() ? raw.notes : undefined,
+  };
+}
+
 export function loadAgendas(): AgendaItem[] {
-  const data = safeRead<AgendaItem[] | null>(STORAGE_AGENDA, null);
-  return Array.isArray(data) ? data : DEFAULT_AGENDAS;
+  const data = safeRead<Partial<AgendaItem>[] | null>(STORAGE_AGENDA, null);
+  if (!Array.isArray(data)) return DEFAULT_AGENDAS;
+  return data.map(normalizeAgendaItem);
 }
 
 export function saveAgendas(items: AgendaItem[]): void {
@@ -226,6 +652,32 @@ export function loadCachedBriefing(lang: Language): MorningBriefingData | null {
 export function saveCachedBriefing(lang: Language, data: MorningBriefingData): void {
   const key = `${STORAGE_BRIEFING_CACHE}_${lang}`;
   safeWrite(key, { ...data, generatedDate: getTodayIsoDate() });
+}
+
+export function loadCachedHeadlines(): LiveHeadlinesPayload | null {
+  const cached = safeRead<LiveHeadlinesPayload | null>(STORAGE_LIVE_HEADLINES, null);
+  if (cached && Array.isArray(cached.headlines) && cached.headlines.length > 0) {
+    return cached;
+  }
+  return null;
+}
+
+export function saveCachedHeadlines(payload: LiveHeadlinesPayload): void {
+  if (payload.headlines.length > 0) {
+    safeWrite(STORAGE_LIVE_HEADLINES, payload);
+  }
+}
+
+export function formatRelativeNewsTime(isoString: string, isOr: boolean): string {
+  const ts = Date.parse(isoString);
+  if (Number.isNaN(ts)) return isOr ? 'ଆଜି' : 'Today';
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+  if (diffMin < 2) return isOr ? 'ଏହିକ୍ଷଣି' : 'Just now';
+  if (diffMin < 60) return isOr ? `${diffMin} ମି. ପୂର୍ବେ` : `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return isOr ? `${diffHr} ଘ. ପୂର୍ବେ` : `${diffHr}h ago`;
+  const d = new Date(ts);
+  return d.toLocaleDateString(isOr ? 'or-IN' : 'en-IN', { day: 'numeric', month: 'short' });
 }
 
 // ============================================================================

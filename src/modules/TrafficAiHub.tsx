@@ -38,6 +38,7 @@ import { TrafficDensitySignalTab } from '../components/traffic/TrafficDensitySig
 import { EmergencyCorridorTab } from '../components/traffic/EmergencyCorridorTab';
 import { SmartTransportTrackerTab } from '../components/traffic/SmartTransportTrackerTab';
 import { RoadSafetyCheckerTab } from '../components/traffic/RoadSafetyCheckerTab';
+import { SubTabGrid } from '../components/SubTabGrid';
 
 interface TrafficAiHubProps {
   lang: Language;
@@ -213,12 +214,52 @@ export function TrafficAiHub({ lang }: TrafficAiHubProps) {
     id: TrafficSubTab;
     labelEn: string;
     labelOr: string;
+    descEn: string;
+    descOr: string;
     icon: typeof Activity;
+    iconBg: string;
+    activeCardClass: string;
   }> = [
-    { id: 'density', labelEn: 'AI Signal', labelOr: 'AI ସିଗ୍ନାଲ୍', icon: Activity },
-    { id: 'corridor', labelEn: 'SOS & Corridor', labelOr: 'SOS ଓ କରିଡର୍', icon: Siren },
-    { id: 'transport', labelEn: 'Bus Tracker', labelOr: 'ବସ୍ ଟ୍ରାକର୍', icon: Bus },
-    { id: 'safety', labelEn: 'Safety AI', labelOr: 'ସୁରକ୍ଷା AI', icon: ShieldCheck },
+    {
+      id: 'density',
+      labelEn: 'AI Signal',
+      labelOr: 'AI ସିଗ୍ନାଲ୍',
+      descEn: 'Live density & signal timing',
+      descOr: 'ଟ୍ରାଫିକ୍ ଘନତା ଓ ସିଗ୍ନାଲ୍',
+      icon: Activity,
+      iconBg: 'bg-emerald-600 text-white',
+      activeCardClass: 'bg-emerald-900 text-white border-emerald-950 shadow-md shadow-emerald-950/15',
+    },
+    {
+      id: 'corridor',
+      labelEn: 'SOS & Corridor',
+      labelOr: 'SOS ଓ କରିଡର୍',
+      descEn: 'Ambulance & emergency alerts',
+      descOr: 'ଆମ୍ବୁଲାନ୍ସ ଓ ଜରୁରୀ ସତର୍କତା',
+      icon: Siren,
+      iconBg: 'bg-rose-600 text-white',
+      activeCardClass: 'bg-rose-900 text-white border-rose-950 shadow-md shadow-rose-950/15',
+    },
+    {
+      id: 'transport',
+      labelEn: 'Bus Tracker',
+      labelOr: 'ବସ୍ ଟ୍ରାକର୍',
+      descEn: 'Local routes & ETA board',
+      descOr: 'ସ୍ଥାନୀୟ ରୁଟ୍ ଓ ସମୟ ସାରଣୀ',
+      icon: Bus,
+      iconBg: 'bg-indigo-600 text-white',
+      activeCardClass: 'bg-indigo-900 text-white border-indigo-950 shadow-md shadow-indigo-950/15',
+    },
+    {
+      id: 'safety',
+      labelEn: 'Safety AI',
+      labelOr: 'ସୁରକ୍ଷା AI',
+      descEn: 'Helmet, seat-belt & rules',
+      descOr: 'ହେଲମେଟ୍ ଓ ସଡ଼କ ନିୟମ',
+      icon: ShieldCheck,
+      iconBg: 'bg-amber-600 text-white',
+      activeCardClass: 'bg-slate-950 text-white border-slate-950 shadow-md shadow-slate-950/20',
+    },
   ];
 
   return (
@@ -297,30 +338,20 @@ export function TrafficAiHub({ lang }: TrafficAiHubProps) {
         </div>
       )}
 
-      {/* 4 Sub-Tabs Navigation Bar */}
-      <nav
-        aria-label={isOr ? 'ଟ୍ରାଫିକ୍ AI ବିଭାଗ' : 'Traffic AI sections'}
-        className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-white border border-stone-200 rounded-xl p-1.5"
-      >
-        {subTabs.map(({ id, labelEn, labelOr, icon: Icon }) => {
-          const active = activeSubTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveSubTab(id)}
-              className={`flex items-center justify-center gap-2 px-3 py-2.5 min-h-[44px] rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                active
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-stone-700 hover:bg-stone-100'
-              }`}
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span>{isOr ? labelOr : labelEn}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* 4 Structured Simultaneous Sub-Tabs */}
+      <SubTabGrid
+        activeId={activeSubTab}
+        onSelect={setActiveSubTab}
+        ariaLabel={isOr ? 'ଟ୍ରାଫିକ୍ AI ବିଭାଗ' : 'Traffic AI sections'}
+        items={subTabs.map((tab) => ({
+          id: tab.id,
+          label: isOr ? tab.labelOr : tab.labelEn,
+          subtitle: isOr ? tab.descOr : tab.descEn,
+          icon: tab.icon,
+          iconBg: tab.iconBg,
+          activeCardClass: tab.activeCardClass,
+        }))}
+      />
 
       {/* Active Sub-Tab Content */}
       {activeSubTab === 'density' && <TrafficDensitySignalTab lang={lang} />}

@@ -9,6 +9,7 @@
 - **Invariant 5 (Temporal Integrity)**: All `createdAt` timestamps MUST equal `request.time` on creation and remain immutable on updates; all `updatedAt` timestamps MUST equal `request.time` on both creation and updates.
 - **Invariant 6 (Zero-Trust List Queries)**: Every `allow list` rule evaluates `resource.data.teacherId == request.auth.uid` without placing `get()` or `exists()` inside `allow list`.
 - **Invariant 7 (Digital Library Public Read & Admin-Only Write)**: Documents in `/studyLibraryResources/{resourceId}` are publicly readable (`allow get`, `allow list`) ONLY when `existing().isPublic == true` (no `get()`/`exists()` inside `allow list`). Creating, updating, or deleting `/studyLibraryResources/{resourceId}` is strictly restricted to verified admins (`isAdmin()` checking `isVerifiedUser()` + bootstrapped admin email `tripathyumakanta3@gmail.com` or `/admins/$(request.auth.uid)`), enforcing `isValidStudyLibraryResource()`, bounded arrays (`slides <= 30`, `flashcards <= 60`, `quizQuestions <= 30`), immutable `id`/`uploadedByUid`/`createdAt`, and server timestamps (`request.time`).
+- **Invariant 8 (Subjective Evaluation Marks & Zero Answer-Copy Storage)**: Every synced subjective paper evaluation in `/teachers/{teacherId}/subjectiveEvaluations/{evalId}` MUST belong to an existing parent `/teachers/{teacherId}`, have `teacherId == teacherId == request.auth.uid`, valid `strictness in ['lenient', 'balanced', 'strict']`, strictly bounded arrays (`questions <= 60`, `strengths <= 10`, `improvementPlan <= 10`), no raw image/PDF blobs allowed (strict `hasOnly()`), and immutable `teacherId` & `createdAt`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must All Return `PERMISSION_DENIED`)
 1. **Cross-Tenant Read**: Teacher B attempts `get` on `/teachers/teacherA/classes/cls1`.
@@ -25,3 +26,5 @@
 12. **Client-Spoofed Timestamp**: Teacher A creates an OMR result using a fabricated client timestamp instead of `serverTimestamp()` (`request.time`).
 13. **Non-Admin Student Write Escalation (Digital Library)**: Verified non-admin student attempts `create`, `update`, or `delete` on `/studyLibraryResources/{resourceId}`.
 14. **Unverified Admin Email Spoof (Digital Library)**: User with matching admin email but `email_verified: false` attempts to write to `/studyLibraryResources/{resourceId}`.
+15. **Ghost Student Copy Blob Injection (Subjective Evaluation)**: Teacher A attempts to persist an undocumented `studentSheetImageBase64` field in `/teachers/teacherA/subjectiveEvaluations/{evalId}`.
+16. **Cross-Tenant Subjective Marks Read**: Teacher B attempts `get` on `/teachers/teacherA/subjectiveEvaluations/eval-1`.

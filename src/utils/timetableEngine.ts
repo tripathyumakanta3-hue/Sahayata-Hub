@@ -44,6 +44,8 @@ export interface PeriodLockRule {
 export interface TeacherInput {
   id: string;
   name: string;
+  /** Optional designation / qualification stacked under teacher name (e.g., "TGT (PCM), B.Sc, B.Ed") */
+  designation?: string;
   subject: string;
   classes: string[];
   periodsPerClassPerWeek: number;
@@ -93,6 +95,40 @@ export interface DayScheduleProfile {
   events: BellScheduleEvent[];
 }
 
+export interface SchedulingRulesConfig {
+  /** Ensure no active teacher has zero classes on any working day */
+  enforceMinDailyTeacherLoad: boolean;
+  /** Prevent assigning the same subject more than once in a day for the same class (unless manually locked) */
+  enforceNoDuplicateSubjectPerDay: boolean;
+  /** Prioritize scheduling core/difficult subjects (MTH, SSC, SLE) in the first half (before Lunch/Recess) */
+  enforceCoreFirstHalf: boolean;
+  /** Subject codes or names treated as Core First-Half Priority subjects */
+  coreSubjectKeywords: string[];
+  /** Avoid consecutive (back-to-back) periods of the same subject/teacher in the same class */
+  enforceNoBackToBackSameSubject: boolean;
+  /** Soft constraint: minimize or avoid scheduling consecutive (back-to-back) periods for any teacher across same or different classes whenever possible */
+  avoidTeacherBackToBack: boolean;
+}
+
+export const DEFAULT_CORE_SUBJECT_KEYWORDS: string[] = [
+  'MTH',
+  'Mathematics',
+  'SSC',
+  'Social Science',
+  'SLE',
+  'Second Language English',
+  'English',
+];
+
+export const DEFAULT_SCHEDULING_RULES: SchedulingRulesConfig = {
+  enforceMinDailyTeacherLoad: true,
+  enforceNoDuplicateSubjectPerDay: true,
+  enforceCoreFirstHalf: true,
+  coreSubjectKeywords: [...DEFAULT_CORE_SUBJECT_KEYWORDS],
+  enforceNoBackToBackSameSubject: true,
+  avoidTeacherBackToBack: true,
+};
+
 export interface TimetableConfig {
   schoolName: string;
   classes: string[];
@@ -109,6 +145,8 @@ export interface TimetableConfig {
   pinnedRules: PinnedSubjectRule[];
   /** Period Locking Engine: exact day + period slot locks across all or selected classes */
   periodLocks: PeriodLockRule[];
+  /** Advanced scheduling rules: min daily workload, no duplicate subjects, core first-half, no back-to-back */
+  schedulingRules: SchedulingRulesConfig;
   /** Master Timing & Bell Schedule Profiles (Full-Day Weekday, Half-Day Saturday, Custom) */
   scheduleProfiles: DayScheduleProfile[];
   /** Day-Specific Schedule Rules mapping each day ('mon'..'sat') -> DayScheduleProfile.id */
@@ -125,6 +163,31 @@ export interface TimetableSlot {
   lockedBy?: SlotLockType;
   lockRuleId?: string;
   isCollectiveActivity?: boolean;
+}
+
+export type TimetableConflictType =
+  | 'DUPLICATE_SUBJECT_DAY'
+  | 'BACK_TO_BACK_SUBJECT'
+  | 'TEACHER_BACK_TO_BACK'
+  | 'CORE_AFTER_BREAK'
+  | 'TEACHER_ZERO_DAY'
+  | 'TEACHER_CLASH'
+  | 'AVAILABILITY_VIOLATION'
+  | 'UNPLACED_PERIOD';
+
+export interface TimetableConflict {
+  id: string;
+  type: TimetableConflictType;
+  severity: 'error' | 'warning';
+  className?: string;
+  teacherId?: string;
+  teacherName?: string;
+  day?: DayId;
+  /** 0-based period index when tied to a specific cell */
+  periodIndex?: number;
+  subject?: string;
+  messageEn: string;
+  messageOr: string;
 }
 
 export interface ConstraintIssue {
@@ -148,6 +211,13 @@ export interface TimetableAudit {
   periodLockViolations: number;
   lockedSlotsCount: number;
   subjectLimitViolations: number;
+  duplicateSubjectViolations: number;
+  backToBackViolations: number;
+  /** Soft constraint count: number of un-broken consecutive period pairs assigned to the same teacher (across same or different classes) */
+  teacherBackToBackCount: number;
+  coreAfterBreakViolations: number;
+  teacherZeroDayViolations: number;
+  totalConflicts: number;
   allConstraintsMet: boolean;
 }
 
@@ -166,6 +236,7 @@ export interface GeneratedTimetable {
   unplacedCount: number;
   validation: ConstraintValidationReport;
   audit: TimetableAudit;
+  conflicts: TimetableConflict[];
 }
 
 export interface SubstituteCandidate {
@@ -216,6 +287,7 @@ const DEFAULT_TEACHERS: TeacherInput[] = [
   {
     id: 't1',
     name: 'Rajesh Mohanty',
+    designation: 'TGT (PCM), B.Sc, B.Ed',
     subject: 'Mathematics',
     classes: ['Class VIII', 'Class IX', 'Class X'],
     periodsPerClassPerWeek: 6,
@@ -226,6 +298,7 @@ const DEFAULT_TEACHERS: TeacherInput[] = [
   {
     id: 't2',
     name: 'Sunita Dash',
+    designation: 'TGT (CBZ), B.Sc, B.Ed',
     subject: 'Science',
     classes: ['Class VIII', 'Class IX', 'Class X'],
     periodsPerClassPerWeek: 6,
@@ -236,6 +309,7 @@ const DEFAULT_TEACHERS: TeacherInput[] = [
   {
     id: 't3',
     name: 'Prakash Sahoo',
+    designation: 'TGT (Arts), M.A, B.Ed',
     subject: 'English',
     classes: ['Class VI', 'Class VII', 'Class VIII', 'Class IX', 'Class X'],
     periodsPerClassPerWeek: 5,
@@ -246,6 +320,7 @@ const DEFAULT_TEACHERS: TeacherInput[] = [
   {
     id: 't4',
     name: 'Meenakshi Panda',
+    designation: 'TGT (Odia), M.A, B.Ed',
     subject: 'Odia',
     classes: ['Class VI', 'Class VII', 'Class VIII', 'Class IX', 'Class X'],
     periodsPerClassPerWeek: 5,
@@ -256,6 +331,7 @@ const DEFAULT_TEACHERS: TeacherInput[] = [
   {
     id: 't5',
     name: 'Bikram Nayak',
+    designation: 'TGT (Arts), M.A, B.Ed',
     subject: 'Social Science',
     classes: ['Class VI', 'Class VII', 'Class VIII', 'Class IX', 'Class X'],
     periodsPerClassPerWeek: 5,
@@ -266,6 +342,7 @@ const DEFAULT_TEACHERS: TeacherInput[] = [
   {
     id: 't6',
     name: 'Ananya Tripathy',
+    designation: 'TGT (PCM), B.Sc, B.Ed',
     subject: 'Mathematics',
     classes: ['Class VI', 'Class VII'],
     periodsPerClassPerWeek: 6,
@@ -276,6 +353,7 @@ const DEFAULT_TEACHERS: TeacherInput[] = [
   {
     id: 't7',
     name: 'Subhashree Behera',
+    designation: 'TGT (CBZ), B.Sc, B.Ed',
     subject: 'Science',
     classes: ['Class VI', 'Class VII'],
     periodsPerClassPerWeek: 6,
@@ -286,6 +364,7 @@ const DEFAULT_TEACHERS: TeacherInput[] = [
   {
     id: 't8',
     name: 'Debasis Pradhan',
+    designation: 'Classical / Hindi Teacher',
     subject: 'Sanskrit / Hindi',
     classes: ['Class VI', 'Class VII', 'Class VIII', 'Class IX', 'Class X'],
     periodsPerClassPerWeek: 4,
@@ -296,6 +375,7 @@ const DEFAULT_TEACHERS: TeacherInput[] = [
   {
     id: 't9',
     name: 'Manoj Mishra',
+    designation: 'ICT Instructor, MCA',
     subject: 'Elective / Computer Lab',
     classes: ['Class VI', 'Class VII', 'Class VIII', 'Class IX', 'Class X'],
     periodsPerClassPerWeek: 1,
@@ -306,6 +386,7 @@ const DEFAULT_TEACHERS: TeacherInput[] = [
   {
     id: 't10',
     name: 'Kabita Mohapatra',
+    designation: 'PET, B.P.Ed',
     subject: 'PET & Sports',
     classes: ['Class VI', 'Class VII', 'Class VIII', 'Class IX', 'Class X'],
     periodsPerClassPerWeek: 1,
@@ -502,6 +583,304 @@ export function getPeriodEventForDay(
   return periods[periodIndex] ?? null;
 }
 
+/**
+ * Returns the number of first-half periods (before the Lunch/MDM or main Recess break) for a given day.
+ * Periods with index 0 .. (firstHalfCount - 1) are considered First Half.
+ */
+export function getFirstHalfPeriodCount(config: TimetableConfig, day: DayId): number {
+  const profile = getProfileForDay(config, day);
+  const activeCount = getActivePeriodCountForDay(config, day);
+  if (activeCount <= 1) return activeCount;
+
+  let periodsSeen = 0;
+  let lunchSplit: number | null = null;
+  const breakSplits: number[] = [];
+
+  for (const ev of profile.events) {
+    if (ev.type === 'period') {
+      periodsSeen++;
+    } else if (ev.type === 'break') {
+      if (periodsSeen > 0 && periodsSeen < activeCount) {
+        breakSplits.push(periodsSeen);
+        const text = `${ev.label} ${ev.shortLabel ?? ''}`.toLowerCase();
+        if (/lunch|mdm|mid.?day|meal/.test(text)) {
+          lunchSplit = periodsSeen;
+        }
+      }
+    }
+  }
+
+  if (lunchSplit !== null) return lunchSplit;
+
+  if (breakSplits.length > 0) {
+    const mid = activeCount / 2;
+    let best = breakSplits[0];
+    let bestDist = Math.abs(best - mid);
+    for (const s of breakSplits) {
+      const dist = Math.abs(s - mid);
+      if (dist < bestDist || (dist === bestDist && s > best)) {
+        best = s;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  return Math.ceil(activeCount / 2);
+}
+
+/**
+ * Returns the label of the break that divides First Half from Second Half for a given day.
+ */
+export function getFirstHalfBreakLabel(config: TimetableConfig, day: DayId): string {
+  const profile = getProfileForDay(config, day);
+  const cutoff = getFirstHalfPeriodCount(config, day);
+  let periodsSeen = 0;
+  for (const ev of profile.events) {
+    if (ev.type === 'period') {
+      periodsSeen++;
+    } else if (ev.type === 'break' && periodsSeen === cutoff) {
+      return ev.label;
+    }
+  }
+  return 'Lunch / Recess';
+}
+
+/**
+ * Returns true if a scheduled break (Short Recess, Lunch / MDM, Tiffin, etc.) separates
+ * two adjacent 0-based periods on the given day (or if they are not numerically adjacent).
+ */
+export function hasBreakBetweenPeriods(
+  config: TimetableConfig,
+  day: DayId,
+  periodA: number,
+  periodB: number
+): boolean {
+  if (Math.abs(periodA - periodB) !== 1) return true;
+  const lower = Math.min(periodA, periodB);
+  const profile = getProfileForDay(config, day);
+  let periodsSeen = 0;
+  for (const ev of profile.events) {
+    if (ev.type === 'period') {
+      periodsSeen++;
+    } else if (ev.type === 'break' && periodsSeen === lower + 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getBreakLabelAfterPeriod(
+  config: TimetableConfig,
+  day: DayId,
+  periodIndex: number
+): string | null {
+  const profile = getProfileForDay(config, day);
+  let periodsSeen = 0;
+  for (const ev of profile.events) {
+    if (ev.type === 'period') {
+      periodsSeen++;
+    } else if (ev.type === 'break' && periodsSeen === periodIndex + 1) {
+      return ev.label;
+    }
+  }
+  return null;
+}
+
+export function getTeacherDesignation(
+  teacher: Pick<TeacherInput, 'designation' | 'subject'>
+): string {
+  const explicit = teacher.designation?.trim();
+  if (explicit) return explicit;
+  return teacher.subject?.trim() || 'Assistant Teacher';
+}
+
+export function formatSubjectCode(subject: string): string {
+  const raw = (subject || '').trim();
+  if (!raw) return '';
+  if (/^[A-Za-z0-9/&-]{2,4}$/.test(raw)) {
+    return raw.toUpperCase();
+  }
+  const lower = raw.toLowerCase();
+  if (/\bmth\b/.test(lower) || lower.includes('math')) return 'MTH';
+  if (/\bsle\b/.test(lower) || lower.includes('english')) return 'SLE';
+  if (/\bflo\b/.test(lower) || lower.includes('odia') || lower.includes('oriya') || /\bmil\b/.test(lower)) {
+    return 'FLO';
+  }
+  if (
+    /\bssc\b/.test(lower) ||
+    lower.includes('social science') ||
+    lower.includes('social studies') ||
+    lower.includes('history') ||
+    lower.includes('geography')
+  ) {
+    return 'SSC';
+  }
+  if (/\bscp\b/.test(lower) || lower.includes('physical science') || lower.includes('physics')) {
+    return 'SCP';
+  }
+  if (/\bscl\b/.test(lower) || lower.includes('life science') || lower.includes('biology')) {
+    return 'SCL';
+  }
+  if (lower.includes('chem')) return 'CHM';
+  if (/\bgsc\b/.test(lower) || lower.includes('science')) return 'GSC';
+  if (lower.includes('sanskrit') && lower.includes('hindi')) return 'TLH';
+  if (/\btls\b/.test(lower) || lower.includes('sanskrit')) return 'TLS';
+  if (/\btlh\b/.test(lower) || lower.includes('hindi')) return 'TLH';
+  if (lower.includes('computer') || /\bict\b/.test(lower) || lower.includes('elective')) return 'ICT';
+  if (lower.includes('mass drill') || lower.includes('drill')) return 'DRL';
+  if (lower.includes('club')) return 'CLB';
+  if (lower.includes('yoga')) return 'YOG';
+  if (lower.includes('pet') || lower.includes('sport') || lower.includes('physical ed') || lower.includes('game')) {
+    return 'PET';
+  }
+  if (lower.includes('art') || lower.includes('draw')) return 'ART';
+  if (lower.includes('lib')) return 'LIB';
+  if (lower.includes('evs') || lower.includes('environ')) return 'EVS';
+  if (lower.includes('supw')) return 'SUPW';
+
+  const words = raw.split(/[\s/&,-]+/).filter(Boolean);
+  if (words.length >= 2) {
+    return words
+      .slice(0, 3)
+      .map((w) => w[0])
+      .join('')
+      .toUpperCase();
+  }
+  return raw.slice(0, 3).toUpperCase();
+}
+
+export function formatCompactClass(className: string): string {
+  const cleaned = (className || '').trim();
+  if (!cleaned) return '';
+  return cleaned.replace(/^(?:class|std\.?|grade)\s+/i, '').trim() || cleaned;
+}
+
+export function formatDayMatrixHeader(day: DayId): string {
+  const map: Record<DayId, string> = {
+    mon: 'MON',
+    tue: 'TUES',
+    wed: 'WED',
+    thu: 'THURS',
+    fri: 'FRI',
+    sat: 'SAT',
+  };
+  return map[day] ?? day.toUpperCase();
+}
+
+export interface MasterMatrixPeriodColumn {
+  key: string;
+  day: DayId;
+  periodIndex: number;
+  periodNumber: number;
+  timeRange: string;
+  isDayStart: boolean;
+  isDayEnd: boolean;
+  hasBreakAfter: boolean;
+  breakLabelAfter: string | null;
+}
+
+export interface MasterMatrixDayGroup {
+  day: DayId;
+  label: string;
+  colSpan: number;
+  startColIndex: number;
+  endColIndex: number;
+}
+
+export function buildMasterMatrixColumns(
+  config: TimetableConfig,
+  days: DayId[]
+): {
+  columns: MasterMatrixPeriodColumn[];
+  dayGroups: MasterMatrixDayGroup[];
+} {
+  const columns: MasterMatrixPeriodColumn[] = [];
+  const dayGroups: MasterMatrixDayGroup[] = [];
+
+  for (const day of days) {
+    const activeCount = getActivePeriodCountForDay(config, day);
+    const startColIndex = columns.length;
+    for (let pIdx = 0; pIdx < activeCount; pIdx++) {
+      const ev = getPeriodEventForDay(config, day, pIdx);
+      const timeRange = ev ? formatCompactTimeRange(ev.startTime, ev.endTime) : `P${pIdx + 1}`;
+      const isDayEnd = pIdx === activeCount - 1;
+      const breakLabelAfter = !isDayEnd ? getBreakLabelAfterPeriod(config, day, pIdx) : null;
+      columns.push({
+        key: `${day}-p${pIdx}`,
+        day,
+        periodIndex: pIdx,
+        periodNumber: pIdx + 1,
+        timeRange,
+        isDayStart: pIdx === 0,
+        isDayEnd,
+        hasBreakAfter: Boolean(breakLabelAfter),
+        breakLabelAfter,
+      });
+    }
+    if (activeCount > 0) {
+      dayGroups.push({
+        day,
+        label: formatDayMatrixHeader(day),
+        colSpan: activeCount,
+        startColIndex,
+        endColIndex: columns.length - 1,
+      });
+    }
+  }
+
+  return { columns, dayGroups };
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Checks whether a subject name matches any configured Core First-Half Priority subject
+ * (e.g., MTH / Mathematics, SSC / Social Science, SLE / Second Language English / English).
+ */
+export function isCorePrioritySubject(
+  subject: string,
+  keywords: string[] = DEFAULT_CORE_SUBJECT_KEYWORDS
+): boolean {
+  const normalized = subject.trim().toLowerCase();
+  if (!normalized || !Array.isArray(keywords) || keywords.length === 0) return false;
+
+  for (const rawKw of keywords) {
+    const kw = rawKw.trim().toLowerCase();
+    if (!kw) continue;
+    if (normalized === kw) return true;
+
+    // Built-in standard school code expansions
+    if (kw === 'mth' && (/\bmth\b/.test(normalized) || normalized.includes('math'))) return true;
+    if (
+      kw === 'ssc' &&
+      (/\bssc\b/.test(normalized) ||
+        normalized.includes('social science') ||
+        normalized.includes('social studies'))
+    ) {
+      return true;
+    }
+    if (
+      kw === 'sle' &&
+      (/\bsle\b/.test(normalized) ||
+        normalized.includes('second language english') ||
+        normalized.includes('english'))
+    ) {
+      return true;
+    }
+
+    if (kw.length <= 3) {
+      const rx = new RegExp(`\\b${escapeRegExp(kw)}\\b`, 'i');
+      if (rx.test(normalized)) return true;
+    } else if (normalized.includes(kw)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function getPrimaryScheduleProfile(config: TimetableConfig): DayScheduleProfile {
   const profiles =
     config.scheduleProfiles && config.scheduleProfiles.length > 0
@@ -589,6 +968,7 @@ export const DEFAULT_TIMETABLE_CONFIG: TimetableConfig = {
       deductFromSubjectQuota: true,
     },
   ],
+  schedulingRules: { ...DEFAULT_SCHEDULING_RULES, coreSubjectKeywords: [...DEFAULT_CORE_SUBJECT_KEYWORDS] },
   scheduleProfiles: buildDefaultScheduleProfiles(),
   dayProfileMap: { ...DEFAULT_DAY_PROFILE_MAP },
 };
@@ -608,21 +988,26 @@ function normalizeConfig(raw: Partial<TimetableConfig>): TimetableConfig {
       ? Math.min(9, Math.max(4, raw.periodsPerDay))
       : DEFAULT_TIMETABLE_CONFIG.periodsPerDay;
 
+  const defaultTeacherMap = new Map(DEFAULT_TEACHERS.map((dt) => [dt.id, dt]));
   const teachers: TeacherInput[] =
     Array.isArray(raw.teachers) && raw.teachers.length > 0
-      ? raw.teachers.map((t) => ({
-          id: t.id,
-          name: t.name,
-          subject: t.subject,
-          classes: Array.isArray(t.classes) ? t.classes : [],
-          periodsPerClassPerWeek: Math.max(1, Number(t.periodsPerClassPerWeek) || 4),
-          availableDays:
-            Array.isArray(t.availableDays) && t.availableDays.length > 0
-              ? t.availableDays
-              : [...ALL_DAY_IDS],
-          unavailablePeriods: Array.isArray(t.unavailablePeriods) ? t.unavailablePeriods : [],
-          maxWeeklyPeriods: Math.max(1, Number(t.maxWeeklyPeriods) || 30),
-        }))
+      ? raw.teachers.map((t) => {
+          const fallback = defaultTeacherMap.get(t.id);
+          return {
+            id: t.id,
+            name: t.name,
+            designation: t.designation?.trim() || fallback?.designation || undefined,
+            subject: t.subject,
+            classes: Array.isArray(t.classes) ? t.classes : [],
+            periodsPerClassPerWeek: Math.max(1, Number(t.periodsPerClassPerWeek) || 4),
+            availableDays:
+              Array.isArray(t.availableDays) && t.availableDays.length > 0
+                ? t.availableDays
+                : [...ALL_DAY_IDS],
+            unavailablePeriods: Array.isArray(t.unavailablePeriods) ? t.unavailablePeriods : [],
+            maxWeeklyPeriods: Math.max(1, Number(t.maxWeeklyPeriods) || 30),
+          };
+        })
       : DEFAULT_TIMETABLE_CONFIG.teachers;
 
   const classSubjects: ClassSubjectAllocation[] =
@@ -718,6 +1103,43 @@ function normalizeConfig(raw: Partial<TimetableConfig>): TimetableConfig {
     dayProfileMap[d] = validProfileIds.has(candidate) ? candidate : fallbackProfileId;
   }
 
+  const rawRules = raw.schedulingRules;
+  const cleanKeywords =
+    rawRules && Array.isArray(rawRules.coreSubjectKeywords)
+      ? Array.from(
+          new Set(
+            rawRules.coreSubjectKeywords
+              .map((k) => (typeof k === 'string' ? k.trim() : ''))
+              .filter(Boolean)
+          )
+        )
+      : [...DEFAULT_CORE_SUBJECT_KEYWORDS];
+
+  const schedulingRules: SchedulingRulesConfig = {
+    enforceMinDailyTeacherLoad:
+      typeof rawRules?.enforceMinDailyTeacherLoad === 'boolean'
+        ? rawRules.enforceMinDailyTeacherLoad
+        : DEFAULT_SCHEDULING_RULES.enforceMinDailyTeacherLoad,
+    enforceNoDuplicateSubjectPerDay:
+      typeof rawRules?.enforceNoDuplicateSubjectPerDay === 'boolean'
+        ? rawRules.enforceNoDuplicateSubjectPerDay
+        : DEFAULT_SCHEDULING_RULES.enforceNoDuplicateSubjectPerDay,
+    enforceCoreFirstHalf:
+      typeof rawRules?.enforceCoreFirstHalf === 'boolean'
+        ? rawRules.enforceCoreFirstHalf
+        : DEFAULT_SCHEDULING_RULES.enforceCoreFirstHalf,
+    coreSubjectKeywords:
+      cleanKeywords.length > 0 ? cleanKeywords : [...DEFAULT_CORE_SUBJECT_KEYWORDS],
+    enforceNoBackToBackSameSubject:
+      typeof rawRules?.enforceNoBackToBackSameSubject === 'boolean'
+        ? rawRules.enforceNoBackToBackSameSubject
+        : DEFAULT_SCHEDULING_RULES.enforceNoBackToBackSameSubject,
+    avoidTeacherBackToBack:
+      typeof rawRules?.avoidTeacherBackToBack === 'boolean'
+        ? rawRules.avoidTeacherBackToBack
+        : DEFAULT_SCHEDULING_RULES.avoidTeacherBackToBack,
+  };
+
   return syncPeriodsPerDayFromProfiles({
     schoolName: raw.schoolName || DEFAULT_TIMETABLE_CONFIG.schoolName,
     classes,
@@ -732,6 +1154,7 @@ function normalizeConfig(raw: Partial<TimetableConfig>): TimetableConfig {
         : true,
     pinnedRules,
     periodLocks,
+    schedulingRules,
     scheduleProfiles,
     dayProfileMap,
   });
@@ -750,6 +1173,9 @@ export function loadSavedTimetableConfig(): TimetableConfig {
 export function saveTimetableConfig(config: TimetableConfig): void {
   try {
     localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(config));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('sahayata-timetable-updated'));
+    }
   } catch {
     // Ignore storage quota errors
   }
@@ -764,7 +1190,10 @@ export function loadSavedTimetableResult(): GeneratedTimetable | null {
       !parsed ||
       !parsed.audit ||
       !parsed.validation ||
-      typeof parsed.audit.periodLockViolations !== 'number'
+      typeof parsed.audit.periodLockViolations !== 'number' ||
+      typeof parsed.audit.duplicateSubjectViolations !== 'number' ||
+      typeof parsed.audit.teacherBackToBackCount !== 'number' ||
+      !Array.isArray(parsed.conflicts)
     ) {
       return null;
     }
@@ -1247,6 +1676,90 @@ export function validateTimetableConstraints(config: TimetableConfig): Constrain
     }
   }
 
+  // 6. Advisory checks for advanced Scheduling Rules (Min Daily Load, No Duplicate Subjects, Core First-Half)
+  const rules = config.schedulingRules ?? DEFAULT_SCHEDULING_RULES;
+
+  if (rules.enforceMinDailyTeacherLoad) {
+    for (const teacher of teachers) {
+      const demand = teacherDemandMap.get(teacher.id) ?? 0;
+      if (demand > 0 && demand < days.length) {
+        warnings.push({
+          code: 'TEACHER_MIN_DAILY_INSUFFICIENT_PERIODS',
+          severity: 'warning',
+          messageEn: `${teacher.name} has only ${demand} weekly period(s) across ${days.length} working days, so at least ${days.length - demand} day(s) will have 0 classes.`,
+          messageOr: `${teacher.name} ଙ୍କର ${days.length} କାର୍ଯ୍ୟ ଦିବସ ପାଇଁ କେବଳ ${demand} ସାପ୍ତାହିକ ପିରିୟଡ୍ ଅଛି, ତେଣୁ ଅତିକମରେ ${days.length - demand} ଦିନ ଶୂନ୍ୟ କ୍ଲାସ୍ ରହିବ।`,
+        });
+      }
+      const unavailWorkingDays = days.filter((d) => !teacher.availableDays.includes(d));
+      if (demand > 0 && unavailWorkingDays.length > 0) {
+        warnings.push({
+          code: 'TEACHER_MIN_DAILY_UNAVAILABLE_DAY',
+          severity: 'warning',
+          messageEn: `${teacher.name} is marked unavailable on ${unavailWorkingDays.length} working day(s), which prevents assigning a class every day.`,
+          messageOr: `${teacher.name} ${unavailWorkingDays.length}ଟି କାର୍ଯ୍ୟ ଦିବସରେ ଅନୁପଲବ୍ଧ ଅଛନ୍ତି, ତେଣୁ ପ୍ରତିଦିନ କ୍ଲାସ୍ ଦିଆଯାଇପାରିବ ନାହିଁ।`,
+        });
+      }
+    }
+  }
+
+  if (rules.enforceNoDuplicateSubjectPerDay) {
+    for (const cls of classes) {
+      const bySubject = new Map<string, { label: string; count: number }>();
+      for (const alloc of classSubjects) {
+        if (alloc.className !== cls) continue;
+        const key = alloc.subject.trim().toLowerCase();
+        const prev = bySubject.get(key) ?? { label: alloc.subject, count: 0 };
+        prev.count += alloc.weeklyLimit;
+        bySubject.set(key, prev);
+      }
+      for (const entry of bySubject.values()) {
+        if (entry.count > days.length) {
+          warnings.push({
+            code: 'SUBJECT_EXCEEDS_WORKING_DAYS',
+            severity: 'warning',
+            messageEn: `${cls} has ${entry.count} weekly periods of "${entry.label}" across ${days.length} working days; at least one day must repeat this subject.`,
+            messageOr: `${cls} ରେ "${entry.label}" ର ${entry.count} ପିରିୟଡ୍ ଅଛି (${days.length} କାର୍ଯ୍ୟ ଦିବସ); ଅତିକମରେ ଗୋଟିଏ ଦିନରେ ଏହା ପୁନରାବୃତ୍ତି ହେବ।`,
+          });
+        }
+      }
+    }
+  }
+
+  if (rules.enforceCoreFirstHalf) {
+    const totalWeeklyFirstHalfSlots = days.reduce(
+      (sum, d) => sum + getFirstHalfPeriodCount(config, d),
+      0
+    );
+    const coreDemandByTeacher = new Map<string, number>();
+    for (const alloc of classSubjects) {
+      if (!classes.includes(alloc.className)) continue;
+      if (!isCorePrioritySubject(alloc.subject, rules.coreSubjectKeywords)) continue;
+      const rem = Math.max(0, alloc.weeklyLimit - (deductedQuotaByAlloc.get(alloc.id) ?? 0));
+      coreDemandByTeacher.set(alloc.teacherId, (coreDemandByTeacher.get(alloc.teacherId) ?? 0) + rem);
+    }
+    for (const [tid, coreCount] of coreDemandByTeacher.entries()) {
+      const teacher = teacherMap.get(tid);
+      if (!teacher) continue;
+      const teacherFirstHalfCapacity = days.reduce((sum, d) => {
+        if (!teacher.availableDays.includes(d)) return sum;
+        const fh = getFirstHalfPeriodCount(config, d);
+        let open = 0;
+        for (let p = 0; p < fh; p++) {
+          if (!teacher.unavailablePeriods.includes(p)) open++;
+        }
+        return sum + open;
+      }, 0);
+      if (coreCount > Math.min(totalWeeklyFirstHalfSlots, teacherFirstHalfCapacity)) {
+        warnings.push({
+          code: 'CORE_TEACHER_FIRST_HALF_OVERFLOW',
+          severity: 'warning',
+          messageEn: `${teacher.name} (${teacher.subject}) teaches ${coreCount} core periods/week but has only ${teacherFirstHalfCapacity} pre-break slot(s) available; extra periods will spill after Lunch/Recess.`,
+          messageOr: `${teacher.name} (${teacher.subject}) ଙ୍କର ${coreCount}ଟି ମୁଖ୍ୟ ପିରିୟଡ୍ ଅଛି, କିନ୍ତୁ ମଧ୍ୟାନ୍ତର ପୂର୍ବରୁ କେବଳ ${teacherFirstHalfCapacity}ଟି ସ୍ଲଟ୍ ଉପଲବ୍ଧ; ଅତିରିକ୍ତ ପିରିୟଡ୍ ପରେ ପଡ଼ିବ।`,
+        });
+      }
+    }
+  }
+
   return {
     isValid: errors.length === 0,
     errors,
@@ -1275,14 +1788,22 @@ export function generateClashFreeTimetable(
     pinnedRules,
   } = config;
 
+  const rules: SchedulingRulesConfig = config.schedulingRules ?? DEFAULT_SCHEDULING_RULES;
   const teacherMap = new Map(teachers.map((t) => [t.id, t]));
   const dayActivePeriodsMap = new Map<DayId, number>(
     days.map((d) => [d, getActivePeriodCountForDay(config, d)])
   );
+  const dayFirstHalfMap = new Map<DayId, number>(
+    days.map((d) => [d, getFirstHalfPeriodCount(config, d)])
+  );
   const getDayPeriods = (d: DayId) => dayActivePeriodsMap.get(d) ?? periodsPerDay;
   const getDayLastPeriod = (d: DayId) => Math.max(0, getDayPeriods(d) - 1);
+  const getDayFirstHalf = (d: DayId) => dayFirstHalfMap.get(d) ?? Math.ceil(getDayPeriods(d) / 2);
   const totalAvailableSlots =
     classes.length * days.reduce((sum, d) => sum + getDayPeriods(d), 0);
+
+  const isCoreSubject = (subject: string) =>
+    rules.enforceCoreFirstHalf && isCorePrioritySubject(subject, rules.coreSubjectKeywords);
 
   const runSingleAttempt = (attemptSeed: number): GeneratedTimetable => {
     const classGrid = createEmptyGrid<TimetableSlot>(classes, days, periodsPerDay);
@@ -1404,7 +1925,6 @@ export function generateClashFreeTimetable(
         const ctTeacher = teacherMap.get(ctId);
         if (!ctTeacher) continue;
 
-        // Gather allocations of this Class Teacher in this class (preferring any P1-pinned subject first)
         const ctAllocs = classSubjects
           .filter((a) => a.className === cls && a.teacherId === ctId)
           .sort((a, b) => {
@@ -1419,8 +1939,14 @@ export function generateClashFreeTimetable(
           if (!isTeacherAvailableAt(ctTeacher, day, 0)) continue;
           if ((teacherAssignedCount.get(ctId) ?? 0) >= ctTeacher.maxWeeklyPeriods) continue;
 
-          // Pick an allocation with remaining weekly quota
-          const chosenAlloc = ctAllocs.find((a) => (remainingByAlloc.get(a.id) ?? 0) > 0);
+          // Prefer an allocation that isn't already manually locked on this day if duplicate rule is ON
+          const chosenAlloc =
+            ctAllocs.find(
+              (a) =>
+                (remainingByAlloc.get(a.id) ?? 0) > 0 &&
+                (!rules.enforceNoDuplicateSubjectPerDay ||
+                  !classGrid[cls][day].some((s) => s && subjectMatchesRule(s.subject, a.subject)))
+            ) ?? ctAllocs.find((a) => (remainingByAlloc.get(a.id) ?? 0) > 0);
           if (!chosenAlloc) continue;
 
           placeSlot(cls, day, 0, ctTeacher, chosenAlloc.subject, 'class_teacher_p1');
@@ -1429,11 +1955,12 @@ export function generateClashFreeTimetable(
       }
     }
 
-    // PHASE 2: Place Pinned Subjects strictly into First (0) or Day-Specific Last Period
+    // PHASE 2: Place Pinned Subjects strictly, then Core Priority subjects, then General subjects
     interface PendingUnit {
       alloc: ClassSubjectAllocation;
       teacher: TeacherInput;
       pinPosition: PinPosition | null;
+      isCore: boolean;
     }
 
     const getAllowedPeriodsForDay = (pinPosition: PinPosition | null, d: DayId): number[] => {
@@ -1453,20 +1980,84 @@ export function generateClashFreeTimetable(
       if (!teacher) continue;
 
       const pinPos = getPinPositionForAllocation(alloc, pinnedRules);
+      const coreFlag = isCoreSubject(alloc.subject);
       const targetBucket = pinPos ? pinnedUnits : generalUnits;
       for (let i = 0; i < rem; i++) {
         targetBucket.push({
           alloc,
           teacher,
           pinPosition: pinPos,
+          isCore: coreFlag,
         });
       }
     }
+
+    const hasSameSubjectOnDay = (
+      className: string,
+      day: DayId,
+      subject: string,
+      excludePeriod = -1
+    ): boolean => {
+      const row = classGrid[className][day];
+      for (let i = 0; i < row.length; i++) {
+        if (i === excludePeriod) continue;
+        const s = row[i];
+        if (s && subjectMatchesRule(s.subject, subject)) return true;
+      }
+      return false;
+    };
+
+    const causesBackToBack = (
+      className: string,
+      day: DayId,
+      period: number,
+      teacherId: string,
+      subject: string,
+      ignorePeriod = -1
+    ): boolean => {
+      const dayCount = getDayPeriods(day);
+      const row = classGrid[className][day];
+      const checkAdj = (idx: number) => {
+        if (idx < 0 || idx >= dayCount || idx === ignorePeriod) return false;
+        const adj = row[idx];
+        if (!adj) return false;
+        if (subjectMatchesRule(adj.subject, subject)) return true;
+        if (adj.teacherId === teacherId && !adj.isCollectiveActivity) return true;
+        return false;
+      };
+      return checkAdj(period - 1) || checkAdj(period + 1);
+    };
+
+    const isUnbrokenAdjacent = (day: DayId, pA: number, pB: number): boolean =>
+      Math.abs(pA - pB) === 1 && !hasBreakBetweenPeriods(config, day, pA, pB);
+
+    const countTeacherBackToBackOnDay = (teacherId: string, day: DayId): number => {
+      const dayCount = getDayPeriods(day);
+      const tRow = teacherGrid[teacherId]?.[day];
+      if (!tRow) return 0;
+      let pairs = 0;
+      for (let i = 0; i < dayCount - 1; i++) {
+        const a = tRow[i];
+        const b = tRow[i + 1];
+        if (!a || !b) continue;
+        if (a.isCollectiveActivity || b.isCollectiveActivity) continue;
+        if (isUnbrokenAdjacent(day, i, i + 1)) {
+          pairs++;
+        }
+      }
+      return pairs;
+    };
 
     const countFeasibleSlots = (unit: PendingUnit): number => {
       let count = 0;
       for (const day of days) {
         if (!unit.teacher.availableDays.includes(day)) continue;
+        if (
+          rules.enforceNoDuplicateSubjectPerDay &&
+          hasSameSubjectOnDay(unit.alloc.className, day, unit.alloc.subject)
+        ) {
+          continue;
+        }
         const allowedToday = getAllowedPeriodsForDay(unit.pinPosition, day);
         for (const p of allowedToday) {
           if (unit.teacher.unavailablePeriods.includes(p)) continue;
@@ -1481,26 +2072,29 @@ export function generateClashFreeTimetable(
       return count;
     };
 
-    const placeUnitWithRepair = (unit: PendingUnit): boolean => {
-      const { alloc, teacher, pinPosition } = unit;
+    const findBestSlotForUnit = (
+      unit: PendingUnit,
+      strictMode: boolean
+    ): { day: DayId; period: number; score: number } | null => {
+      const { alloc, teacher, pinPosition, isCore } = unit;
       const className = alloc.className;
-
-      if ((teacherAssignedCount.get(teacher.id) ?? 0) >= teacher.maxWeeklyPeriods) {
-        return false;
-      }
-
       let bestCandidate: { day: DayId; period: number; score: number } | null = null;
 
       for (const day of days) {
         if (!teacher.availableDays.includes(day)) continue;
-        const dayCount = getDayPeriods(day);
         const allowedToday = getAllowedPeriodsForDay(pinPosition, day);
         const classDayRow = classGrid[className][day];
         const teacherDayRow = teacherGrid[teacher.id][day];
+        const firstHalfEnd = getDayFirstHalf(day);
 
         const sameSubjectToday = classDayRow.filter(
-          (s) => s && s.subject === alloc.subject && s.teacherId === teacher.id
+          (s) => s && subjectMatchesRule(s.subject, alloc.subject)
         ).length;
+
+        if (strictMode && rules.enforceNoDuplicateSubjectPerDay && sameSubjectToday > 0) {
+          continue;
+        }
+
         const teacherLoadToday = teacherDayRow.filter(Boolean).length;
         const classLoadToday = classDayRow.filter(Boolean).length;
 
@@ -1509,17 +2103,79 @@ export function generateClashFreeTimetable(
           if (classDayRow[p] !== null) continue;
           if (teacherDayRow[p] !== null) continue;
 
-          let score = 0;
-          score += sameSubjectToday * 55;
-          const prevSlot = p > 0 ? classDayRow[p - 1] : null;
-          const nextSlot = p < dayCount - 1 ? classDayRow[p + 1] : null;
-          if (prevSlot?.teacherId === teacher.id || nextSlot?.teacherId === teacher.id) {
-            score += 24;
+          const isBackToBack = causesBackToBack(className, day, p, teacher.id, alloc.subject);
+          if (strictMode && rules.enforceNoBackToBackSameSubject && isBackToBack) {
+            continue;
           }
-          score += teacherLoadToday * 6 + classLoadToday * 4;
-          if (!pinPosition) {
+
+          let score = 0;
+
+          // Rule 2: Minimum Daily Teacher Workload — strongly reward filling a teacher's 0-class working day
+          if (rules.enforceMinDailyTeacherLoad && teacherLoadToday === 0) {
+            score -= 320;
+          }
+
+          // Rule 3: No Duplicate Subject per Day (relaxed fallback penalty)
+          if (sameSubjectToday > 0) {
+            score += rules.enforceNoDuplicateSubjectPerDay ? 1400 * sameSubjectToday : 55 * sameSubjectToday;
+          }
+
+          // Rule 5: No Back-to-Back Repetition (relaxed fallback penalty)
+          if (isBackToBack) {
+            score += rules.enforceNoBackToBackSameSubject ? 950 : 28;
+          }
+
+          // Rule 4: First-Half Priority for Core Subjects (MTH, SSC, SLE before Lunch/Recess)
+          if (rules.enforceCoreFirstHalf && !pinPosition) {
+            if (isCore) {
+              if (p >= firstHalfEnd) {
+                score += 480 + (p - firstHalfEnd) * 18;
+              } else {
+                score -= 40;
+                score += p * 1.5;
+              }
+            } else {
+              // Gently steer non-core subjects toward second half so pre-break stays open for core subjects
+              if (p < firstHalfEnd) {
+                score += 26;
+              } else {
+                score += (p - firstHalfEnd) * 0.8;
+              }
+            }
+          } else if (!pinPosition) {
             score += p * 0.5;
           }
+
+          // Soft Constraint: Minimize back-to-back periods for any teacher (across same or different classes)
+          if (rules.avoidTeacherBackToBack) {
+            const prevBusy = p > 0 && teacherDayRow[p - 1] !== null && !teacherDayRow[p - 1]?.isCollectiveActivity;
+            const nextBusy =
+              p + 1 < periodsPerDay &&
+              teacherDayRow[p + 1] !== null &&
+              !teacherDayRow[p + 1]?.isCollectiveActivity;
+
+            let unbrokenNeighbors = 0;
+            let breakSeparatedNeighbors = 0;
+            if (prevBusy) {
+              if (isUnbrokenAdjacent(day, p - 1, p)) unbrokenNeighbors++;
+              else breakSeparatedNeighbors++;
+            }
+            if (nextBusy) {
+              if (isUnbrokenAdjacent(day, p, p + 1)) unbrokenNeighbors++;
+              else breakSeparatedNeighbors++;
+            }
+
+            if (unbrokenNeighbors === 1) {
+              score += 185;
+            } else if (unbrokenNeighbors >= 2) {
+              score += 410;
+            }
+            if (breakSeparatedNeighbors > 0) {
+              score += breakSeparatedNeighbors * 12;
+            }
+          }
+
+          score += teacherLoadToday * 8 + classLoadToday * 4;
           score += (hashUnit(`${teacher.id}-${className}-${alloc.subject}-${day}-${p}`) % 7) * 0.2;
 
           if (!bestCandidate || score < bestCandidate.score) {
@@ -1528,6 +2184,12 @@ export function generateClashFreeTimetable(
         }
       }
 
+      return bestCandidate;
+    };
+
+    const trySwapRepair = (unit: PendingUnit, strictMode: boolean): boolean => {
+      const { alloc, teacher, pinPosition } = unit;
+      const className = alloc.className;
       const lockType: SlotLockType =
         pinPosition === 'first'
           ? 'pinned_first'
@@ -1535,18 +2197,26 @@ export function generateClashFreeTimetable(
           ? 'pinned_last'
           : null;
 
-      if (bestCandidate) {
-        placeSlot(className, bestCandidate.day, bestCandidate.period, teacher, alloc.subject, lockType);
-        return true;
-      }
-
-      // Constraint-preserving 1-step swap repair
       for (const day of days) {
         if (!teacher.availableDays.includes(day)) continue;
+        if (
+          strictMode &&
+          rules.enforceNoDuplicateSubjectPerDay &&
+          hasSameSubjectOnDay(className, day, alloc.subject)
+        ) {
+          continue;
+        }
         const allowedToday = getAllowedPeriodsForDay(pinPosition, day);
         for (const p of allowedToday) {
           if (teacher.unavailablePeriods.includes(p)) continue;
           if (classGrid[className][day][p] !== null) continue;
+          if (
+            strictMode &&
+            rules.enforceNoBackToBackSameSubject &&
+            causesBackToBack(className, day, p, teacher.id, alloc.subject)
+          ) {
+            continue;
+          }
 
           const blocking = teacherGrid[teacher.id][day][p];
           if (!blocking) continue;
@@ -1562,39 +2232,101 @@ export function generateClashFreeTimetable(
 
           for (const altDay of days) {
             if (!teacher.availableDays.includes(altDay)) continue;
+            if (
+              strictMode &&
+              rules.enforceNoDuplicateSubjectPerDay &&
+              altDay !== day &&
+              hasSameSubjectOnDay(otherClass, altDay, blocking.subject)
+            ) {
+              continue;
+            }
             const blockingAllowedToday = getAllowedPeriodsForDay(blockingPin, altDay);
             for (const altP of blockingAllowedToday) {
               if (altDay === day && altP === p) continue;
               if (teacher.unavailablePeriods.includes(altP)) continue;
               if (
-                classGrid[otherClass][altDay][altP] === null &&
-                teacherGrid[teacher.id][altDay][altP] === null
+                classGrid[otherClass][altDay][altP] !== null ||
+                teacherGrid[teacher.id][altDay][altP] !== null
               ) {
-                classGrid[otherClass][day][p] = null;
-                classGrid[otherClass][altDay][altP] = blocking;
-                teacherGrid[teacher.id][altDay][altP] = blocking;
-
-                const slot: TimetableSlot = {
-                  teacherId: teacher.id,
-                  teacherName: teacher.name,
-                  subject: alloc.subject,
-                  className,
-                  lockedBy: lockType,
-                };
-                classGrid[className][day][p] = slot;
-                teacherGrid[teacher.id][day][p] = slot;
-                teacherAssignedCount.set(
-                  teacher.id,
-                  (teacherAssignedCount.get(teacher.id) ?? 0) + 1
-                );
-                return true;
+                continue;
               }
+              if (
+                strictMode &&
+                rules.enforceNoBackToBackSameSubject &&
+                causesBackToBack(
+                  otherClass,
+                  altDay,
+                  altP,
+                  teacher.id,
+                  blocking.subject,
+                  altDay === day ? p : -1
+                )
+              ) {
+                continue;
+              }
+
+              classGrid[otherClass][day][p] = null;
+              classGrid[otherClass][altDay][altP] = blocking;
+              teacherGrid[teacher.id][altDay][altP] = blocking;
+
+              const slot: TimetableSlot = {
+                teacherId: teacher.id,
+                teacherName: teacher.name,
+                subject: alloc.subject,
+                className,
+                lockedBy: lockType,
+              };
+              classGrid[className][day][p] = slot;
+              teacherGrid[teacher.id][day][p] = slot;
+              teacherAssignedCount.set(
+                teacher.id,
+                (teacherAssignedCount.get(teacher.id) ?? 0) + 1
+              );
+              return true;
             }
           }
         }
       }
 
       return false;
+    };
+
+    const placeUnitWithRepair = (unit: PendingUnit): boolean => {
+      const { alloc, teacher, pinPosition } = unit;
+      const className = alloc.className;
+
+      if ((teacherAssignedCount.get(teacher.id) ?? 0) >= teacher.maxWeeklyPeriods) {
+        return false;
+      }
+
+      const lockType: SlotLockType =
+        pinPosition === 'first'
+          ? 'pinned_first'
+          : pinPosition === 'last'
+          ? 'pinned_last'
+          : null;
+
+      // Pass 1: Strict placement (no duplicate subject per day, no back-to-back)
+      const strictCandidate = findBestSlotForUnit(unit, true);
+      if (strictCandidate) {
+        placeSlot(className, strictCandidate.day, strictCandidate.period, teacher, alloc.subject, lockType);
+        return true;
+      }
+
+      // Pass 1b: Strict 1-step swap repair
+      if (trySwapRepair(unit, true)) {
+        return true;
+      }
+
+      // Pass 2: Relaxed placement fallback (highlights conflicts clearly after generation)
+      const relaxedCandidate = findBestSlotForUnit(unit, false);
+      if (relaxedCandidate) {
+        placeSlot(className, relaxedCandidate.day, relaxedCandidate.period, teacher, alloc.subject, lockType);
+        return true;
+      }
+
+      // Pass 2b: Relaxed 1-step swap repair
+      return trySwapRepair(unit, false);
     };
 
     // Place pinned units first (sorted dynamically by MRV)
@@ -1614,10 +2346,13 @@ export function generateClashFreeTimetable(
       }
     }
 
-    // Place general units sorted by MRV (fewest feasible slots first, then heaviest teacher)
+    // Place general units: prioritize Core subjects (MTH, SSC, SLE) first so they claim pre-break slots, then MRV
     const remainingGeneral = [...generalUnits];
     while (remainingGeneral.length > 0) {
       remainingGeneral.sort((a, b) => {
+        if (rules.enforceCoreFirstHalf && a.isCore !== b.isCore) {
+          return a.isCore ? -1 : 1;
+        }
         const diff = countFeasibleSlots(a) - countFeasibleSlots(b);
         if (diff !== 0) return diff;
         return (
@@ -1631,7 +2366,384 @@ export function generateClashFreeTimetable(
       }
     }
 
-    // PHASE 3: Authoritative Post-Generation Constraint Audit
+    // PHASE 2B: Post-Placement Repair Passes
+    // 1) Core First-Half Swap Pass: pull any unlocked Core subject from after-break to before-break
+    if (rules.enforceCoreFirstHalf) {
+      for (const cls of classes) {
+        for (const day of days) {
+          const dayCount = getDayPeriods(day);
+          const firstHalfEnd = getDayFirstHalf(day);
+          for (let lateP = firstHalfEnd; lateP < dayCount; lateP++) {
+            const lateSlot = classGrid[cls][day][lateP];
+            if (!lateSlot || lateSlot.lockedBy !== null) continue;
+            if (!isCoreSubject(lateSlot.subject)) continue;
+            const lateTeacher = teacherMap.get(lateSlot.teacherId);
+            if (!lateTeacher) continue;
+
+            for (let earlyP = 0; earlyP < firstHalfEnd; earlyP++) {
+              if (!isTeacherAvailableAt(lateTeacher, day, earlyP)) continue;
+              const earlySlot = classGrid[cls][day][earlyP];
+
+              if (earlySlot === null) {
+                if (teacherGrid[lateTeacher.id][day][earlyP] !== null) continue;
+                if (
+                  rules.enforceNoBackToBackSameSubject &&
+                  causesBackToBack(cls, day, earlyP, lateTeacher.id, lateSlot.subject, lateP)
+                ) {
+                  continue;
+                }
+                classGrid[cls][day][lateP] = null;
+                teacherGrid[lateTeacher.id][day][lateP] = null;
+                classGrid[cls][day][earlyP] = lateSlot;
+                teacherGrid[lateTeacher.id][day][earlyP] = lateSlot;
+                break;
+              } else if (earlySlot.lockedBy === null && !isCoreSubject(earlySlot.subject)) {
+                const earlyTeacher = teacherMap.get(earlySlot.teacherId);
+                if (!earlyTeacher) continue;
+                if (!isTeacherAvailableAt(earlyTeacher, day, lateP)) continue;
+                if (
+                  teacherGrid[lateTeacher.id][day][earlyP] !== null ||
+                  teacherGrid[earlyTeacher.id][day][lateP] !== null
+                ) {
+                  continue;
+                }
+                // Temporarily swap and verify no back-to-back violation introduced
+                classGrid[cls][day][earlyP] = lateSlot;
+                classGrid[cls][day][lateP] = earlySlot;
+                const b2bBad =
+                  rules.enforceNoBackToBackSameSubject &&
+                  (causesBackToBack(cls, day, earlyP, lateSlot.teacherId, lateSlot.subject) ||
+                    causesBackToBack(cls, day, lateP, earlySlot.teacherId, earlySlot.subject));
+                if (b2bBad) {
+                  classGrid[cls][day][earlyP] = earlySlot;
+                  classGrid[cls][day][lateP] = lateSlot;
+                  continue;
+                }
+                teacherGrid[lateTeacher.id][day][lateP] = null;
+                teacherGrid[earlyTeacher.id][day][earlyP] = null;
+                teacherGrid[lateTeacher.id][day][earlyP] = lateSlot;
+                teacherGrid[earlyTeacher.id][day][lateP] = earlySlot;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2) Minimum Daily Teacher Workload Repair Pass: ensure every active teacher gets >= 1 period on every available day
+    if (rules.enforceMinDailyTeacherLoad) {
+      for (const teacher of teachers) {
+        if ((teacherAssignedCount.get(teacher.id) ?? 0) < 2) continue;
+
+        for (const zeroDay of days) {
+          if (!teacher.availableDays.includes(zeroDay)) continue;
+          const zeroDayLoad = teacherGrid[teacher.id][zeroDay].filter(Boolean).length;
+          if (zeroDayLoad > 0) continue;
+
+          const zeroDayCount = getDayPeriods(zeroDay);
+          let fixed = false;
+
+          // Search for a donor day where this teacher has >= 2 periods and an unlocked slot we can move/swap
+          for (const donorDay of days) {
+            if (fixed || donorDay === zeroDay) continue;
+            const donorRow = teacherGrid[teacher.id][donorDay];
+            if (donorRow.filter(Boolean).length < 2) continue;
+
+            for (let donorP = 0; donorP < getDayPeriods(donorDay); donorP++) {
+              if (fixed) break;
+              const donorSlot = donorRow[donorP];
+              if (!donorSlot || donorSlot.lockedBy !== null) continue;
+              const cls = donorSlot.className;
+
+              if (
+                rules.enforceNoDuplicateSubjectPerDay &&
+                hasSameSubjectOnDay(cls, zeroDay, donorSlot.subject)
+              ) {
+                continue;
+              }
+
+              // Option A: Direct move to an empty slot in the same class on zeroDay
+              for (let targetP = 0; targetP < zeroDayCount; targetP++) {
+                if (!isTeacherAvailableAt(teacher, zeroDay, targetP)) continue;
+                if (classGrid[cls][zeroDay][targetP] !== null) continue;
+                if (teacherGrid[teacher.id][zeroDay][targetP] !== null) continue;
+                if (
+                  rules.enforceNoBackToBackSameSubject &&
+                  causesBackToBack(cls, zeroDay, targetP, teacher.id, donorSlot.subject)
+                ) {
+                  continue;
+                }
+                if (
+                  rules.enforceCoreFirstHalf &&
+                  isCoreSubject(donorSlot.subject) &&
+                  donorP < getDayFirstHalf(donorDay) &&
+                  targetP >= getDayFirstHalf(zeroDay)
+                ) {
+                  continue;
+                }
+
+                classGrid[cls][donorDay][donorP] = null;
+                teacherGrid[teacher.id][donorDay][donorP] = null;
+                classGrid[cls][zeroDay][targetP] = donorSlot;
+                teacherGrid[teacher.id][zeroDay][targetP] = donorSlot;
+                fixed = true;
+                break;
+              }
+
+              if (fixed) break;
+
+              // Option B: Swap with an unlocked slot in the same class on zeroDay whose teacher has >= 2 periods on zeroDay
+              for (let targetP = 0; targetP < zeroDayCount; targetP++) {
+                if (!isTeacherAvailableAt(teacher, zeroDay, targetP)) continue;
+                if (teacherGrid[teacher.id][zeroDay][targetP] !== null) continue;
+                const otherSlot = classGrid[cls][zeroDay][targetP];
+                if (!otherSlot || otherSlot.lockedBy !== null || otherSlot.teacherId === teacher.id) {
+                  continue;
+                }
+                const otherTeacher = teacherMap.get(otherSlot.teacherId);
+                if (!otherTeacher) continue;
+                // Do not create a new 0-period day for otherTeacher
+                if (teacherGrid[otherTeacher.id][zeroDay].filter(Boolean).length < 2) continue;
+                if (!isTeacherAvailableAt(otherTeacher, donorDay, donorP)) continue;
+                if (teacherGrid[otherTeacher.id][donorDay][donorP] !== null) continue;
+                if (
+                  rules.enforceNoDuplicateSubjectPerDay &&
+                  hasSameSubjectOnDay(cls, donorDay, otherSlot.subject, donorP)
+                ) {
+                  continue;
+                }
+                if (
+                  rules.enforceNoBackToBackSameSubject &&
+                  (causesBackToBack(cls, zeroDay, targetP, teacher.id, donorSlot.subject, targetP) ||
+                    causesBackToBack(cls, donorDay, donorP, otherTeacher.id, otherSlot.subject, donorP))
+                ) {
+                  continue;
+                }
+                // Avoid moving core subjects out of first half
+                if (
+                  rules.enforceCoreFirstHalf &&
+                  ((isCoreSubject(donorSlot.subject) &&
+                    donorP < getDayFirstHalf(donorDay) &&
+                    targetP >= getDayFirstHalf(zeroDay)) ||
+                    (isCoreSubject(otherSlot.subject) &&
+                      targetP < getDayFirstHalf(zeroDay) &&
+                      donorP >= getDayFirstHalf(donorDay)))
+                ) {
+                  continue;
+                }
+
+                classGrid[cls][donorDay][donorP] = otherSlot;
+                classGrid[cls][zeroDay][targetP] = donorSlot;
+                teacherGrid[teacher.id][donorDay][donorP] = null;
+                teacherGrid[teacher.id][zeroDay][targetP] = donorSlot;
+                teacherGrid[otherTeacher.id][zeroDay][targetP] = null;
+                teacherGrid[otherTeacher.id][donorDay][donorP] = otherSlot;
+                fixed = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 3) Back-to-Back Same-Subject Repair Pass: break any accidental adjacent pair via same-day swap
+    if (rules.enforceNoBackToBackSameSubject) {
+      for (const cls of classes) {
+        for (const day of days) {
+          const dayCount = getDayPeriods(day);
+          const firstHalfEnd = getDayFirstHalf(day);
+          for (let p = 0; p < dayCount - 1; p++) {
+            const slotA = classGrid[cls][day][p];
+            const slotB = classGrid[cls][day][p + 1];
+            if (!slotA || !slotB) continue;
+            if (!subjectMatchesRule(slotA.subject, slotB.subject)) continue;
+            if (slotA.lockedBy === 'period_lock' && slotB.lockedBy === 'period_lock') continue;
+
+            const moveIdx = slotB.lockedBy === null ? p + 1 : slotA.lockedBy === null ? p : -1;
+            if (moveIdx === -1) continue;
+            const moveSlot = classGrid[cls][day][moveIdx]!;
+            const moveTeacher = teacherMap.get(moveSlot.teacherId);
+            if (!moveTeacher) continue;
+
+            for (let q = 0; q < dayCount; q++) {
+              if (Math.abs(q - p) <= 1 || Math.abs(q - (p + 1)) <= 1) continue;
+              if (!isTeacherAvailableAt(moveTeacher, day, q)) continue;
+              const targetSlot = classGrid[cls][day][q];
+              if (targetSlot === null) {
+                if (teacherGrid[moveTeacher.id][day][q] !== null) continue;
+                if (causesBackToBack(cls, day, q, moveTeacher.id, moveSlot.subject, moveIdx)) continue;
+                classGrid[cls][day][moveIdx] = null;
+                teacherGrid[moveTeacher.id][day][moveIdx] = null;
+                classGrid[cls][day][q] = moveSlot;
+                teacherGrid[moveTeacher.id][day][q] = moveSlot;
+                break;
+              } else if (targetSlot.lockedBy === null) {
+                const targetTeacher = teacherMap.get(targetSlot.teacherId);
+                if (!targetTeacher) continue;
+                if (!isTeacherAvailableAt(targetTeacher, day, moveIdx)) continue;
+                if (
+                  teacherGrid[moveTeacher.id][day][q] !== null ||
+                  teacherGrid[targetTeacher.id][day][moveIdx] !== null
+                ) {
+                  continue;
+                }
+                if (
+                  rules.enforceCoreFirstHalf &&
+                  ((isCoreSubject(moveSlot.subject) && moveIdx < firstHalfEnd && q >= firstHalfEnd) ||
+                    (isCoreSubject(targetSlot.subject) && q < firstHalfEnd && moveIdx >= firstHalfEnd))
+                ) {
+                  continue;
+                }
+                classGrid[cls][day][q] = moveSlot;
+                classGrid[cls][day][moveIdx] = targetSlot;
+                const bad =
+                  causesBackToBack(cls, day, q, moveSlot.teacherId, moveSlot.subject) ||
+                  causesBackToBack(cls, day, moveIdx, targetSlot.teacherId, targetSlot.subject);
+                if (bad) {
+                  classGrid[cls][day][q] = targetSlot;
+                  classGrid[cls][day][moveIdx] = moveSlot;
+                  continue;
+                }
+                teacherGrid[moveTeacher.id][day][moveIdx] = null;
+                teacherGrid[targetTeacher.id][day][q] = null;
+                teacherGrid[moveTeacher.id][day][q] = moveSlot;
+                teacherGrid[targetTeacher.id][day][moveIdx] = targetSlot;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 4) Soft Constraint Repair Pass: Minimize un-broken back-to-back periods for any teacher (same or different classes)
+    if (rules.avoidTeacherBackToBack) {
+      for (let pass = 0; pass < 2; pass++) {
+        let improvedInPass = false;
+        for (const teacher of teachers) {
+          for (const day of days) {
+            const dayCount = getDayPeriods(day);
+            const firstHalfEnd = getDayFirstHalf(day);
+            const tRow = teacherGrid[teacher.id][day];
+
+            for (let p = 0; p < dayCount - 1; p++) {
+              const sA = tRow[p];
+              const sB = tRow[p + 1];
+              if (!sA || !sB) continue;
+              if (sA.isCollectiveActivity || sB.isCollectiveActivity) continue;
+              if (!isUnbrokenAdjacent(day, p, p + 1)) continue;
+
+              const candidateIndices = [p + 1, p];
+              let brokenPair = false;
+
+              for (const moveIdx of candidateIndices) {
+                const moveSlot = tRow[moveIdx];
+                if (!moveSlot || moveSlot.lockedBy !== null) continue;
+                const cls = moveSlot.className;
+                const beforeTeacherCount = countTeacherBackToBackOnDay(teacher.id, day);
+
+                for (let q = 0; q < dayCount; q++) {
+                  if (q === moveIdx) continue;
+                  if (!isTeacherAvailableAt(teacher, day, q)) continue;
+                  if (tRow[q] !== null) continue;
+                  // Never degrade Core First-Half priority
+                  if (
+                    rules.enforceCoreFirstHalf &&
+                    isCoreSubject(moveSlot.subject) &&
+                    moveIdx < firstHalfEnd &&
+                    q >= firstHalfEnd
+                  ) {
+                    continue;
+                  }
+
+                  const targetSlot = classGrid[cls][day][q];
+                  if (targetSlot === null) {
+                    if (
+                      rules.enforceNoBackToBackSameSubject &&
+                      causesBackToBack(cls, day, q, teacher.id, moveSlot.subject, moveIdx)
+                    ) {
+                      continue;
+                    }
+                    classGrid[cls][day][moveIdx] = null;
+                    tRow[moveIdx] = null;
+                    classGrid[cls][day][q] = moveSlot;
+                    tRow[q] = moveSlot;
+
+                    const afterTeacherCount = countTeacherBackToBackOnDay(teacher.id, day);
+                    if (afterTeacherCount < beforeTeacherCount) {
+                      brokenPair = true;
+                      improvedInPass = true;
+                      break;
+                    }
+                    // Revert
+                    classGrid[cls][day][q] = null;
+                    tRow[q] = null;
+                    classGrid[cls][day][moveIdx] = moveSlot;
+                    tRow[moveIdx] = moveSlot;
+                  } else if (targetSlot.lockedBy === null && !targetSlot.isCollectiveActivity) {
+                    const otherTeacher = teacherMap.get(targetSlot.teacherId);
+                    if (!otherTeacher || otherTeacher.id === teacher.id) continue;
+                    if (!isTeacherAvailableAt(otherTeacher, day, moveIdx)) continue;
+                    const otherRow = teacherGrid[otherTeacher.id][day];
+                    if (otherRow[moveIdx] !== null) continue;
+                    // Never degrade Core First-Half priority for swapped slot
+                    if (
+                      rules.enforceCoreFirstHalf &&
+                      isCoreSubject(targetSlot.subject) &&
+                      q < firstHalfEnd &&
+                      moveIdx >= firstHalfEnd
+                    ) {
+                      continue;
+                    }
+
+                    const beforeOtherCount = countTeacherBackToBackOnDay(otherTeacher.id, day);
+                    const beforeCombined = beforeTeacherCount + beforeOtherCount;
+
+                    // Tentatively swap inside same class & day
+                    classGrid[cls][day][q] = moveSlot;
+                    classGrid[cls][day][moveIdx] = targetSlot;
+                    tRow[moveIdx] = null;
+                    tRow[q] = moveSlot;
+                    otherRow[q] = null;
+                    otherRow[moveIdx] = targetSlot;
+
+                    const badSameClass =
+                      rules.enforceNoBackToBackSameSubject &&
+                      (causesBackToBack(cls, day, q, moveSlot.teacherId, moveSlot.subject) ||
+                        causesBackToBack(cls, day, moveIdx, targetSlot.teacherId, targetSlot.subject));
+
+                    const afterTeacherCount = countTeacherBackToBackOnDay(teacher.id, day);
+                    const afterOtherCount = countTeacherBackToBackOnDay(otherTeacher.id, day);
+                    const afterCombined = afterTeacherCount + afterOtherCount;
+
+                    if (!badSameClass && afterCombined < beforeCombined && afterOtherCount <= beforeOtherCount) {
+                      brokenPair = true;
+                      improvedInPass = true;
+                      break;
+                    }
+
+                    // Revert swap
+                    classGrid[cls][day][q] = targetSlot;
+                    classGrid[cls][day][moveIdx] = moveSlot;
+                    tRow[q] = null;
+                    tRow[moveIdx] = moveSlot;
+                    otherRow[moveIdx] = null;
+                    otherRow[q] = targetSlot;
+                  }
+                }
+
+                if (brokenPair) break;
+              }
+            }
+          }
+        }
+        if (!improvedInPass) break;
+      }
+    }
+
+    // PHASE 3: Authoritative Post-Generation Constraint Audit & Conflict Detection
     let clashCount = 0;
     let availabilityViolations = 0;
     let classTeacherP1Violations = 0;
@@ -1639,12 +2751,27 @@ export function generateClashFreeTimetable(
     let periodLockViolations = 0;
     let lockedSlotsCount = 0;
     let totalFilledSlots = 0;
+    let duplicateSubjectViolations = 0;
+    let backToBackViolations = 0;
+    let teacherBackToBackCount = 0;
+    let coreAfterBreakViolations = 0;
+    let teacherZeroDayViolations = 0;
+
+    const conflicts: TimetableConflict[] = [];
+    let conflictSeq = 1;
+    const pushConflict = (c: Omit<TimetableConflict, 'id'>) => {
+      conflicts.push({ ...c, id: `cf-${conflictSeq++}` });
+    };
 
     const scheduledCounts = new Map<string, number>();
 
     for (const day of days) {
+      const dayMeta = ALL_DAYS.find((d) => d.id === day);
+      const dayShortEn = dayMeta?.shortEn ?? day;
+      const dayShortOr = dayMeta?.shortOr ?? day;
+
       for (let p = 0; p < periodsPerDay; p++) {
-        const seenTeachers = new Set<string>();
+        const seenTeachers = new Map<string, string>();
         for (const cls of classes) {
           const slot = classGrid[cls][day][p];
           if (!slot) continue;
@@ -1657,12 +2784,38 @@ export function generateClashFreeTimetable(
           if (!slot.isCollectiveActivity && slot.teacherId !== COLLECTIVE_ACTIVITY_TEACHER_ID) {
             if (seenTeachers.has(slot.teacherId)) {
               clashCount++;
+              const firstCls = seenTeachers.get(slot.teacherId)!;
+              pushConflict({
+                type: 'TEACHER_CLASH',
+                severity: 'error',
+                className: cls,
+                teacherId: slot.teacherId,
+                teacherName: slot.teacherName,
+                day,
+                periodIndex: p,
+                subject: slot.subject,
+                messageEn: `${slot.teacherName} has a clash on ${dayShortEn} P${p + 1} (${firstCls} & ${cls}).`,
+                messageOr: `${slot.teacherName} ଙ୍କର ${dayShortOr} P${p + 1} ରେ (${firstCls} ଓ ${cls}) ଦ୍ୱନ୍ଦ୍ୱ ଅଛି।`,
+              });
+            } else {
+              seenTeachers.set(slot.teacherId, cls);
             }
-            seenTeachers.add(slot.teacherId);
 
             const teacher = teacherMap.get(slot.teacherId);
             if (teacher && !isTeacherAvailableAt(teacher, day, p)) {
               availabilityViolations++;
+              pushConflict({
+                type: 'AVAILABILITY_VIOLATION',
+                severity: 'error',
+                className: cls,
+                teacherId: slot.teacherId,
+                teacherName: slot.teacherName,
+                day,
+                periodIndex: p,
+                subject: slot.subject,
+                messageEn: `${slot.teacherName} is scheduled in ${cls} on ${dayShortEn} P${p + 1} despite being marked unavailable.`,
+                messageOr: `${slot.teacherName} ଅନୁପଲବ୍ଧ ଥାଇ ମଧ୍ୟ ${cls} ର ${dayShortOr} P${p + 1} ରେ ଦିଆଯାଇଛି।`,
+              });
             }
           }
 
@@ -1686,6 +2839,202 @@ export function generateClashFreeTimetable(
           }
         }
       }
+    }
+
+    // Audit Rule 3 (No Duplicate Subject per Day), Rule 4 (Core First-Half), Rule 5 (No Back-to-Back)
+    for (const cls of classes) {
+      for (const day of days) {
+        const dayMeta = ALL_DAYS.find((d) => d.id === day);
+        const dayShortEn = dayMeta?.shortEn ?? day;
+        const dayShortOr = dayMeta?.shortOr ?? day;
+        const dayCount = getDayPeriods(day);
+        const firstHalfEnd = getDayFirstHalf(day);
+        const breakLabel = getFirstHalfBreakLabel(config, day);
+        const row = classGrid[cls][day];
+
+        // Rule 3: No Duplicate Subjects per Day (unless all occurrences are explicitly manually locked)
+        if (rules.enforceNoDuplicateSubjectPerDay) {
+          const subjectOccurrences = new Map<string, Array<{ p: number; slot: TimetableSlot }>>();
+          for (let p = 0; p < dayCount; p++) {
+            const slot = row[p];
+            if (!slot) continue;
+            const key = slot.subject.trim().toLowerCase();
+            const arr = subjectOccurrences.get(key) ?? [];
+            arr.push({ p, slot });
+            subjectOccurrences.set(key, arr);
+          }
+
+          for (const occs of subjectOccurrences.values()) {
+            if (occs.length <= 1) continue;
+            const allManuallyLocked = occs.every((o) => o.slot.lockedBy === 'period_lock');
+            if (allManuallyLocked) continue; // Explicitly overridden via manual locking
+
+            duplicateSubjectViolations += occs.length - 1;
+            const pList = occs.map((o) => `P${o.p + 1}`).join(', ');
+            for (const o of occs) {
+              pushConflict({
+                type: 'DUPLICATE_SUBJECT_DAY',
+                severity: 'error',
+                className: cls,
+                teacherId: o.slot.isCollectiveActivity ? undefined : o.slot.teacherId,
+                teacherName: o.slot.teacherName,
+                day,
+                periodIndex: o.p,
+                subject: o.slot.subject,
+                messageEn: `${cls} (${dayShortEn}): "${o.slot.subject}" repeats ${occs.length}× on the same day (${pList}).`,
+                messageOr: `${cls} (${dayShortOr}): "${o.slot.subject}" ଗୋଟିଏ ଦିନରେ ${occs.length} ଥର (${pList}) ପଡ଼ିଛି।`,
+              });
+            }
+          }
+        }
+
+        // Rule 5: No Back-to-Back Repetition (same class + subject or same teacher/subject consecutively)
+        if (rules.enforceNoBackToBackSameSubject) {
+          for (let p = 0; p < dayCount - 1; p++) {
+            const slotA = row[p];
+            const slotB = row[p + 1];
+            if (!slotA || !slotB) continue;
+            if (!subjectMatchesRule(slotA.subject, slotB.subject)) continue;
+            if (slotA.lockedBy === 'period_lock' && slotB.lockedBy === 'period_lock') continue;
+
+            backToBackViolations++;
+            const pairLabel = `P${p + 1}–P${p + 2}`;
+            for (const [idx, s] of [
+              [p, slotA],
+              [p + 1, slotB],
+            ] as const) {
+              pushConflict({
+                type: 'BACK_TO_BACK_SUBJECT',
+                severity: 'error',
+                className: cls,
+                teacherId: s.isCollectiveActivity ? undefined : s.teacherId,
+                teacherName: s.teacherName,
+                day,
+                periodIndex: idx,
+                subject: s.subject,
+                messageEn: `${cls} (${dayShortEn} ${pairLabel}): Back-to-back "${s.subject}" (${s.teacherName}).`,
+                messageOr: `${cls} (${dayShortOr} ${pairLabel}): "${s.subject}" (${s.teacherName}) ଲଗାତାର ଦୁଇ ପିରିୟଡ୍ ପଡ଼ିଛି।`,
+              });
+            }
+          }
+        }
+
+        // Rule 4: First-Half Priority for Core Subjects (MTH, SSC, SLE before Lunch/Recess)
+        if (rules.enforceCoreFirstHalf) {
+          for (let p = firstHalfEnd; p < dayCount; p++) {
+            const slot = row[p];
+            if (!slot) continue;
+            if (slot.lockedBy === 'period_lock' || slot.lockedBy === 'pinned_last') continue;
+            if (!isCoreSubject(slot.subject)) continue;
+
+            coreAfterBreakViolations++;
+            pushConflict({
+              type: 'CORE_AFTER_BREAK',
+              severity: 'warning',
+              className: cls,
+              teacherId: slot.isCollectiveActivity ? undefined : slot.teacherId,
+              teacherName: slot.teacherName,
+              day,
+              periodIndex: p,
+              subject: slot.subject,
+              messageEn: `${cls} (${dayShortEn} P${p + 1}): Core subject "${slot.subject}" placed after ${breakLabel} due to teacher/slot availability.`,
+              messageOr: `${cls} (${dayShortOr} P${p + 1}): ମୁଖ୍ୟ ବିଷୟ "${slot.subject}" ${breakLabel} ପରେ ପଡ଼ିଛି।`,
+            });
+          }
+        }
+      }
+    }
+
+    // Audit Rule 2: Minimum Daily Workload (>= 1 period per working day for every active teacher)
+    if (rules.enforceMinDailyTeacherLoad) {
+      for (const teacher of teachers) {
+        const weeklyAssigned = teacherAssignedCount.get(teacher.id) ?? 0;
+        const hasAnyConfiguredAlloc = classSubjects.some(
+          (a) => a.teacherId === teacher.id && classes.includes(a.className) && a.weeklyLimit > 0
+        );
+        if (weeklyAssigned === 0 && !hasAnyConfiguredAlloc) continue;
+
+        for (const day of days) {
+          const countOnDay = teacherGrid[teacher.id][day].filter(Boolean).length;
+          if (countOnDay > 0) continue;
+
+          teacherZeroDayViolations++;
+          const dayMeta = ALL_DAYS.find((d) => d.id === day);
+          const dayShortEn = dayMeta?.shortEn ?? day;
+          const dayShortOr = dayMeta?.shortOr ?? day;
+
+          let reasonEn = 'blocked by locked slots or teacher schedule';
+          let reasonOr = 'ଲକ୍ ସ୍ଲଟ୍ କିମ୍ବା ଅନ୍ୟ କ୍ଲାସ୍ ଯୋଗୁଁ ଖାଲି ରହିଛି';
+          if (!teacher.availableDays.includes(day)) {
+            reasonEn = `marked unavailable on ${dayShortEn}`;
+            reasonOr = `${dayShortOr} ରେ ଅନୁପଲବ୍ଧ ଚିହ୍ନିତ`;
+          } else if (weeklyAssigned < days.length) {
+            reasonEn = `only ${weeklyAssigned} weekly period(s) across ${days.length} working days`;
+            reasonOr = `${days.length} କାର୍ଯ୍ୟ ଦିବସ ପାଇଁ କେବଳ ${weeklyAssigned} ପିରିୟଡ୍ ଅଛି`;
+          }
+
+          pushConflict({
+            type: 'TEACHER_ZERO_DAY',
+            severity: 'error',
+            teacherId: teacher.id,
+            teacherName: teacher.name,
+            day,
+            subject: teacher.subject,
+            messageEn: `${teacher.name} has 0 classes on ${dayShortEn} (${reasonEn}).`,
+            messageOr: `${teacher.name} ଙ୍କର ${dayShortOr} ରେ କୌଣସି କ୍ଲାସ୍ ନାହିଁ (${reasonOr})।`,
+          });
+        }
+      }
+    }
+
+    // Audit Soft Constraint: Un-broken Teacher Back-to-Back Periods (across same or different classes)
+    if (rules.avoidTeacherBackToBack) {
+      for (const teacher of teachers) {
+        for (const day of days) {
+          const dayCount = getDayPeriods(day);
+          const tRow = teacherGrid[teacher.id][day];
+          const dayMeta = ALL_DAYS.find((d) => d.id === day);
+          const dayShortEn = dayMeta?.shortEn ?? day;
+          const dayShortOr = dayMeta?.shortOr ?? day;
+
+          for (let p = 0; p < dayCount - 1; p++) {
+            const sA = tRow[p];
+            const sB = tRow[p + 1];
+            if (!sA || !sB) continue;
+            if (sA.isCollectiveActivity || sB.isCollectiveActivity) continue;
+            if (!isUnbrokenAdjacent(day, p, p + 1)) continue;
+
+            teacherBackToBackCount++;
+            const pairLabel = `P${p + 1}–P${p + 2}`;
+            const detailEn = `${sA.className} (${sA.subject}) → ${sB.className} (${sB.subject})`;
+            for (const [idx, s] of [
+              [p, sA],
+              [p + 1, sB],
+            ] as const) {
+              pushConflict({
+                type: 'TEACHER_BACK_TO_BACK',
+                severity: 'warning',
+                teacherId: teacher.id,
+                teacherName: teacher.name,
+                day,
+                periodIndex: idx,
+                subject: s.subject,
+                messageEn: `${teacher.name} (${dayShortEn} ${pairLabel}): Consecutive teaching stretch — ${detailEn} (soft limit).`,
+                messageOr: `${teacher.name} (${dayShortOr} ${pairLabel}): ଲଗାତାର ଶିକ୍ଷାଦାନ — ${detailEn} (କୋମଳ ନିୟମ)।`,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (unplacedCount > 0) {
+      pushConflict({
+        type: 'UNPLACED_PERIOD',
+        severity: 'error',
+        messageEn: `${unplacedCount} weekly period(s) could not be placed due to teacher availability or locked slots.`,
+        messageOr: `ଶିକ୍ଷକ ଉପଲବ୍ଧତା କିମ୍ବା ଲକ୍ ସ୍ଲଟ୍ ଯୋଗୁଁ ${unplacedCount}ଟି ପିରିୟଡ୍ ବସାଯାଇପାରିଲା ନାହିଁ।`,
+      });
     }
 
     // Verify 100% strict adherence to every Period Locking Engine cell
@@ -1732,6 +3081,16 @@ export function generateClashFreeTimetable(
       }
     }
 
+    const totalConflicts =
+      clashCount +
+      availabilityViolations +
+      periodLockViolations +
+      unplacedCount +
+      duplicateSubjectViolations +
+      backToBackViolations +
+      coreAfterBreakViolations +
+      teacherZeroDayViolations;
+
     const audit: TimetableAudit = {
       clashCount,
       availabilityViolations,
@@ -1740,6 +3099,12 @@ export function generateClashFreeTimetable(
       periodLockViolations,
       lockedSlotsCount,
       subjectLimitViolations,
+      duplicateSubjectViolations,
+      backToBackViolations,
+      teacherBackToBackCount,
+      coreAfterBreakViolations,
+      teacherZeroDayViolations,
+      totalConflicts,
       allConstraintsMet:
         validation.isValid &&
         clashCount === 0 &&
@@ -1747,7 +3112,11 @@ export function generateClashFreeTimetable(
         classTeacherP1Violations === 0 &&
         pinViolations === 0 &&
         periodLockViolations === 0 &&
-        unplacedCount === 0,
+        unplacedCount === 0 &&
+        duplicateSubjectViolations === 0 &&
+        backToBackViolations === 0 &&
+        coreAfterBreakViolations === 0 &&
+        teacherZeroDayViolations === 0,
     };
 
     return {
@@ -1763,34 +3132,36 @@ export function generateClashFreeTimetable(
       unplacedCount,
       validation,
       audit,
+      conflicts,
     };
   };
 
-  // Try up to 6 deterministic seeds to find a 100% constraint-clean solution
+  const scoreCandidatePenalty = (r: GeneratedTimetable): number =>
+    r.clashCount * 200 +
+    r.audit.periodLockViolations * 200 +
+    r.audit.classTeacherP1Violations * 100 +
+    r.audit.pinViolations * 100 +
+    r.audit.availabilityViolations * 100 +
+    r.unplacedCount * 80 +
+    r.audit.duplicateSubjectViolations * 50 +
+    r.audit.backToBackViolations * 45 +
+    r.audit.teacherZeroDayViolations * 35 +
+    r.audit.coreAfterBreakViolations * 12 +
+    r.audit.teacherBackToBackCount * 6;
+
+  const isOptimalSchedule = (r: GeneratedTimetable): boolean =>
+    r.audit.allConstraintsMet && (!rules.avoidTeacherBackToBack || r.audit.teacherBackToBackCount === 0);
+
+  // Try up to 10 deterministic seeds to find the cleanest constraint-verified schedule with minimal teacher back-to-back periods
   let bestResult = runSingleAttempt(seedOffset);
-  if (bestResult.audit.allConstraintsMet) return bestResult;
+  if (isOptimalSchedule(bestResult)) return bestResult;
 
-  for (let retry = 1; retry <= 5; retry++) {
+  for (let retry = 1; retry <= 9; retry++) {
     const candidate = runSingleAttempt(seedOffset + retry * 97);
-    const candPenalty =
-      candidate.clashCount * 100 +
-      candidate.audit.periodLockViolations * 100 +
-      candidate.audit.classTeacherP1Violations * 50 +
-      candidate.audit.pinViolations * 50 +
-      candidate.audit.availabilityViolations * 50 +
-      candidate.unplacedCount * 10;
-    const bestPenalty =
-      bestResult.clashCount * 100 +
-      bestResult.audit.periodLockViolations * 100 +
-      bestResult.audit.classTeacherP1Violations * 50 +
-      bestResult.audit.pinViolations * 50 +
-      bestResult.audit.availabilityViolations * 50 +
-      bestResult.unplacedCount * 10;
-
-    if (candPenalty < bestPenalty) {
+    if (scoreCandidatePenalty(candidate) < scoreCandidatePenalty(bestResult)) {
       bestResult = candidate;
     }
-    if (bestResult.audit.allConstraintsMet) break;
+    if (isOptimalSchedule(bestResult)) break;
   }
 
   return bestResult;

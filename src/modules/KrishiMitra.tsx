@@ -12,6 +12,7 @@ import {
   Activity,
   BookmarkPlus,
   Tractor,
+  Store,
 } from 'lucide-react';
 import type {
   DiseaseDiagnosis,
@@ -39,10 +40,12 @@ import {
 } from '../utils/cropHealthStorage';
 import { CropHealthMonitor } from './CropHealthMonitor';
 import { RojgarBazar } from './RojgarBazar';
+import { MandiPriceBoard } from '../components/krishi/MandiPriceBoard';
+import { SubTabGrid } from '../components/SubTabGrid';
 
 interface KrishiMitraProps {
   lang: Language;
-  initialTab?: 'disease' | 'soil' | 'monitor' | 'bazaar';
+  initialTab?: 'disease' | 'soil' | 'monitor' | 'mandi' | 'bazaar';
 }
 
 const DEMO_RICE_BLAST_IMAGE_URL = '/src/assets/images/demo_rice_blast_1795058840624.jpg';
@@ -136,7 +139,7 @@ const DEMO_RICE_BLAST_DIAGNOSIS: Record<Language, DiseaseDiagnosis> = {
 
 export function KrishiMitra({ lang, initialTab = 'disease' }: KrishiMitraProps) {
   const t = TRANSLATIONS[lang];
-  const [activeTab, setActiveTab] = useState<'disease' | 'soil' | 'monitor' | 'bazaar'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'disease' | 'soil' | 'monitor' | 'mandi' | 'bazaar'>(initialTab);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -443,61 +446,64 @@ export function KrishiMitra({ lang, initialTab = 'disease' }: KrishiMitraProps) 
 
   return (
     <div className="space-y-6">
-      {/* Native App Tool Switcher */}
-      <div className="app-elevated-card p-3 sm:p-4 space-y-3">
+      {/* Structured 5-Tool Sub-Tab Grid */}
+      <div className="app-elevated-card p-3.5 sm:p-4 space-y-3">
         <p className="text-xs sm:text-sm font-bold text-emerald-800 px-1">
           {t.modules.krishi.subtitle}
         </p>
 
-        <div
-          role="tablist"
-          aria-label={t.modules.krishi.title}
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5"
-        >
-          {(
-            [
-              { id: 'disease', label: t.krishi.tabDisease, icon: Sprout },
-              { id: 'soil', label: t.krishi.tabSoil, icon: FlaskConical },
-              { id: 'monitor', label: t.krishi.tabMonitor, icon: Activity },
-              {
-                id: 'bazaar',
-                label: lang === 'or' ? 'ସେବା ଓ ବଜାର' : 'Seva & Bazaar',
-                icon: Tractor,
-              },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setActiveTab(tab.id)}
-                className={`app-tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer min-h-[46px] border ${
-                  active
-                    ? 'bg-emerald-900 text-white border-emerald-950 shadow-md shadow-emerald-950/15'
-                    : 'bg-slate-100/90 text-slate-800 border-slate-200/80 hover:bg-slate-200/70'
-                }`}
-              >
-                <span
-                  className={`w-7 h-7 rounded-xl inline-flex items-center justify-center shrink-0 ${
-                    active ? 'bg-emerald-700 text-white' : 'bg-white text-emerald-800 shadow-2xs'
-                  }`}
-                >
-                  <Icon
-                    className="w-4 h-4 shrink-0"
-                    strokeWidth={2.3}
-                    fill="currentColor"
-                    fillOpacity={0.2}
-                  />
-                </span>
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        <SubTabGrid
+          activeId={activeTab}
+          onSelect={setActiveTab}
+          ariaLabel={t.modules.krishi.title}
+          items={[
+            {
+              id: 'disease',
+              label: t.krishi.tabDisease,
+              subtitle: lang === 'or' ? 'ଫଟୋରୁ ରୋଗ ଚିହ୍ନଟ' : 'Leaf AI diagnosis',
+              icon: Sprout,
+              iconBg: 'bg-emerald-600 text-white',
+              activeCardClass:
+                'bg-emerald-900 text-white border-emerald-950 shadow-md shadow-emerald-950/15',
+            },
+            {
+              id: 'soil',
+              label: t.krishi.tabSoil,
+              subtitle: lang === 'or' ? 'ସାର ଓ ମାଟି ପରାମର୍ଶ' : 'NPK & fertilizer plan',
+              icon: FlaskConical,
+              iconBg: 'bg-amber-600 text-white',
+              activeCardClass:
+                'bg-amber-800 text-white border-amber-900 shadow-md shadow-amber-950/15',
+            },
+            {
+              id: 'monitor',
+              label: t.krishi.tabMonitor,
+              subtitle: lang === 'or' ? 'ଫସଲ ସ୍ୱାସ୍ଥ୍ୟ ଟ୍ରାକର୍' : 'Plot health tracking',
+              icon: Activity,
+              iconBg: 'bg-teal-600 text-white',
+              activeCardClass:
+                'bg-teal-900 text-white border-teal-950 shadow-md shadow-teal-950/15',
+            },
+            {
+              id: 'mandi',
+              label: t.krishi.tabMandi,
+              subtitle: lang === 'or' ? 'ଓଡ଼ିଶା ମଣ୍ଡି ଓ MSP' : 'Odisha rates & MSP',
+              icon: Store,
+              iconBg: 'bg-indigo-600 text-white',
+              activeCardClass:
+                'bg-indigo-900 text-white border-indigo-950 shadow-md shadow-indigo-950/15',
+            },
+            {
+              id: 'bazaar',
+              label: lang === 'or' ? 'ସେବା ଓ ବଜାର' : 'Seva & Bazaar',
+              subtitle: lang === 'or' ? 'ଯନ୍ତ୍ରପାତି ଓ ସ୍ଥାନୀୟ ସେବା' : 'Equipment & local services',
+              icon: Tractor,
+              iconBg: 'bg-orange-600 text-white',
+              activeCardClass:
+                'bg-orange-800 text-white border-orange-900 shadow-md shadow-orange-950/15',
+            },
+          ]}
+        />
       </div>
 
       <div key={activeTab} className="app-view-enter">
@@ -1128,7 +1134,10 @@ export function KrishiMitra({ lang, initialTab = 'disease' }: KrishiMitraProps) 
         />
       )}
 
-      {/* SUB-TAB D: BAZAAR & SEVA MARKETPLACE (LABOR & MACHINERY RENTAL) */}
+      {/* SUB-TAB D: MANDI PRICE (ODISHA RMC RATES & MSP COMPARISON) */}
+      {activeTab === 'mandi' && <MandiPriceBoard lang={lang} />}
+
+      {/* SUB-TAB E: BAZAAR & SEVA MARKETPLACE (LABOR & MACHINERY RENTAL) */}
       {activeTab === 'bazaar' && <RojgarBazar lang={lang} />}
       </div>
     </div>

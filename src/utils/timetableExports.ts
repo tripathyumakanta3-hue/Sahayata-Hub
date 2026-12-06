@@ -3,11 +3,16 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
   ALL_DAYS,
+  buildMasterMatrixColumns,
+  formatCompactClass,
   formatCompactTimeRange,
+  formatSubjectCode,
   getActivePeriodCountForDay,
   getPeriodEventForDay,
   getPrimaryScheduleProfile,
   getProfileForDay,
+  getTeacherDesignation,
+  hasBreakBetweenPeriods,
   isTeacherAvailableAt,
   type DayId,
   type GeneratedTimetable,
@@ -1470,3 +1475,1098 @@ export function exportTeacherWisePdf(
   doc.save(filename);
   return filename;
 }
+
+/* -------------------------------------------------------------------------- */
+/* 3. COMMON ROOM MASTER TIMETABLE PDF (ALL TEACHERS ON LEFT × PERIODS RIGHT) */
+/* -------------------------------------------------------------------------- */
+
+function buildScheduleColumnsForDay(config: TimetableConfig, day: DayId): ScheduleColumn[] {
+  const profile = getProfileForDay(config, day);
+  if (profile.events.length === 0) {
+    return buildScheduleColumns(config.periodsPerDay, config);
+  }
+  const cols: ScheduleColumn[] = [];
+  let pIdx = 0;
+  for (const ev of profile.events) {
+    const range = formatCompactTimeRange(ev.startTime, ev.endTime);
+    if (ev.type === 'period') {
+      cols.push({
+        type: 'period',
+        periodIndex: pIdx,
+        shortLabel: `P${pIdx + 1}`,
+        timeRange: range,
+      });
+      pIdx += 1;
+    } else if (ev.type === 'prayer') {
+      cols.push({
+        type: 'break',
+        isPrayer: true,
+        label: ev.label.toUpperCase(),
+        shortLabel: 'PRAYER',
+        timeRange: range,
+      });
+    } else {
+      const upper = ev.label.toUpperCase();
+      const short = upper.includes('LUNCH') || upper.includes('MDM') ? 'LUNCH' : 'RECESS';
+      cols.push({
+        type: 'break',
+        isPrayer: false,
+        label: upper,
+        shortLabel: short,
+        timeRange: range,
+      });
+    }
+  }
+  return cols.length > 0 ? cols : buildScheduleColumns(config.periodsPerDay, config);
+}
+
+export function exportMasterCommonRoomPdf(
+  config: TimetableConfig,
+  timetable: GeneratedTimetable,
+  dayFilter: DayId | 'all' = 'all'
+): string {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const generatedDate = new Date().toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const targetDays: DayId[] =
+    dayFilter === 'all'
+      ? timetable.days
+      : timetable.days.includes(dayFilter)
+      ? [dayFilter]
+      : timetable.days.slice(0, 1);
+
+  const homeroomByTeacher = new Map<string, string>();
+  for (const [cls, tid] of Object.entries(config.classTeachers)) {
+    if (tid) homeroomByTeacher.set(tid, cls);
+  }
+
+  targetDays.forEach((day, dIdx) => {
+    if (dIdx > 0) doc.addPage('a4', 'landscape');
+    const dayFull = getDayFullName(day);
+    const dayProfile = getProfileForDay(config, day);
+    const spanText = getProfileSpanText(config, day);
+    const cols = buildScheduleColumnsForDay(config, day);
+    const activeCount = getActivePeriodCountForDay(config, day);
+
+    // Header Band
+    doc.setFillColor(15, 23, 42);
+    doc.rect(10, 10, pageWidth - 20, 17, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13.5);
+    doc.text(config.schoolName.toUpperCase(), pageWidth / 2, 16, { align: 'center' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.text(
+      `STAFF COMMON ROOM MASTER TIMETABLE  •  ${dayFull.toUpperCase()} (${dayProfile.name}${spanText ? ` • ${spanText}` : ''})`,
+      pageWidth / 2,
+      22.5,
+      { align: 'center' }
+    );
+
+    // Sub-header summary strip
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(203, 213, 225);
+    doc.rect(10, 29, pageWidth - 20, 8, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `Total Teachers: ${config.teachers.length}    |    Active Periods: ${activeCount}    |    Classes: ${timetable.classes.join(', ')}    |    Date: ${generatedDate}`,
+      pageWidth / 2,
+      34.2,
+      { align: 'center' }
+    );
+
+    const head = [
+      [
+        'Teacher & Subject',
+        ...cols.map((c) => `${c.shortLabel}\n${c.timeRange}`),
+        'Load',
+      ],
+    ];
+
+    type CellKind =
+      | 'teacher'
+      | 'prayer'
+      | 'break'
+      | 'period_lock'
+      | 'ct'
+      | 'regular'
+      | 'free'
+      | 'unavail'
+      | 'total'
+      | 'summary';
+
+    const cellMeta: CellKind[][] = [];
+    const periodBusyCounts = new Map<number, number>();
+
+    const body = config.teachers.map((teacher) => {
+      const daySlots = timetable.teacherGrid[teacher.id]?.[day] ?? [];
+      const dayCount = daySlots.slice(0, activeCount).filter(Boolean).length;
+      const homeroom = homeroomByTeacher.get(teacher.id);
+      const teacherLabel = homeroom
+        ? `${teacher.name}\n${teacher.subject} (CT: ${homeroom})`
+        : `${teacher.name}\n${teacher.subject}`;
+
+      const rowMeta: CellKind[] = ['teacher'];
+      const row = [
+        teacherLabel,
+        ...cols.map((col) => {
+          if (col.type === 'break') {
+            rowMeta.push(col.isPrayer ? 'prayer' : 'break');
+            return col.shortLabel;
+          }
+          const slot = daySlots[col.periodIndex] ?? null;
+          if (slot) {
+            periodBusyCounts.set(
+              col.periodIndex,
+              (periodBusyCounts.get(col.periodIndex) ?? 0) + 1
+            );
+            if (slot.lockedBy === 'period_lock') rowMeta.push('period_lock');
+            else if (slot.lockedBy === 'class_teacher_p1') rowMeta.push('ct');
+            else rowMeta.push('regular');
+            return `${slot.className}\n${slot.subject}`;
+          }
+          rowMeta.push('free');
+          return '';
+        }),
+        `${dayCount}P`,
+      ];
+      rowMeta.push('total');
+      cellMeta.push(rowMeta);
+      return row;
+    });
+
+    // Bottom Summary Row: Active Classes per Period
+    const summaryMeta: CellKind[] = ['summary'];
+    const summaryRow = [
+      'Active Classes',
+      ...cols.map((col) => {
+        if (col.type === 'break') {
+          summaryMeta.push(col.isPrayer ? 'prayer' : 'break');
+          return '';
+        }
+        summaryMeta.push('summary');
+        const busy = periodBusyCounts.get(col.periodIndex) ?? 0;
+        return String(busy);
+      }),
+      `${Array.from(periodBusyCounts.values()).reduce((s, v) => s + v, 0)}P`,
+    ];
+    summaryMeta.push('summary');
+    cellMeta.push(summaryMeta);
+    body.push(summaryRow);
+
+    autoTable(doc, {
+      startY: 39.5,
+      margin: { left: 10, right: 10 },
+      head,
+      body,
+      theme: 'grid',
+      styles: {
+        font: 'helvetica',
+        fontSize: 7.2,
+        cellPadding: 1.7,
+        valign: 'middle',
+        halign: 'center',
+        lineColor: [148, 163, 184],
+        lineWidth: 0.25,
+        textColor: [15, 23, 42],
+      },
+      headStyles: {
+        fillColor: [30, 41, 59],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 7.2,
+      },
+      columnStyles: {
+        0: { cellWidth: 42, halign: 'left', fontStyle: 'bold', fillColor: [248, 250, 252] },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'head' && data.column.index > 0 && data.column.index <= cols.length) {
+          const col = cols[data.column.index - 1];
+          if (col?.type === 'break') {
+            if (col.isPrayer) {
+              data.cell.styles.fillColor = [224, 242, 254];
+              data.cell.styles.textColor = [3, 105, 161];
+            } else {
+              data.cell.styles.fillColor = [254, 240, 138];
+              data.cell.styles.textColor = [113, 63, 18];
+            }
+            data.cell.styles.cellWidth = 14;
+          }
+        }
+        if (data.section === 'body') {
+          const kind = cellMeta[data.row.index]?.[data.column.index];
+          if (kind === 'prayer') {
+            data.cell.styles.fillColor = [224, 242, 254];
+            data.cell.styles.textColor = [3, 105, 161];
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fontSize = 6.5;
+          } else if (kind === 'break') {
+            data.cell.styles.fillColor = [254, 249, 195];
+            data.cell.styles.textColor = [133, 77, 14];
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fontSize = 6.5;
+          } else if (kind === 'period_lock') {
+            data.cell.styles.fillColor = [224, 231, 255];
+            data.cell.styles.textColor = [30, 27, 75];
+            data.cell.styles.fontStyle = 'bold';
+          } else if (kind === 'ct') {
+            data.cell.styles.fillColor = [209, 250, 229];
+            data.cell.styles.textColor = [6, 78, 59];
+            data.cell.styles.fontStyle = 'bold';
+          } else if (kind === 'regular') {
+            data.cell.styles.fillColor = [255, 255, 255];
+            data.cell.styles.fontStyle = 'bold';
+          } else if (kind === 'free') {
+            data.cell.styles.fillColor = [248, 250, 252];
+            data.cell.styles.textColor = [100, 116, 139];
+          } else if (kind === 'unavail') {
+            data.cell.styles.fillColor = [226, 232, 240];
+            data.cell.styles.textColor = [71, 85, 105];
+          } else if (kind === 'total') {
+            data.cell.styles.fillColor = [241, 245, 249];
+            data.cell.styles.fontStyle = 'bold';
+          } else if (kind === 'summary') {
+            data.cell.styles.fillColor = [226, 232, 240];
+            data.cell.styles.textColor = [15, 23, 42];
+            data.cell.styles.fontStyle = 'bold';
+          }
+        }
+      },
+    });
+
+    // Common Room Notice Board Footer
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `Common Room Wall Chart (${dIdx + 1} of ${targetDays.length})  •  CT = Class Teacher  •  Active Teaching Assignments Only`,
+      10,
+      pageHeight - 8
+    );
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text('Signature of Head Master / Principal', pageWidth - 10, pageHeight - 8, {
+      align: 'right',
+    });
+  });
+
+  const suffix = dayFilter === 'all' ? 'AllDays' : getDayFullName(dayFilter);
+  const filename = `${sanitizeFileSlug(config.schoolName)}_Master_CommonRoom_${suffix}.pdf`;
+  doc.save(filename);
+  return filename;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 4. CONSOLIDATED SINGLE-SHEET A4 MASTER TIMETABLE MATRIX (PDF & EXCEL)      */
+/*    Days & Periods Along Top × Teachers Down Left (Active Assignments Only) */
+/* -------------------------------------------------------------------------- */
+
+function getTeacherDayBackToBackPeriods(
+  config: TimetableConfig,
+  timetable: GeneratedTimetable,
+  teacherId: string,
+  day: DayId
+): Set<number> {
+  const set = new Set<number>();
+  if (!config.schedulingRules?.avoidTeacherBackToBack) return set;
+  const activeCount = getActivePeriodCountForDay(config, day);
+  const row = timetable.teacherGrid[teacherId]?.[day] ?? [];
+  for (let p = 0; p < activeCount - 1; p++) {
+    const a = row[p];
+    const b = row[p + 1];
+    if (!a || !b) continue;
+    if (a.isCollectiveActivity || b.isCollectiveActivity) continue;
+    if (!hasBreakBetweenPeriods(config, day, p, p + 1)) {
+      set.add(p);
+      set.add(p + 1);
+    }
+  }
+  return set;
+}
+
+/**
+ * Exports the Master Timetable as a single-page A4 Landscape matrix grid:
+ * - Row 1: Days (MON, TUES, WED, THURS, FRI, SAT) with bold vertical borders
+ * - Row 2: Periods (1..N) under each weekday
+ * - Row 3: Corner label ("Time →" / "Name of the teachers ↓") + vertical period timings with thick Recess/Lunch dividers
+ * - Body: One row per teacher (Name + Designation stacked on left) × centered Subject Code over Class (free slots blank)
+ */
+export function exportMasterConsolidatedPdf(
+  config: TimetableConfig,
+  timetable: GeneratedTimetable
+): string {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 5;
+  const usableW = pageWidth - marginX * 2; // 287mm
+  const generatedDate = new Date().toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const days = timetable.days;
+  const { columns, dayGroups } = buildMasterMatrixColumns(config, days);
+  const totalPeriodCols = Math.max(1, columns.length);
+
+  // Top Title Band
+  doc.setFillColor(15, 23, 42);
+  doc.rect(marginX, 5, usableW, 10.8, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text(config.schoolName.toUpperCase(), pageWidth / 2, 9.8, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.text(
+    `MASTER TIMETABLE  •  ${days.length} Working Days  •  ${config.teachers.length} Teachers  •  ${generatedDate}`,
+    pageWidth / 2,
+    14.0,
+    { align: 'center' }
+  );
+
+  // Dynamic single-page A4 Landscape scaling for columns & rows
+  const teacherColW = totalPeriodCols <= 36 ? 38 : totalPeriodCols <= 42 ? 34 : 30;
+  const periodColW = (usableW - teacherColW) / totalPeriodCols;
+
+  const slotFontSize =
+    periodColW >= 6.8 ? 6.2 : periodColW >= 5.9 ? 5.6 : periodColW >= 5.1 ? 5.0 : 4.5;
+  const timingFontSize =
+    periodColW >= 6.4 ? 5.6 : periodColW >= 5.5 ? 5.0 : 4.5;
+
+  const headerDayH = 5.4;
+  const headerPeriodH = 4.8;
+  const headerTimingH = 18.0;
+  const tableStartY = 17.0;
+  const footerReserve = 9.0;
+  const availableBodyH = pageHeight - tableStartY - footerReserve - (headerDayH + headerPeriodH + headerTimingH);
+  const teacherCount = Math.max(1, config.teachers.length);
+  const teacherRowH = Math.max(
+    5.6,
+    Math.min(12.0, Math.floor((availableBodyH / teacherCount) * 10) / 10)
+  );
+  const teacherNameFontSize = teacherRowH >= 9.0 ? 6.8 : teacherRowH >= 7.2 ? 6.1 : 5.3;
+  const teacherDesigFontSize = Math.max(4.4, teacherNameFontSize - 1.2);
+
+  // 3-Row Multi-Level Header
+  const headRowDays: Array<string | { content: string; colSpan?: number; styles?: Record<string, unknown> }> = [
+    { content: 'Days', styles: { halign: 'left', fontStyle: 'bold' } },
+    ...dayGroups.map((grp) => ({
+      content: grp.label,
+      colSpan: grp.colSpan,
+      styles: { halign: 'center', fontStyle: 'bold' },
+    })),
+  ];
+
+  const headRowPeriods: Array<string | { content: string; styles?: Record<string, unknown> }> = [
+    { content: 'Periods', styles: { halign: 'left', fontStyle: 'bold' } },
+    ...columns.map((col) => ({
+      content: String(col.periodNumber),
+      styles: { halign: 'center', fontStyle: 'bold' },
+    })),
+  ];
+
+  // Row 3: Corner cell + Vertical Timing cells (text drawn cleanly in didDrawCell)
+  const headRowTimings: Array<string | { content: string; styles?: Record<string, unknown> }> = [
+    { content: '', styles: { minCellHeight: headerTimingH } },
+    ...columns.map(() => ({
+      content: '',
+      styles: { minCellHeight: headerTimingH },
+    })),
+  ];
+
+  type SlotRenderData = {
+    code: string;
+    cls: string;
+    kind: 'regular' | 'ct' | 'period_lock' | 'b2b';
+  } | null;
+
+  const slotMatrix: SlotRenderData[][] = [];
+  const body: string[][] = [];
+
+  for (const teacher of config.teachers) {
+    const rowRender: SlotRenderData[] = [];
+    const rowText: string[] = ['']; // Col 0 drawn with crisp Name + Designation hierarchy in didDrawCell
+
+    // Precompute B2B sets per day for subtle amber highlight
+    const b2bByDay = new Map<DayId, Set<number>>();
+    for (const day of days) {
+      b2bByDay.set(day, getTeacherDayBackToBackPeriods(config, timetable, teacher.id, day));
+    }
+
+    for (const col of columns) {
+      const slot = timetable.teacherGrid[teacher.id]?.[col.day]?.[col.periodIndex] ?? null;
+      if (!slot) {
+        rowRender.push(null);
+        rowText.push('');
+      } else {
+        const isB2B = b2bByDay.get(col.day)?.has(col.periodIndex) ?? false;
+        const kind: NonNullable<SlotRenderData>['kind'] = isB2B
+          ? 'b2b'
+          : slot.lockedBy === 'period_lock'
+          ? 'period_lock'
+          : slot.lockedBy === 'class_teacher_p1'
+          ? 'ct'
+          : 'regular';
+        rowRender.push({
+          code: formatSubjectCode(slot.subject),
+          cls: formatCompactClass(slot.className),
+          kind,
+        });
+        rowText.push(''); // Custom-drawn centered Subject Code over Class in didDrawCell
+      }
+    }
+
+    slotMatrix.push(rowRender);
+    body.push(rowText);
+  }
+
+  const colStyles: Record<number, Record<string, unknown>> = {
+    0: { cellWidth: teacherColW, halign: 'left', valign: 'middle' },
+  };
+  for (let i = 0; i < columns.length; i++) {
+    colStyles[i + 1] = { cellWidth: periodColW, halign: 'center', valign: 'middle' };
+  }
+
+  autoTable(doc, {
+    startY: tableStartY,
+    margin: { left: marginX, right: marginX, bottom: footerReserve },
+    head: [headRowDays, headRowPeriods, headRowTimings],
+    body,
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: slotFontSize,
+      cellPadding: 0.3,
+      lineColor: [180, 192, 206],
+      lineWidth: 0.16,
+      textColor: [15, 23, 42],
+      valign: 'middle',
+      halign: 'center',
+      overflow: 'hidden',
+    },
+    headStyles: {
+      fillColor: [241, 245, 249],
+      textColor: [15, 23, 42],
+      fontStyle: 'bold',
+      lineColor: [148, 163, 184],
+      lineWidth: 0.2,
+    },
+    columnStyles: colStyles,
+    didParseCell: (data) => {
+      if (data.section === 'head') {
+        if (data.row.index === 0) {
+          data.cell.styles.minCellHeight = headerDayH;
+          data.cell.styles.fillColor = [30, 41, 59];
+          data.cell.styles.textColor = [255, 255, 255];
+          data.cell.styles.fontSize = 6.8;
+          data.cell.styles.cellPadding = { top: 0.6, bottom: 0.6, left: 1.2, right: 0.8 };
+        } else if (data.row.index === 1) {
+          data.cell.styles.minCellHeight = headerPeriodH;
+          data.cell.styles.fillColor = [226, 232, 240];
+          data.cell.styles.textColor = [15, 23, 42];
+          data.cell.styles.fontSize = Math.min(6.4, slotFontSize + 0.6);
+          data.cell.styles.cellPadding = { top: 0.4, bottom: 0.4, left: 1.2, right: 0.4 };
+        } else if (data.row.index === 2) {
+          data.cell.styles.minCellHeight = headerTimingH;
+          data.cell.styles.fillColor = [248, 250, 252];
+          data.cell.styles.textColor = [51, 65, 85];
+        }
+      } else if (data.section === 'body') {
+        data.cell.styles.minCellHeight = teacherRowH;
+        const isAltRow = data.row.index % 2 === 1;
+        if (data.column.index === 0) {
+          data.cell.styles.fillColor = isAltRow ? [248, 250, 252] : [255, 255, 255];
+        } else {
+          const slotData = slotMatrix[data.row.index]?.[data.column.index - 1] ?? null;
+          if (!slotData) {
+            data.cell.styles.fillColor = isAltRow ? [250, 251, 253] : [255, 255, 255];
+          } else if (slotData.kind === 'b2b') {
+            data.cell.styles.fillColor = [254, 243, 199];
+          } else if (slotData.kind === 'period_lock') {
+            data.cell.styles.fillColor = [238, 242, 255];
+          } else if (slotData.kind === 'ct') {
+            data.cell.styles.fillColor = [236, 253, 245];
+          } else {
+            data.cell.styles.fillColor = isAltRow ? [248, 250, 252] : [255, 255, 255];
+          }
+        }
+      }
+    },
+    didDrawCell: (data) => {
+      const { x, y, width, height } = data.cell;
+
+      // 1. Header Row 3, Col 0: "Time →" top-right and "Name of the teachers ↓" bottom-left with diagonal divider
+      if (data.section === 'head' && data.row.index === 2 && data.column.index === 0) {
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.2);
+        doc.line(x, y, x + width, y + height);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5.5);
+        doc.setTextColor(15, 23, 42);
+        // "Time" + crisp vector right arrow in upper-right
+        doc.text('Time', x + width - 5.2, y + 4.2, { align: 'right' });
+        doc.setDrawColor(15, 23, 42);
+        doc.setLineWidth(0.25);
+        doc.line(x + width - 4.4, y + 3.5, x + width - 1.4, y + 3.5);
+        doc.line(x + width - 2.3, y + 2.8, x + width - 1.4, y + 3.5);
+        doc.line(x + width - 2.3, y + 4.2, x + width - 1.4, y + 3.5);
+
+        // "Name of the\nteachers" + crisp vector down arrow in lower-left
+        doc.setFontSize(5.2);
+        doc.text('Name of the', x + 1.4, y + height - 5.4);
+        doc.text('teachers', x + 1.4, y + height - 2.6);
+        const arrowX = x + 11.4;
+        doc.line(arrowX, y + height - 4.6, arrowX, y + height - 1.6);
+        doc.line(arrowX - 0.7, y + height - 2.5, arrowX, y + height - 1.6);
+        doc.line(arrowX + 0.7, y + height - 2.5, arrowX, y + height - 1.6);
+      }
+
+      // 2. Header Row 3, Cols 1..N: Vertical period timing (90° counter-clockwise)
+      if (data.section === 'head' && data.row.index === 2 && data.column.index > 0) {
+        const col = columns[data.column.index - 1];
+        if (col) {
+          const asciiTime = col.timeRange.replace(/[–—]/g, '-');
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(timingFontSize);
+          doc.setTextColor(30, 41, 59);
+          const fontMm = timingFontSize * 0.3528;
+          doc.text(asciiTime, x + width / 2 + fontMm * 0.34, y + height / 2, {
+            angle: 90,
+            align: 'center',
+          });
+        }
+      }
+
+      // 3. Body Col 0: Teacher Name stacked over Designation / Qualification
+      if (data.section === 'body' && data.column.index === 0) {
+        const teacher = config.teachers[data.row.index];
+        if (teacher) {
+          const desig = getTeacherDesignation(teacher);
+          const maxTextW = width - 2.2;
+          const midY = y + height / 2;
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(teacherNameFontSize);
+          doc.setTextColor(15, 23, 42);
+          const nameLine = (doc.splitTextToSize(teacher.name, maxTextW) as string[])[0] ?? teacher.name;
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(teacherDesigFontSize);
+          doc.setTextColor(71, 85, 105);
+          const desigLine = (doc.splitTextToSize(desig, maxTextW) as string[])[0] ?? desig;
+
+          const nameMm = teacherNameFontSize * 0.3528;
+          const desigMm = teacherDesigFontSize * 0.3528;
+          const gap = Math.min(1.1, Math.max(0.5, (height - nameMm - desigMm) * 0.2));
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(teacherNameFontSize);
+          doc.setTextColor(15, 23, 42);
+          doc.text(nameLine, x + 1.2, midY - gap * 0.35);
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(teacherDesigFontSize);
+          doc.setTextColor(71, 85, 105);
+          doc.text(desigLine, x + 1.2, midY + desigMm + gap * 0.45);
+        }
+      }
+
+      // 4. Body Cols 1..N: Centered Subject Code stacked above Class (blank when unassigned)
+      if (data.section === 'body' && data.column.index > 0) {
+        const slotData = slotMatrix[data.row.index]?.[data.column.index - 1] ?? null;
+        if (slotData) {
+          const centerX = x + width / 2;
+          const midY = y + height / 2;
+          const codeMm = slotFontSize * 0.3528;
+          const clsSize = Math.max(4.2, slotFontSize - 0.35);
+          const clsMm = clsSize * 0.3528;
+          const gap = Math.min(0.9, Math.max(0.4, (height - codeMm - clsMm) * 0.18));
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(slotFontSize);
+          if (slotData.kind === 'b2b') doc.setTextColor(146, 64, 14);
+          else if (slotData.kind === 'period_lock') doc.setTextColor(49, 46, 129);
+          else if (slotData.kind === 'ct') doc.setTextColor(6, 95, 70);
+          else doc.setTextColor(15, 23, 42);
+          doc.text(slotData.code, centerX, midY - gap * 0.25, { align: 'center' });
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(clsSize);
+          doc.setTextColor(51, 65, 85);
+          doc.text(slotData.cls, centerX, midY + clsMm + gap * 0.45, { align: 'center' });
+        }
+      }
+
+      // 5. Bold Vertical Borders: Right of Teacher column & between Weekdays
+      if (data.column.index === 0) {
+        doc.setDrawColor(15, 23, 42);
+        doc.setLineWidth(0.55);
+        doc.line(x + width, y, x + width, y + height);
+      } else if (data.section === 'head' && data.row.index === 0) {
+        // Every merged Day header cell gets a bold right vertical divider
+        doc.setDrawColor(15, 23, 42);
+        doc.setLineWidth(0.55);
+        doc.line(x + width, y, x + width, y + height);
+      } else {
+        const col = columns[data.column.index - 1];
+        if (col?.isDayEnd) {
+          doc.setDrawColor(15, 23, 42);
+          doc.setLineWidth(0.55);
+          doc.line(x + width, y, x + width, y + height);
+        } else if (col?.hasBreakAfter) {
+          // Thicker vertical divider indicating Recess / Lunch break
+          doc.setDrawColor(180, 83, 9);
+          doc.setLineWidth(0.85);
+          doc.line(x + width, y, x + width, y + height);
+        }
+      }
+    },
+  });
+
+  // Clean Single-Page Footer + Signature Line
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `Format: Subject Code / Class (Free periods blank)  •  Bold Black Line = Day Separator  •  Thick Amber Line = Recess / Lunch Break${
+        totalPages > 1 ? `  •  Page ${p}/${totalPages}` : ''
+      }`,
+      marginX,
+      pageHeight - 4.2
+    );
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text('Signature of Head Master / Principal', pageWidth - marginX, pageHeight - 4.2, {
+      align: 'right',
+    });
+  }
+
+  const filename = `${sanitizeFileSlug(config.schoolName)}_Master_Timetable_Matrix_A4.pdf`;
+  doc.save(filename);
+  return filename;
+}
+
+/**
+ * Exports the Master Timetable in the exact multi-level matrix grid format to Excel (.xlsx):
+ * - Row 1: Days (MON, TUES, WED, THURS, FRI, SAT) merged over each day's periods with bold vertical borders
+ * - Row 2: Periods (1..N) under each weekday
+ * - Row 3: Corner label ("Time →" / "Name of the teachers ↓") + vertical 90° period timings with thick Recess/Lunch dividers
+ * - Body: One row per teacher (Name + Designation stacked on left) × centered Subject Code over Class (free slots blank)
+ */
+export function exportMasterCommonRoomExcel(
+  config: TimetableConfig,
+  timetable: GeneratedTimetable
+): string {
+  const wb = XLSX.utils.book_new();
+  const usedSheetNames = new Set<string>();
+  const days = timetable.days;
+  const { columns, dayGroups } = buildMasterMatrixColumns(config, days);
+  const totalCols = 1 + columns.length;
+  const generatedDate = new Date().toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const makeMatrixBorder = (opts: {
+    rightDay?: boolean;
+    rightBreak?: boolean;
+    rightTeacher?: boolean;
+    topMedium?: boolean;
+    bottomMedium?: boolean;
+  }) => ({
+    top: opts.topMedium
+      ? { style: 'medium', color: { rgb: '0F172A' } }
+      : { style: 'thin', color: { rgb: 'CBD5E1' } },
+    bottom: opts.bottomMedium
+      ? { style: 'medium', color: { rgb: '0F172A' } }
+      : { style: 'thin', color: { rgb: 'CBD5E1' } },
+    left: { style: 'thin', color: { rgb: 'CBD5E1' } },
+    right: opts.rightTeacher || opts.rightDay
+      ? { style: 'medium', color: { rgb: '0F172A' } }
+      : opts.rightBreak
+      ? { style: 'thick', color: { rgb: 'B45309' } }
+      : { style: 'thin', color: { rgb: 'CBD5E1' } },
+  });
+
+  // SHEET 1: MASTER TIMETABLE MATRIX (A4 LANDSCAPE)
+  const sheetRows: Array<Array<{ v: string | number; s: Record<string, unknown> }>> = [];
+  const merges: XLSX.Range[] = [];
+
+  // Title Row (r = 0)
+  sheetRows.push([
+    {
+      v: `${config.schoolName.toUpperCase()} — MASTER TIMETABLE`,
+      s: EXCEL_STYLES.titleBanner,
+    },
+    ...Array.from({ length: totalCols - 1 }, () => ({ v: '', s: EXCEL_STYLES.titleBanner })),
+  ]);
+  merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: totalCols - 1 } });
+
+  // Subtitle Row (r = 1)
+  sheetRows.push([
+    {
+      v: `Active Teaching Assignments Only (Subject Code / Class · Free Periods Blank)  |  Thick Amber Vertical Divider = Recess / Lunch Break  |  Generated: ${generatedDate}`,
+      s: EXCEL_STYLES.subBanner,
+    },
+    ...Array.from({ length: totalCols - 1 }, () => ({ v: '', s: EXCEL_STYLES.subBanner })),
+  ]);
+  merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: totalCols - 1 } });
+
+  // Header Row 1: Days (r = 2)
+  const dayHeaderRowIdx = sheetRows.length;
+  const dayHeaderRow: Array<{ v: string | number; s: Record<string, unknown> }> = [
+    {
+      v: 'Days',
+      s: {
+        font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: 'FFFFFF' } },
+        fill: { patternType: 'solid', fgColor: { rgb: '1E293B' } },
+        alignment: { horizontal: 'left', vertical: 'center' },
+        border: makeMatrixBorder({ rightTeacher: true, topMedium: true }),
+      },
+    },
+  ];
+  for (const col of columns) {
+    const grp = dayGroups.find((g) => g.day === col.day);
+    dayHeaderRow.push({
+      v: col.isDayStart && grp ? grp.label : '',
+      s: {
+        font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: 'FFFFFF' } },
+        fill: { patternType: 'solid', fgColor: { rgb: '1E293B' } },
+        alignment: { horizontal: 'center', vertical: 'center' },
+        border: makeMatrixBorder({ rightDay: col.isDayEnd, topMedium: true }),
+      },
+    });
+  }
+  sheetRows.push(dayHeaderRow);
+  for (const grp of dayGroups) {
+    if (grp.colSpan > 1) {
+      merges.push({
+        s: { r: dayHeaderRowIdx, c: 1 + grp.startColIndex },
+        e: { r: dayHeaderRowIdx, c: 1 + grp.endColIndex },
+      });
+    }
+  }
+
+  // Header Row 2: Periods (r = 3)
+  sheetRows.push([
+    {
+      v: 'Periods',
+      s: {
+        font: { name: 'Calibri', sz: 9.5, bold: true, color: { rgb: '0F172A' } },
+        fill: { patternType: 'solid', fgColor: { rgb: 'E2E8F0' } },
+        alignment: { horizontal: 'left', vertical: 'center' },
+        border: makeMatrixBorder({ rightTeacher: true }),
+      },
+    },
+    ...columns.map((col) => ({
+      v: col.periodNumber,
+      s: {
+        font: { name: 'Calibri', sz: 9.5, bold: true, color: { rgb: '0F172A' } },
+        fill: { patternType: 'solid', fgColor: { rgb: 'E2E8F0' } },
+        alignment: { horizontal: 'center', vertical: 'center' },
+        border: makeMatrixBorder({ rightDay: col.isDayEnd, rightBreak: col.hasBreakAfter }),
+      },
+    })),
+  ]);
+
+  // Header Row 3: Corner Cell + Vertical 90° Timings (r = 4)
+  sheetRows.push([
+    {
+      v: 'Time →\nName of the teachers ↓',
+      s: {
+        font: { name: 'Calibri', sz: 8.5, bold: true, color: { rgb: '0F172A' } },
+        fill: { patternType: 'solid', fgColor: { rgb: 'F8FAFC' } },
+        alignment: { horizontal: 'left', vertical: 'center', wrapText: true },
+        border: makeMatrixBorder({ rightTeacher: true, bottomMedium: true }),
+      },
+    },
+    ...columns.map((col) => ({
+      v: col.timeRange.replace(/[–—]/g, '-'),
+      s: {
+        font: { name: 'Calibri', sz: 8, bold: true, color: { rgb: '334155' } },
+        fill: { patternType: 'solid', fgColor: { rgb: 'F8FAFC' } },
+        alignment: { horizontal: 'center', vertical: 'center', textRotation: 90 },
+        border: makeMatrixBorder({
+          rightDay: col.isDayEnd,
+          rightBreak: col.hasBreakAfter,
+          bottomMedium: true,
+        }),
+      },
+    })),
+  ]);
+
+  // Teacher Rows (One row per teacher)
+  config.teachers.forEach((teacher, tIdx) => {
+    const isLastTeacher = tIdx === config.teachers.length - 1;
+    const isAltRow = tIdx % 2 === 1;
+    const baseFill = isAltRow ? 'F8FAFC' : 'FFFFFF';
+    const desig = getTeacherDesignation(teacher);
+
+    const b2bByDay = new Map<DayId, Set<number>>();
+    for (const day of days) {
+      b2bByDay.set(day, getTeacherDayBackToBackPeriods(config, timetable, teacher.id, day));
+    }
+
+    const row: Array<{ v: string | number; s: Record<string, unknown> }> = [
+      {
+        v: `${teacher.name}\n${desig}`,
+        s: {
+          font: { name: 'Calibri', sz: 9, bold: true, color: { rgb: '0F172A' } },
+          fill: { patternType: 'solid', fgColor: { rgb: baseFill } },
+          alignment: { horizontal: 'left', vertical: 'center', wrapText: true },
+          border: makeMatrixBorder({ rightTeacher: true, bottomMedium: isLastTeacher }),
+        },
+      },
+    ];
+
+    for (const col of columns) {
+      const slot = timetable.teacherGrid[teacher.id]?.[col.day]?.[col.periodIndex] ?? null;
+      const border = makeMatrixBorder({
+        rightDay: col.isDayEnd,
+        rightBreak: col.hasBreakAfter,
+        bottomMedium: isLastTeacher,
+      });
+
+      if (!slot) {
+        row.push({
+          v: '',
+          s: {
+            font: { name: 'Calibri', sz: 8.5, color: { rgb: '94A3B8' } },
+            fill: { patternType: 'solid', fgColor: { rgb: baseFill } },
+            alignment: { horizontal: 'center', vertical: 'center' },
+            border,
+          },
+        });
+      } else {
+        const isB2B = b2bByDay.get(col.day)?.has(col.periodIndex) ?? false;
+        const fillRgb = isB2B
+          ? 'FEF3C7'
+          : slot.lockedBy === 'period_lock'
+          ? 'EEF2FF'
+          : slot.lockedBy === 'class_teacher_p1'
+          ? 'ECFDF5'
+          : baseFill;
+        const fontRgb = isB2B
+          ? '92400E'
+          : slot.lockedBy === 'period_lock'
+          ? '312E81'
+          : slot.lockedBy === 'class_teacher_p1'
+          ? '065F46'
+          : '0F172A';
+
+        row.push({
+          v: `${formatSubjectCode(slot.subject)}\n${formatCompactClass(slot.className)}`,
+          s: {
+            font: { name: 'Calibri', sz: 8.5, bold: true, color: { rgb: fontRgb } },
+            fill: { patternType: 'solid', fgColor: { rgb: fillRgb } },
+            alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+            border,
+          },
+        });
+      }
+    }
+
+    sheetRows.push(row);
+  });
+
+  const wsMaster = XLSX.utils.aoa_to_sheet(sheetRows);
+  wsMaster['!merges'] = merges;
+  wsMaster['!cols'] = [
+    { wch: 24 },
+    ...columns.map(() => ({ wch: 5.2 })),
+  ];
+  wsMaster['!rows'] = sheetRows.map((_, idx) => {
+    if (idx === 0) return { hpt: 24 };
+    if (idx === 1) return { hpt: 18 };
+    if (idx === 2) return { hpt: 20 };
+    if (idx === 3) return { hpt: 18 };
+    if (idx === 4) return { hpt: 56 }; // Vertical 90° period timings row
+    return { hpt: 28 };
+  });
+  (wsMaster as Record<string, unknown>)['!pageSetup'] = {
+    orientation: 'landscape',
+    paperSize: 9,
+    fitToWidth: 1,
+    fitToHeight: 1,
+  };
+
+  XLSX.utils.book_append_sheet(
+    wb,
+    wsMaster,
+    makeUniqueSheetName('Master Timetable (A4)', usedSheetNames)
+  );
+
+  // SHEET 2: SUBJECT CODE LEGEND, BELL TIMINGS & STAFF WORKLOAD SUMMARY
+  const refRows: Array<Array<{ v: string | number; s: Record<string, unknown> }>> = [];
+  const refMerges: XLSX.Range[] = [];
+  const refCols = days.length + 5;
+
+  refRows.push([
+    {
+      v: `${config.schoolName.toUpperCase()} — SUBJECT CODES, BELL SCHEDULE & WORKLOAD`,
+      s: EXCEL_STYLES.titleBanner,
+    },
+    ...Array.from({ length: refCols - 1 }, () => ({ v: '', s: EXCEL_STYLES.titleBanner })),
+  ]);
+  refMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: refCols - 1 } });
+  refRows.push([]);
+
+  // Subject Code Legend
+  const codeHeadingIdx = refRows.length;
+  refRows.push([
+    { v: 'SUBJECT CODE REFERENCE', s: EXCEL_STYLES.sectionHeading },
+    ...Array.from({ length: refCols - 1 }, () => ({ v: '', s: EXCEL_STYLES.sectionHeading })),
+  ]);
+  refMerges.push({ s: { r: codeHeadingIdx, c: 0 }, e: { r: codeHeadingIdx, c: refCols - 1 } });
+
+  refRows.push([
+    { v: 'Code', s: EXCEL_STYLES.tableHeader },
+    { v: 'Subject Name', s: EXCEL_STYLES.tableHeader },
+    ...Array.from({ length: Math.max(0, refCols - 2) }, () => ({
+      v: '',
+      s: EXCEL_STYLES.tableHeader,
+    })),
+  ]);
+
+  const seenSubjects = new Map<string, string>();
+  for (const cs of config.classSubjects) {
+    const code = formatSubjectCode(cs.subject);
+    if (!seenSubjects.has(code)) seenSubjects.set(code, cs.subject);
+  }
+  for (const t of config.teachers) {
+    const code = formatSubjectCode(t.subject);
+    if (!seenSubjects.has(code)) seenSubjects.set(code, t.subject);
+  }
+  for (const [code, fullSub] of seenSubjects.entries()) {
+    refRows.push([
+      { v: code, s: EXCEL_STYLES.dayCell },
+      { v: fullSub, s: EXCEL_STYLES.legendCellLeft },
+    ]);
+  }
+
+  refRows.push([]);
+
+  const loadHeadingIdx = refRows.length;
+  refRows.push([
+    { v: 'TEACHER DAILY & WEEKLY ACTIVE WORKLOAD', s: EXCEL_STYLES.sectionHeading },
+    ...Array.from({ length: refCols - 1 }, () => ({ v: '', s: EXCEL_STYLES.sectionHeading })),
+  ]);
+  refMerges.push({ s: { r: loadHeadingIdx, c: 0 }, e: { r: loadHeadingIdx, c: refCols - 1 } });
+
+  refRows.push([
+    { v: 'Teacher', s: EXCEL_STYLES.tableHeader },
+    { v: 'Designation / Qualification', s: EXCEL_STYLES.tableHeader },
+    { v: 'Class Teacher', s: EXCEL_STYLES.tableHeader },
+    ...days.map((d) => ({ v: getDayShortName(d), s: EXCEL_STYLES.tableHeader })),
+    { v: 'Assigned', s: EXCEL_STYLES.tableHeader },
+    { v: 'Max Limit', s: EXCEL_STYLES.tableHeader },
+  ]);
+
+  for (const teacher of config.teachers) {
+    const stats = getTeacherStats(config, timetable, teacher.id);
+    refRows.push([
+      { v: teacher.name, s: EXCEL_STYLES.legendCellLeft },
+      { v: getTeacherDesignation(teacher), s: EXCEL_STYLES.legendCellLeft },
+      { v: stats.homeroomClass, s: EXCEL_STYLES.legendCellCenter },
+      ...days.map((d) => ({
+        v: stats.dayCounts[d] ?? 0,
+        s: EXCEL_STYLES.legendCellCenter,
+      })),
+      { v: stats.assigned, s: EXCEL_STYLES.totalRow },
+      { v: teacher.maxWeeklyPeriods, s: EXCEL_STYLES.legendCellCenter },
+    ]);
+  }
+
+  refRows.push([]);
+
+  const bellHeadingIdx = refRows.length;
+  refRows.push([
+    { v: 'ACTIVE BELL TIMING PROFILES', s: EXCEL_STYLES.sectionHeading },
+    ...Array.from({ length: refCols - 1 }, () => ({ v: '', s: EXCEL_STYLES.sectionHeading })),
+  ]);
+  refMerges.push({ s: { r: bellHeadingIdx, c: 0 }, e: { r: bellHeadingIdx, c: refCols - 1 } });
+
+  refRows.push([
+    { v: 'Profile', s: EXCEL_STYLES.tableHeader },
+    { v: 'Applied Days', s: EXCEL_STYLES.tableHeader },
+    { v: 'Event / Period', s: EXCEL_STYLES.tableHeader },
+    { v: 'Timing', s: EXCEL_STYLES.tableHeader },
+    ...Array.from({ length: Math.max(0, refCols - 4) }, () => ({
+      v: '',
+      s: EXCEL_STYLES.tableHeader,
+    })),
+  ]);
+
+  const seenProf = new Set<string>();
+  for (const day of days) {
+    const prof = getProfileForDay(config, day);
+    if (seenProf.has(prof.id)) continue;
+    seenProf.add(prof.id);
+    const appliedDays = days
+      .filter((d) => getProfileForDay(config, d).id === prof.id)
+      .map((d) => getDayShortName(d))
+      .join(', ');
+    let pNum = 0;
+    for (const ev of prof.events) {
+      if (ev.type === 'period') pNum += 1;
+      refRows.push([
+        { v: prof.name, s: EXCEL_STYLES.legendCellLeft },
+        { v: appliedDays, s: EXCEL_STYLES.legendCellCenter },
+        {
+          v: ev.type === 'period' ? `P${pNum} (${ev.label})` : ev.label,
+          s: EXCEL_STYLES.legendCellLeft,
+        },
+        {
+          v: formatCompactTimeRange(ev.startTime, ev.endTime),
+          s: ev.type === 'break' ? EXCEL_STYLES.breakCell : EXCEL_STYLES.legendCellCenter,
+        },
+      ]);
+    }
+  }
+
+  const wsRef = XLSX.utils.aoa_to_sheet(refRows);
+  wsRef['!merges'] = refMerges;
+  wsRef['!cols'] = [
+    { wch: 24 },
+    { wch: 24 },
+    { wch: 16 },
+    ...days.map(() => ({ wch: 9 })),
+    { wch: 11 },
+    { wch: 11 },
+  ];
+  (wsRef as Record<string, unknown>)['!pageSetup'] = {
+    orientation: 'landscape',
+    paperSize: 9,
+    fitToWidth: 1,
+    fitToHeight: 0,
+  };
+
+  XLSX.utils.book_append_sheet(
+    wb,
+    wsRef,
+    makeUniqueSheetName('Codes & Bell Schedule', usedSheetNames)
+  );
+
+  const filename = `${sanitizeFileSlug(config.schoolName)}_Master_Timetable_Matrix.xlsx`;
+  XLSX.writeFile(wb, filename);
+  return filename;
+}
+
+
+

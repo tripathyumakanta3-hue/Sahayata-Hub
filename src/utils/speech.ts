@@ -1,9 +1,11 @@
 import type { Language } from '../types';
 
-export type TtsLangCode = 'or-IN' | 'en-IN';
+export type TtsLangCode = 'or-IN' | 'hi-IN' | 'en-IN';
 
 const ODIA_CHAR_REGEX = /[\u0B00-\u0B7F]/;
 const ODIA_CHAR_GLOBAL_REGEX = /[\u0B00-\u0B7F]/g;
+const HINDI_CHAR_REGEX = /[\u0900-\u097F]/;
+const HINDI_CHAR_GLOBAL_REGEX = /[\u0900-\u097F]/g;
 
 const ODIA_DIGIT_MAP: Record<string, string> = {
   '୦': '0',
@@ -26,12 +28,22 @@ export function containsOdiaScript(text: string): boolean {
 }
 
 /**
- * Dynamically determines the exact BCP-47 language tag ('or-IN' or 'en-IN')
+ * Returns true if the text contains any Devanagari (Hindi) Unicode characters (U+0900–U+097F).
+ */
+export function containsHindiScript(text: string): boolean {
+  return HINDI_CHAR_REGEX.test(text);
+}
+
+/**
+ * Dynamically determines the exact BCP-47 language tag ('or-IN', 'hi-IN', or 'en-IN')
  * for a given string and preferred UI language.
  */
 export function resolveTtsLangCode(text: string, preferredLang: Language): TtsLangCode {
   if (containsOdiaScript(text)) {
     return 'or-IN';
+  }
+  if (containsHindiScript(text)) {
+    return 'hi-IN';
   }
   return preferredLang === 'or' ? 'or-IN' : 'en-IN';
 }
@@ -421,6 +433,41 @@ function findBestIndianEnglishVoice(
   return best;
 }
 
+function scoreHindiVoice(v: SpeechSynthesisVoice): number {
+  const lang = v.lang.toLowerCase().replace('_', '-');
+  const name = v.name.toLowerCase();
+  const isHindi =
+    lang === 'hi-in' ||
+    lang === 'hi' ||
+    lang.startsWith('hi-') ||
+    name.includes('hindi') ||
+    name.includes('हिन्दी') ||
+    name.includes('हिंदी');
+
+  if (!isHindi) return -1;
+
+  let score = 110;
+  if (lang === 'hi-in') score += 40;
+  if (name.includes('natural') || name.includes('neural')) score += 35;
+  if (name.includes('google') || name.includes('microsoft')) score += 25;
+  if (name.includes('swara') || name.includes('madhur') || name.includes('lekha')) score += 20;
+  if (name.includes('online') || name.includes('enhanced') || name.includes('premium')) score += 15;
+  return score;
+}
+
+function findBestHindiVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | undefined {
+  let best: SpeechSynthesisVoice | undefined;
+  let bestScore = -1;
+  for (const v of voices) {
+    const score = scoreHindiVoice(v);
+    if (score > bestScore) {
+      bestScore = score;
+      best = v;
+    }
+  }
+  return best;
+}
+
 export function hasOdiaTtsVoice(): boolean {
   return Boolean(findBestOdiaVoice(loadVoices()));
 }
@@ -489,8 +536,15 @@ function buildLanguageChunks(rawText: string, preferredLang: Language): SpeechCh
   for (const sentence of sentences) {
     const odiaMatches = sentence.match(ODIA_CHAR_GLOBAL_REGEX);
     const odiaCount = odiaMatches ? odiaMatches.length : 0;
+    const hindiMatches = sentence.match(HINDI_CHAR_GLOBAL_REGEX);
+    const hindiCount = hindiMatches ? hindiMatches.length : 0;
     const latinMatches = sentence.match(/[A-Za-z]/g);
     const latinCount = latinMatches ? latinMatches.length : 0;
+
+    if (hindiCount > 0 && odiaCount === 0) {
+      result.push({ text: sentence, langCode: 'hi-IN' });
+      continue;
+    }
 
     if (odiaCount === 0 && latinCount > 0) {
       result.push({ text: sentence, langCode: 'en-IN' });
@@ -517,7 +571,7 @@ function buildLanguageChunks(rawText: string, preferredLang: Language): SpeechCh
     } else {
       result.push({
         text: sentence,
-        langCode: odiaCount > 0 ? 'or-IN' : overallLang,
+        langCode: odiaCount > 0 ? 'or-IN' : hindiCount > 0 ? 'hi-IN' : overallLang,
       });
     }
   }
@@ -720,6 +774,7 @@ function speakChunksViaWebSpeech(
   }
 
   const odiaVoice = findBestOdiaVoice(voices);
+  const hindiVoice = findBestHindiVoice(voices);
   const indianEnVoice = findBestIndianEnglishVoice(voices);
   let hasStarted = false;
   let currentIdx = 0;
@@ -763,6 +818,14 @@ function speakChunksViaWebSpeech(
         utterance.rate = clampPlaybackRate(0.92 * speedMultiplier);
         usedFallback = true;
       }
+    } else if (chunk.langCode === 'hi-IN') {
+      if (hindiVoice) {
+        utterance.voice = hindiVoice;
+      } else if (indianEnVoice) {
+        utterance.voice = indianEnVoice;
+      }
+      utterance.lang = 'hi-IN';
+      utterance.rate = clampPlaybackRate(0.95 * speedMultiplier);
     } else {
       if (indianEnVoice) {
         utterance.voice = indianEnVoice;

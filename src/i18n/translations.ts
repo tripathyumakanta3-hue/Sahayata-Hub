@@ -21,6 +21,7 @@ export interface Translations {
   backToDashboard: string;
   nav: {
     home: string;
+    helpdesk: string;
     krishi: string;
     learner: string;
     vision: string;
@@ -32,6 +33,9 @@ export interface Translations {
     routine: string;
     traffic: string;
     kaushal: string;
+    schemes: string;
+    career: string;
+    civic: string;
   };
   hero: {
     heading: string;
@@ -42,6 +46,7 @@ export interface Translations {
     openModule: string;
   };
   modules: {
+    helpdesk: { title: string; subtitle: string; desc: string };
     krishi: { title: string; subtitle: string; desc: string };
     learner: { title: string; subtitle: string; desc: string };
     vision: { title: string; subtitle: string; desc: string };
@@ -53,11 +58,15 @@ export interface Translations {
     routine: { title: string; subtitle: string; desc: string };
     traffic: { title: string; subtitle: string; desc: string };
     kaushal: { title: string; subtitle: string; desc: string };
+    schemes: { title: string; subtitle: string; desc: string };
+    career: { title: string; subtitle: string; desc: string };
+    civic: { title: string; subtitle: string; desc: string };
   };
   krishi: {
     tabDisease: string;
     tabSoil: string;
     tabMonitor: string;
+    tabMandi: string;
     cropSelectLabel: string;
     diseasePrompt: string;
     diagnoseBtn: string;
@@ -279,28 +288,37 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     backToDashboard: 'All Services',
     nav: {
       home: 'Home',
+      helpdesk: 'HELPDESK',
       krishi: 'Krishi Mitra',
       learner: 'Learner Hub',
       vision: 'Smart Vision',
       weather: 'Weather Alert',
       sign: 'Sign Bridge',
-      rojgar: 'Rojgar Bazar',
-      calculator: 'Calculators',
+      rojgar: 'Rojgar Seba',
+      calculator: 'Finance & Calculators',
       swasthya: 'Swasthya',
       routine: 'Smart Routine',
       traffic: 'Traffic AI',
       kaushal: 'Kaushal Hub',
+      schemes: 'Scheme Helpdesk',
+      career: 'Career & Job',
+      civic: 'Civic Report',
     },
     hero: {
       heading: 'Practical AI assistance for every village home, farm, and classroom',
       subtitle:
-        'Bilingual English and Odia support for crop protection, soil health, student learning, assistive vision for elders, live weather advisories, sign language communication, farm employment, offline calculators, Swasthya health care, Smart Routine planning, Traffic AI road safety, and Kaushal Hub general services.',
+        'Bilingual English and Odia support across HELPDESK (Kaushal Hub, Rojgar Seba, Civic Report, Career & Job, Scheme Helpdesk), Krishi Mitra, Learner Hub, Smart Vision, Weather Alert, Sign Bridge, Finance & Calculators, Swasthya, Smart Routine, and Traffic AI.',
       primaryCta: 'Open Krishi Mitra',
       secondaryCta: 'Smart Vision Assist',
-      selectService: 'Eleven Community Welfare Services',
+      selectService: 'Ten Community Welfare Services',
       openModule: 'Open Service',
     },
     modules: {
+      helpdesk: {
+        title: 'HELPDESK',
+        subtitle: 'Kaushal, Rojgar Seba, Civic Report, Career & Schemes',
+        desc: 'Unified citizen desk combining Kaushal Hub skill courses, Rojgar Seba local trades directory, 30-district Odisha Civic Report, Career & Job guidance, and Government Scheme Helpdesk.',
+      },
       krishi: {
         title: 'Krishi Mitra',
         subtitle: 'Farmer Assistant',
@@ -332,9 +350,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         desc: 'Dual-role rural marketplace where farmers post labor jobs & book nearby tractors or harvesters, and verified workers accept shifts with instant offline confirmations.',
       },
       calculator: {
-        title: 'Smart Calculator Hub',
-        subtitle: '100% Offline Utility Suite',
-        desc: 'Estimate construction materials & costs, plan FD/RD & Income Tax slabs, check Age & BMI, convert Odisha land/mass/currency units, and build Excel-powered MDM monthly bills.',
+        title: 'Finance & Calculators',
+        subtitle: 'Expense Tracker & Smart Calculators',
+        desc: 'Track multi-account balances, log daily income, expenses & savings offline with visual reports and PDF/CSV export, plus EMI, GST, FD/RD, construction, converter & MDM calculators.',
       },
       swasthya: {
         title: 'Swasthya',
@@ -356,11 +374,27 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         subtitle: 'General Services & Skilled Trades',
         desc: 'Searchable directory of verified electricians, plumbers, mechanics, carpenters, painters, masons, and household technicians with geofenced dispatch, quotes, and ratings.',
       },
+      schemes: {
+        title: 'Government Scheme Helpdesk',
+        subtitle: 'Welfare Directory, Documents & Eligibility Match',
+        desc: 'Browse Central and Odisha welfare schemes, check eligibility criteria and document checklists, access official application portals, and flag your profile for assisted eligibility matching.',
+      },
+      career: {
+        title: 'Career & Opportunity',
+        subtitle: 'Govt & Private Job Feed, Profile Matching & Live Alerts',
+        desc: 'Manage your qualifications, skills, and preferences to receive real-time matched Government and Private vacancies from automated scraping and API pipelines.',
+      },
+      civic: {
+        title: 'Civic Issues Reporter',
+        subtitle: 'Geo-Tagged Grievance Photos, Authority Routing & Live Tracking',
+        desc: 'Capture geo-tagged photos for sanitation, roads, streetlights, or water issues, route directly to Municipal Corporations, Panchayats, or Utility Boards, and track live status updates.',
+      },
     },
     krishi: {
       tabDisease: 'Rice & Crop Disease Doctor',
       tabSoil: 'Soil Health & Fertilizer Calculator',
       tabMonitor: 'Crop Health Monitor',
+      tabMandi: 'Mandi Price',
       cropSelectLabel: 'Select Crop',
       diseasePrompt: 'Take a clear close-up photo of the affected leaf in daylight.',
       diagnoseBtn: 'Diagnose Leaf Disease',
@@ -580,28 +614,37 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     backToDashboard: 'ସମସ୍ତ ସେବା',
     nav: {
       home: 'ମୁଖ୍ୟ ପୃଷ୍ଠା',
+      helpdesk: 'ହେଲ୍ପଡେସ୍କ',
       krishi: 'କୃଷି ମିତ୍ର',
       learner: 'ଶିକ୍ଷାର୍ଥୀ କେନ୍ଦ୍ର',
       vision: 'ଦିବ୍ୟ ଦୃଷ୍ଟି',
       weather: 'ପାଣିପାଗ ସତର୍କତା',
       sign: 'ସଙ୍କେତ ସେତୁ',
-      rojgar: 'ରୋଜଗାର ବଜାର',
-      calculator: 'କାଲକୁଲେଟର୍',
+      rojgar: 'ରୋଜଗାର ସେବା',
+      calculator: 'ଅର୍ଥ ଓ କାଲକୁଲେଟର୍',
       swasthya: 'ସ୍ୱାସ୍ଥ୍ୟ',
       routine: 'ସ୍ମାର୍ଟ ରୁଟିନ୍',
       traffic: 'ଟ୍ରାଫିକ୍ AI',
       kaushal: 'କୌଶଳ ହବ୍',
+      schemes: 'ଯୋଜନା ହେଲ୍ପଡେସ୍କ',
+      career: 'କ୍ୟାରିଅର ଓ ଚାକିରି',
+      civic: 'ନାଗରିକ ରିପୋର୍ଟ',
     },
     hero: {
       heading: 'ପ୍ରତ୍ୟେକ ଗ୍ରାମୀଣ ଘର, ଚାଷଜମି ଓ ଶ୍ରେଣୀଗୃହ ପାଇଁ ସହଜ AI ସହାୟତା',
       subtitle:
-        'ଫସଲ ରୋଗ ନିରାକରଣ, ମୃତ୍ତିକା ସ୍ୱାସ୍ଥ୍ୟ ସାର ହିସାବ, ଛାତ୍ରଛାତ୍ରୀଙ୍କ ପାଠପଢ଼ା, ବୟସ୍କ ଓ ଦୃଷ୍ଟିବାଧିତଙ୍କ ପାଇଁ ସ୍ୱର ସହାୟତା, ପାଣିପାଗ ସତର୍କତା, କୃଷି ରୋଜଗାର ବଜାର, ଅଫଲାଇନ୍ କାଲକୁଲେଟର୍, ସ୍ୱାସ୍ଥ୍ୟ ସେବା, ସ୍ମାର୍ଟ ରୁଟିନ୍, ଟ୍ରାଫିକ୍ AI ଏବଂ କୌଶଳ ହବ୍ ସାଧାରଣ ସେବା।',
+        'ହେଲ୍ପଡେସ୍କ (କୌଶଳ ହବ୍, ରୋଜଗାର ସେବା, ନାଗରିକ ରିପୋର୍ଟ, କ୍ୟାରିଅର ଓ ଯୋଜନା), କୃଷି ମିତ୍ର, ଶିକ୍ଷାର୍ଥୀ କେନ୍ଦ୍ର, ଦିବ୍ୟ ଦୃଷ୍ଟି, ପାଣିପାଗ ସତର୍କତା, ସଙ୍କେତ ସେତୁ, ଅର୍ଥ ଓ କାଲକୁଲେଟର୍, ସ୍ୱାସ୍ଥ୍ୟ, ସ୍ମାର୍ଟ ରୁଟିନ୍ ଏବଂ ଟ୍ରାଫିକ୍ AI।',
       primaryCta: 'କୃଷି ମିତ୍ର ଖୋଲନ୍ତୁ',
       secondaryCta: 'ଦିବ୍ୟ ଦୃଷ୍ଟି ସହାୟତା',
-      selectService: 'ଏଗାରଟି ଜନକଲ୍ୟାଣ ସେବା',
+      selectService: 'ଦଶଟି ଜନକଲ୍ୟାଣ ସେବା',
       openModule: 'ସେବା ଖୋଲନ୍ତୁ',
     },
     modules: {
+      helpdesk: {
+        title: 'ହେଲ୍ପଡେସ୍କ (HELPDESK)',
+        subtitle: 'କୌଶଳ, ରୋଜଗାର ସେବା, ନାଗରିକ ରିପୋର୍ଟ, ଚାକିରି ଓ ଯୋଜନା',
+        desc: 'କୌଶଳ ହବ୍ ପ୍ରଶିକ୍ଷଣ କୋର୍ସ, ରୋଜଗାର ସେବା କାରିଗର ତାଲିକା, ଓଡ଼ିଶାର ୩୦ ଜିଲ୍ଲା ନାଗରିକ ଅଭିଯୋଗ, କ୍ୟାରିଅର ଓ ଚାକିରି ଏବଂ ସରକାରୀ ଯୋଜନା ହେଲ୍ପଡେସ୍କ ଗୋଟିଏ ସ୍ଥାନରେ।',
+      },
       krishi: {
         title: 'କୃଷି ମିତ୍ର',
         subtitle: 'ଚାଷୀ ସହାୟକ',
@@ -633,9 +676,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         desc: 'ଚାଷୀମାନେ ଶ୍ରମିକ ଆବଶ୍ୟକତା ପୋଷ୍ଟ କରିପାରିବେ ଓ ଟ୍ରାକ୍ଟର/ହାର୍ଭେଷ୍ଟର୍ ବୁକ୍ କରିପାରିବେ, ଏବଂ ଯାଞ୍ଚିତ ଶ୍ରମିକମାନେ ତୁରନ୍ତ କାର୍ଯ୍ୟ ଗ୍ରହଣ କରିପାରିବେ।',
       },
       calculator: {
-        title: 'ସ୍ମାର୍ଟ କାଲକୁଲେଟର୍ ହବ୍',
-        subtitle: '୧୦୦% ଅଫଲାଇନ୍ ହିସାବ କେନ୍ଦ୍ର',
-        desc: 'ନିର୍ମାଣ ଇଟା-ସିମେଣ୍ଟ-ଟାଇଲ୍ ହିସାବ, ବ୍ୟାଙ୍କ FD/RD ଓ ଆୟକର, ବୟସ ଓ BMI, ଜମି/ଓଜନ/ମୁଦ୍ରା ରୂପାନ୍ତର ଏବଂ ଏକ୍ସେଲ୍ ସହ ବିଦ୍ୟାଳୟ ମଧ୍ୟାହ୍ନ ଭୋଜନ (MDM) ମାସିକ ବିଲ୍।',
+        title: 'ଅର୍ଥ ଓ କାଲକୁଲେଟର୍',
+        subtitle: 'ଖର୍ଚ୍ଚ ଟ୍ରାକର୍ ଓ ସ୍ମାର୍ଟ କାଲକୁଲେଟର୍',
+        desc: 'ନଗଦ, ବ୍ୟାଙ୍କ, UPI ଓ ସଞ୍ଚୟ ବାଲାନ୍ସ ଅଫଲାଇନ୍ ଟ୍ରାକ୍ କରନ୍ତୁ, ଦୈନିକ ଆୟ-ଖର୍ଚ୍ଚ ଚାର୍ଟ ଓ PDF/CSV ରିପୋର୍ଟ ଦେଖନ୍ତୁ ଏବଂ ନିର୍ମାଣ, FD/RD, ଆୟକର, ରୂପାନ୍ତର ଓ MDM କାଲକୁଲେଟର୍ ବ୍ୟବହାର କରନ୍ତୁ।',
       },
       swasthya: {
         title: 'ସ୍ୱାସ୍ଥ୍ୟ (Swasthya)',
@@ -657,11 +700,27 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         subtitle: 'ଇଲେକ୍ଟ୍ରିସିଆନ୍, ପ୍ଲମ୍ବର, ମେକାନିକ୍ ଓ ଘରୋଇ ସେବା',
         desc: 'ବିଦ୍ୟୁତ୍, ପ୍ଲମ୍ବିଂ, କାର୍/ଟ୍ରାକ୍ଟର ମେକାନିକ୍, ବଢ଼େଇ, ପେଣ୍ଟର ଓ ଘରୋଇ ଯନ୍ତ୍ର ମରାମତି କାରିଗରଙ୍କୁ ଜିଓ-ଫେନ୍ସ ବୁକିଂ ଓ ଯାଞ୍ଚ ରେଟିଂ ସହ ଖୋଜନ୍ତୁ।',
       },
+      schemes: {
+        title: 'ସରକାରୀ ଯୋଜନା ହେଲ୍ପଡେସ୍କ',
+        subtitle: 'କଲ୍ୟାଣ ଯୋଜନା, କାଗଜପତ୍ର ଓ ଯୋଗ୍ୟତା ଯାଞ୍ଚ',
+        desc: 'କେନ୍ଦ୍ର ଓ ଓଡ଼ିଶା ସରକାରୀ ଯୋଜନା ଖୋଜନ୍ତୁ, ଯୋଗ୍ୟତା ମାନଦଣ୍ଡ ଓ କାଗଜପତ୍ର ତାଲିକା ଯାଞ୍ଚ କରନ୍ତୁ, ସରକାରୀ ପୋର୍ଟାଲରେ ଆବେଦନ କରନ୍ତୁ ଏବଂ ଯୋଗ୍ୟତା ମେଳ ପାଇଁ ପ୍ରୋଫାଇଲ୍ ଫ୍ଲାଗ୍ କରନ୍ତୁ।',
+      },
+      career: {
+        title: 'କ୍ୟାରିଅର ଓ ସୁଯୋଗ',
+        subtitle: 'ସରକାରୀ ଓ ବେସରକାରୀ ଚାକିରି, ପ୍ରୋଫାଇଲ୍ ମ୍ୟାଚ୍ ଓ ଲାଇଭ୍ ଆଲର୍ଟ',
+        desc: 'ଆପଣଙ୍କ ଶିକ୍ଷାଗତ ଯୋଗ୍ୟତା, ଦକ୍ଷତା ଓ ପସନ୍ଦ ସେଭ୍ କରନ୍ତୁ ଏବଂ ସ୍ୱୟଂଚାଳିତ ପାଇପଲାଇନ୍ ମାଧ୍ୟମରେ ସରକାରୀ ଓ ବେସରକାରୀ ଚାକିରିର ରିଅଲ୍-ଟାଇମ୍ ସୂଚନା ପାଆନ୍ତୁ।',
+      },
+      civic: {
+        title: 'ନାଗରିକ ସମସ୍ୟା ରିପୋର୍ଟର',
+        subtitle: 'ଜିଓ-ଟ୍ୟାଗ୍ ଫଟୋ, କର୍ତ୍ତୃପକ୍ଷ ରାଉଟିଂ ଓ ଲାଇଭ୍ ଟ୍ରାକିଂ',
+        desc: 'ପରିମଳ, ରାସ୍ତା, ଷ୍ଟ୍ରିଟ୍‌ଲାଇଟ୍ ଓ ଜଳ ସମସ୍ୟାର ଜିଓ-ଟ୍ୟାଗ୍ ଫଟୋ ପଠାନ୍ତୁ, ମହାନଗର ନିଗମ, ପଞ୍ଚାୟତ ବା ୟୁଟିଲିଟି ବୋର୍ଡକୁ ପ୍ରେରଣ କରନ୍ତୁ ଏବଂ ଲାଇଭ୍ ସ୍ଥିତି ଦେଖନ୍ତୁ।',
+      },
     },
     krishi: {
       tabDisease: 'ଧାନ ଓ ଫସଲ ରୋଗ ଡାକ୍ତର',
       tabSoil: 'ମୃତ୍ତିକା ସ୍ୱାସ୍ଥ୍ୟ ଓ ସାର ହିସାବ',
       tabMonitor: 'ଫସଲ ସ୍ୱାସ୍ଥ୍ୟ ନିରୀକ୍ଷଣ',
+      tabMandi: 'ମଣ୍ଡି ଦର',
       cropSelectLabel: 'ଫସଲ ବାଛନ୍ତୁ',
       diseasePrompt: 'ଦିନ ଆଲୋକରେ ରୋଗାକ୍ରାନ୍ତ ପତ୍ରର ସ୍ପଷ୍ଟ ଫଟୋ ଉଠାନ୍ତୁ କିମ୍ବା ଅପଲୋଡ୍ କରନ୍ତୁ।',
       diagnoseBtn: 'ପତ୍ର ରୋଗ ଚିହ୍ନଟ କରନ୍ତୁ',

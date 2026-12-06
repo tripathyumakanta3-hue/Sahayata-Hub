@@ -197,10 +197,14 @@ export function subscribeTeacherClassesWithStudents(
             (stuSnap) => {
               const list: OmrRosterStudent[] = stuSnap.docs.map((sDoc) => {
                 const sd = sDoc.data();
+                const guardianName = truncateStr(sd.guardianName, 120);
+                const parentContact = truncateStr(sd.parentContact, 24);
                 return {
                   id: sDoc.id,
                   rollNumber: truncateStr(sd.rollNumber, 10),
                   name: truncateStr(sd.name, 120),
+                  ...(guardianName ? { guardianName } : {}),
+                  ...(parentContact ? { parentContact } : {}),
                 };
               });
               studentsMap.set(classId, list);
@@ -326,16 +330,19 @@ export async function syncTeacherClassesDiffToFirestore(
         const stuId = sanitizeDocId(stu.id, 'stu');
         const rollDigitsOnly = formatRollDigits(stu.rollNumber, rollDigits).replace(/\D/g, '') || '01';
         const stuRef = doc(db, 'teachers', teacherId, 'classes', classId, 'students', stuId);
-        ops.push((b) =>
-          b.set(stuRef, {
-            teacherId,
-            classId,
-            rollNumber: rollDigitsOnly.slice(0, 10),
-            name: truncateStr(stu.name, 120) || 'Student',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          })
-        );
+        const cleanGuardian = truncateStr(stu.guardianName, 120);
+        const cleanContact = truncateStr(stu.parentContact, 24);
+        const stuPayload: Record<string, unknown> = {
+          teacherId,
+          classId,
+          rollNumber: rollDigitsOnly.slice(0, 10),
+          name: truncateStr(stu.name, 120) || 'Student',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanGuardian) stuPayload.guardianName = cleanGuardian;
+        if (cleanContact) stuPayload.parentContact = cleanContact;
+        ops.push((b) => b.set(stuRef, stuPayload));
       }
     } else {
       // Check if class metadata or studentCount changed
@@ -379,25 +386,35 @@ export async function syncTeacherClassesDiffToFirestore(
         const cleanName = truncateStr(nextStu.name, 120) || 'Student';
         const stuRef = doc(db, 'teachers', teacherId, 'classes', classId, 'students', stuId);
 
+        const cleanGuardian = truncateStr(nextStu.guardianName, 120);
+        const cleanContact = truncateStr(nextStu.parentContact, 24);
+
         if (!prevStu) {
-          ops.push((b) =>
-            b.set(stuRef, {
-              teacherId,
-              classId,
-              rollNumber: rollDigitsOnly.slice(0, 10),
-              name: cleanName,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            })
-          );
-        } else if (prevStu.rollNumber !== nextStu.rollNumber || prevStu.name !== nextStu.name) {
-          ops.push((b) =>
-            b.update(stuRef, {
-              rollNumber: rollDigitsOnly.slice(0, 10),
-              name: cleanName,
-              updatedAt: serverTimestamp(),
-            })
-          );
+          const stuPayload: Record<string, unknown> = {
+            teacherId,
+            classId,
+            rollNumber: rollDigitsOnly.slice(0, 10),
+            name: cleanName,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (cleanGuardian) stuPayload.guardianName = cleanGuardian;
+          if (cleanContact) stuPayload.parentContact = cleanContact;
+          ops.push((b) => b.set(stuRef, stuPayload));
+        } else if (
+          prevStu.rollNumber !== nextStu.rollNumber ||
+          prevStu.name !== nextStu.name ||
+          (prevStu.parentContact || '') !== cleanContact ||
+          (prevStu.guardianName || '') !== cleanGuardian
+        ) {
+          const stuPatch: Record<string, unknown> = {
+            rollNumber: rollDigitsOnly.slice(0, 10),
+            name: cleanName,
+            parentContact: cleanContact,
+            guardianName: cleanGuardian,
+            updatedAt: serverTimestamp(),
+          };
+          ops.push((b) => b.update(stuRef, stuPatch));
         }
       }
     }

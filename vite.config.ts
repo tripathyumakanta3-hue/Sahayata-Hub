@@ -19,6 +19,7 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
           'splash-screen.png',
+          'sounds/*.wav',
         ],
         manifest: {
           id: '/',
@@ -53,7 +54,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg,woff,woff2}'],
+          importScripts: ['/sw-alerts.js'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg,wav,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
@@ -100,11 +102,25 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: /\/sounds\/.*\.wav$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'sahayata-alarm-assets-v1',
+                expiration: {
+                  maxEntries: 15,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
           ],
         },
         devOptions: {
           enabled: true,
-          type: 'module',
+          type: 'classic',
         },
         injectRegister: false,
       }),

@@ -52,16 +52,16 @@ export function buildDefaultClassRosters(): OmrClassSection[] {
       createdAt: now,
       updatedAt: now,
       students: [
-        { id: 'st-10a-01', rollNumber: '01', name: 'Ananya Mohanty', guardianName: 'Prakash Mohanty' },
-        { id: 'st-10a-02', rollNumber: '02', name: 'Subham Panda', guardianName: 'Ramesh Panda' },
-        { id: 'st-10a-03', rollNumber: '03', name: 'Lipsa Behera', guardianName: 'Bijay Behera' },
-        { id: 'st-10a-04', rollNumber: '04', name: 'Rohan Nayak', guardianName: 'Suresh Nayak' },
-        { id: 'st-10a-05', rollNumber: '05', name: 'Swati Dash', guardianName: 'Kishore Dash' },
-        { id: 'st-10a-06', rollNumber: '06', name: 'Debasis Sahoo', guardianName: 'Manoj Sahoo' },
-        { id: 'st-10a-07', rollNumber: '07', name: 'Priyanka Tripathy', guardianName: 'Ashok Tripathy' },
-        { id: 'st-10a-08', rollNumber: '08', name: 'Biswajit Swain', guardianName: 'Dillip Swain' },
-        { id: 'st-10a-09', rollNumber: '09', name: 'Smruti Rout', guardianName: 'Harish Rout' },
-        { id: 'st-10a-10', rollNumber: '10', name: 'Aditya Jena', guardianName: 'Santosh Jena' },
+        { id: 'st-10a-01', rollNumber: '01', name: 'Ananya Mohanty', guardianName: 'Prakash Mohanty', parentContact: '+91 94370 11001' },
+        { id: 'st-10a-02', rollNumber: '02', name: 'Subham Panda', guardianName: 'Ramesh Panda', parentContact: '+91 94370 11002' },
+        { id: 'st-10a-03', rollNumber: '03', name: 'Lipsa Behera', guardianName: 'Bijay Behera', parentContact: '+91 94370 11003' },
+        { id: 'st-10a-04', rollNumber: '04', name: 'Rohan Nayak', guardianName: 'Suresh Nayak', parentContact: '+91 94370 11004' },
+        { id: 'st-10a-05', rollNumber: '05', name: 'Swati Dash', guardianName: 'Kishore Dash', parentContact: '+91 94370 11005' },
+        { id: 'st-10a-06', rollNumber: '06', name: 'Debasis Sahoo', guardianName: 'Manoj Sahoo', parentContact: '+91 94370 11006' },
+        { id: 'st-10a-07', rollNumber: '07', name: 'Priyanka Tripathy', guardianName: 'Ashok Tripathy', parentContact: '+91 94370 11007' },
+        { id: 'st-10a-08', rollNumber: '08', name: 'Biswajit Swain', guardianName: 'Dillip Swain', parentContact: '+91 94370 11008' },
+        { id: 'st-10a-09', rollNumber: '09', name: 'Smruti Rout', guardianName: 'Harish Rout', parentContact: '+91 94370 11009' },
+        { id: 'st-10a-10', rollNumber: '10', name: 'Aditya Jena', guardianName: 'Santosh Jena', parentContact: '+91 94370 11010' },
       ],
     },
     {
@@ -73,12 +73,12 @@ export function buildDefaultClassRosters(): OmrClassSection[] {
       createdAt: now,
       updatedAt: now,
       students: [
-        { id: 'st-10b-101', rollNumber: '101', name: 'Sandeep Mishra', guardianName: 'Rajendra Mishra' },
-        { id: 'st-10b-102', rollNumber: '102', name: 'Ritika Parida', guardianName: 'Narendra Parida' },
-        { id: 'st-10b-103', rollNumber: '103', name: 'Chinmaya Patra', guardianName: 'Gopal Patra' },
-        { id: 'st-10b-104', rollNumber: '104', name: 'Monalisa Barik', guardianName: 'Sarat Barik' },
-        { id: 'st-10b-105', rollNumber: '105', name: 'Tapaswini Lenka', guardianName: 'Kailash Lenka' },
-        { id: 'st-10b-106', rollNumber: '106', name: 'Satyajit Kar', guardianName: 'Pradeep Kar' },
+        { id: 'st-10b-101', rollNumber: '101', name: 'Sandeep Mishra', guardianName: 'Rajendra Mishra', parentContact: '+91 94371 22101' },
+        { id: 'st-10b-102', rollNumber: '102', name: 'Ritika Parida', guardianName: 'Narendra Parida', parentContact: '+91 94371 22102' },
+        { id: 'st-10b-103', rollNumber: '103', name: 'Chinmaya Patra', guardianName: 'Gopal Patra', parentContact: '+91 94371 22103' },
+        { id: 'st-10b-104', rollNumber: '104', name: 'Monalisa Barik', guardianName: 'Sarat Barik', parentContact: '+91 94371 22104' },
+        { id: 'st-10b-105', rollNumber: '105', name: 'Tapaswini Lenka', guardianName: 'Kailash Lenka', parentContact: '+91 94371 22105' },
+        { id: 'st-10b-106', rollNumber: '106', name: 'Satyajit Kar', guardianName: 'Pradeep Kar', parentContact: '+91 94371 22106' },
       ],
     },
     {
@@ -90,11 +90,11 @@ export function buildDefaultClassRosters(): OmrClassSection[] {
       createdAt: now,
       updatedAt: now,
       students: [
-        { id: 'st-9a-26001', rollNumber: '26001', name: 'Arpita Mahapatra', guardianName: 'Bikash Mahapatra' },
-        { id: 'st-9a-26002', rollNumber: '26002', name: 'Soumya Ranjan Das', guardianName: 'Bhabani Das' },
-        { id: 'st-9a-26003', rollNumber: '26003', name: 'Jyotirmayee Senapati', guardianName: 'Nabin Senapati' },
-        { id: 'st-9a-26004', rollNumber: '26004', name: 'Om Prakash Mallick', guardianName: 'Rabi Mallick' },
-        { id: 'st-9a-26005', rollNumber: '26005', name: 'Pritish Kumar Sahu', guardianName: 'Basanta Sahu' },
+        { id: 'st-9a-26001', rollNumber: '26001', name: 'Arpita Mahapatra', guardianName: 'Bikash Mahapatra', parentContact: '+91 94372 33001' },
+        { id: 'st-9a-26002', rollNumber: '26002', name: 'Soumya Ranjan Das', guardianName: 'Bhabani Das', parentContact: '+91 94372 33002' },
+        { id: 'st-9a-26003', rollNumber: '26003', name: 'Jyotirmayee Senapati', guardianName: 'Nabin Senapati', parentContact: '+91 94372 33003' },
+        { id: 'st-9a-26004', rollNumber: '26004', name: 'Om Prakash Mallick', guardianName: 'Rabi Mallick', parentContact: '+91 94372 33004' },
+        { id: 'st-9a-26005', rollNumber: '26005', name: 'Pritish Kumar Sahu', guardianName: 'Basanta Sahu', parentContact: '+91 94372 33005' },
       ],
     },
   ];
@@ -119,6 +119,7 @@ function sanitizeRosterList(raw: unknown): OmrClassSection[] {
             rollNumber: String(s.rollNumber ?? idx + 1).trim(),
             name: s.name.trim(),
             guardianName: s.guardianName?.trim() || undefined,
+            parentContact: s.parentContact?.trim() || undefined,
             admissionNo: s.admissionNo?.trim() || undefined,
           }))
       : [];
@@ -242,7 +243,14 @@ export async function parseRosterSpreadsheetFile(
       /pupil/i,
       /candidate/i,
     ]);
-    const guardianName = findField(row, [/father/i, /guardian/i, /parent/i, /mother/i]);
+    const parentContact = findField(row, [
+      /parent[\s_-]*contact/i,
+      /contact/i,
+      /phone/i,
+      /mobile/i,
+      /whatsapp/i,
+    ]);
+    const guardianName = findField(row, [/father/i, /guardian/i, /parent[\s_-]*name/i, /mother/i]);
     const admissionNo = findField(row, [/admission/i, /adm[\s_-]*no/i, /reg[\s_-]*no/i]);
 
     // Fallback if sheet had unnamed columns: col 0 = roll, col 1 = name
@@ -261,6 +269,7 @@ export async function parseRosterSpreadsheetFile(
       rollNumber: formattedRoll,
       name: resolvedName,
       guardianName: guardianName || undefined,
+      parentContact: parentContact || undefined,
       admissionNo: admissionNo || undefined,
     });
   });
@@ -297,11 +306,15 @@ export function parsePastedRosterText(
       const roll = formatRollDigits(parts[0], rollDigits);
       const name = parts[1];
       if (name) {
+        const third = parts[2] || '';
+        const fourth = parts[3] || '';
+        const thirdLooksLikePhone = /^[+\d][\d\s-]{6,}$/.test(third);
         students.push({
           id: `st-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
           rollNumber: roll,
           name,
-          guardianName: parts[2] || undefined,
+          parentContact: thirdLooksLikePhone ? third : fourth || undefined,
+          guardianName: thirdLooksLikePhone ? fourth || undefined : third || undefined,
         });
       }
     } else if (parts[0]) {
@@ -329,30 +342,34 @@ export function downloadSampleRosterTemplate(
     {
       'Roll Number': formatRollDigits('1', rollDigits),
       'Student Name': 'Ananya Mohanty',
+      'Parent Contact': '+91 94370 11001',
       'Guardian Name': 'Prakash Mohanty',
       'Admission No': 'ADM-2026-001',
     },
     {
       'Roll Number': formatRollDigits('2', rollDigits),
       'Student Name': 'Subham Panda',
+      'Parent Contact': '+91 94370 11002',
       'Guardian Name': 'Ramesh Panda',
       'Admission No': 'ADM-2026-002',
     },
     {
       'Roll Number': formatRollDigits('3', rollDigits),
       'Student Name': 'Lipsa Behera',
+      'Parent Contact': '+91 94370 11003',
       'Guardian Name': 'Bijay Behera',
       'Admission No': 'ADM-2026-003',
     },
     {
       'Roll Number': formatRollDigits('4', rollDigits),
       'Student Name': 'Rohan Nayak',
+      'Parent Contact': '+91 94370 11004',
       'Guardian Name': 'Suresh Nayak',
       'Admission No': 'ADM-2026-004',
     },
   ];
   const ws = XLSX.utils.json_to_sheet(sampleRows);
-  ws['!cols'] = [{ wch: 15 }, { wch: 24 }, { wch: 22 }, { wch: 16 }];
+  ws['!cols'] = [{ wch: 15 }, { wch: 24 }, { wch: 18 }, { wch: 22 }, { wch: 16 }];
   XLSX.utils.book_append_sheet(wb, ws, 'Student_Roster');
   const slug = `${className}-${section}`.toLowerCase().replace(/[^a-z0-9]+/g, '-');
   XLSX.writeFile(wb, `student-roster-template-${slug}.xlsx`);

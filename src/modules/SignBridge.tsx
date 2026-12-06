@@ -35,6 +35,7 @@ import {
 } from '../data/offlineSigns';
 import { CameraUploadBox } from '../components/CameraUploadBox';
 import { ReadAloudButton } from '../components/ReadAloudButton';
+import { SubTabGrid } from '../components/SubTabGrid';
 import {
   createSpeechRecognition,
   speakText,
@@ -228,47 +229,43 @@ export function SignBridge({ lang }: SignBridgeProps) {
 
   return (
     <div className="space-y-6">
-      {/* Native App Tool Switcher */}
-      <div className="app-elevated-card p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Structured 2-Card Sub-Tab Grid */}
+      <div className="app-elevated-card p-3.5 sm:p-4 space-y-3">
         <p className="text-xs sm:text-sm font-bold text-teal-800 px-1">
           {t.modules.sign.subtitle}
         </p>
 
-        <div
-          role="tablist"
-          aria-label={t.modules.sign.title}
-          className="grid grid-cols-2 sm:inline-flex gap-2"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'signToSpeech'}
-            onClick={() => setActiveTab('signToSpeech')}
-            className={`app-tactile inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold border whitespace-nowrap cursor-pointer min-h-[48px] ${
-              activeTab === 'signToSpeech'
-                ? 'bg-teal-800 text-white border-teal-900 shadow-md shadow-teal-950/15'
-                : 'bg-slate-100/90 text-slate-800 border-slate-200/80 hover:bg-slate-200/70'
-            }`}
-          >
-            <Hand className="w-4 h-4 shrink-0" strokeWidth={2.4} fill="currentColor" fillOpacity={0.2} />
-            <span>{t.sign.tabSignToSpeech}</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'textToSign'}
-            onClick={() => setActiveTab('textToSign')}
-            className={`app-tactile inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold border whitespace-nowrap cursor-pointer min-h-[48px] ${
-              activeTab === 'textToSign'
-                ? 'bg-teal-800 text-white border-teal-900 shadow-md shadow-teal-950/15'
-                : 'bg-slate-100/90 text-slate-800 border-slate-200/80 hover:bg-slate-200/70'
-            }`}
-          >
-            <MessageCircle className="w-4 h-4 shrink-0" strokeWidth={2.4} fill="currentColor" fillOpacity={0.2} />
-            <span>{t.sign.tabTextToSign}</span>
-          </button>
-        </div>
+        <SubTabGrid
+          activeId={activeTab}
+          onSelect={setActiveTab}
+          ariaLabel={t.modules.sign.title}
+          items={[
+            {
+              id: 'signToSpeech',
+              label: t.sign.tabSignToSpeech,
+              subtitle:
+                lang === 'or'
+                  ? 'ହାତ ସଙ୍କେତରୁ ପାଠ୍ୟ ଓ ସ୍ୱର'
+                  : 'Camera gesture to text & voice',
+              icon: Hand,
+              iconBg: 'bg-teal-600 text-white',
+              activeCardClass:
+                'bg-teal-900 text-white border-teal-950 shadow-md shadow-teal-950/15',
+            },
+            {
+              id: 'textToSign',
+              label: t.sign.tabTextToSign,
+              subtitle:
+                lang === 'or'
+                  ? 'କଥା କିମ୍ବା ଲେଖାରୁ ସଙ୍କେତ ଭାଷା'
+                  : 'Voice or text to sign guide',
+              icon: MessageCircle,
+              iconBg: 'bg-indigo-600 text-white',
+              activeCardClass:
+                'bg-indigo-900 text-white border-indigo-950 shadow-md shadow-indigo-950/15',
+            },
+          ]}
+        />
       </div>
 
       <div key={activeTab} className="app-view-enter">

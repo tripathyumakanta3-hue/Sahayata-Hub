@@ -4,7 +4,7 @@ import {
   GraduationCap,
   HeartPulse,
   Car,
-  Wrench,
+  Landmark,
   LayoutGrid,
 } from 'lucide-react';
 import type { Language, ModuleId } from '../types';
@@ -21,7 +21,6 @@ const SECONDARY_MODULES: ReadonlySet<ModuleId> = new Set([
   'vision',
   'weather',
   'sign',
-  'rojgar',
   'calculator',
   'routine',
 ]);
@@ -37,7 +36,7 @@ export function AppBottomNav({
   const isSecondaryActive = SECONDARY_MODULES.has(activeModule);
 
   const tabs: Array<{
-    id: 'home' | 'krishi' | 'learner' | 'swasthya' | 'traffic' | 'kaushal' | 'more';
+    id: 'home' | 'helpdesk' | 'krishi' | 'learner' | 'swasthya' | 'traffic' | 'more';
     label: string;
     icon: typeof Home;
     active: boolean;
@@ -51,18 +50,18 @@ export function AppBottomNav({
       onClick: () => onNavigate('home'),
     },
     {
+      id: 'helpdesk',
+      label: isOr ? 'ହେଲ୍ପଡେସ୍କ' : 'HELPDESK',
+      icon: Landmark,
+      active: !moreOpen && activeModule === 'helpdesk',
+      onClick: () => onNavigate('helpdesk'),
+    },
+    {
       id: 'krishi',
       label: isOr ? 'କୃଷି' : 'Krishi',
       icon: Sprout,
       active: !moreOpen && activeModule === 'krishi',
       onClick: () => onNavigate('krishi'),
-    },
-    {
-      id: 'kaushal',
-      label: isOr ? 'କୌଶଳ' : 'Kaushal',
-      icon: Wrench,
-      active: !moreOpen && activeModule === 'kaushal',
-      onClick: () => onNavigate('kaushal'),
     },
     {
       id: 'learner',

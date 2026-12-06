@@ -1,0 +1,20 @@
+{
+  "name": "sahayata-hub-functions",
+  "private": true,
+  "description": "Cloud Functions for automatic zero-retention deletion of evaluated student answer copies after mark sync",
+  "main": "lib/index.js",
+  "engines": {
+    "node": "20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "deploy": "firebase deploy --only functions"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.7.0",
+    "firebase-functions": "^6.1.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}

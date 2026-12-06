@@ -11,8 +11,10 @@ import {
   CloudOff,
   Copy,
   Download,
+  ExternalLink,
   LogIn,
   LogOut,
+  ScanLine,
   Search,
   Send,
   Trash2,
@@ -26,12 +28,24 @@ import type {
   AttendanceStatus,
   AttendanceStudentEntry,
   Language,
+  OmrBatchRecord,
   OmrClassSection,
+  OmrExam,
   StudentAttendanceSummary,
 } from '../types';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
-import { loadLocalClassRosters } from '../utils/omrRosterStore';
-import { subscribeTeacherClassesWithStudents } from '../utils/omrFirestoreService';
+import { useSharedClassRosters } from '../contexts/SharedClassRosterContext';
+import { loadLocalOmrExams } from '../utils/omrExamStore';
+import {
+  subscribeTeacherExams,
+  subscribeTeacherOmrResults,
+} from '../utils/omrFirestoreService';
+import { loadSavedSubjectiveAnswerKeysSync } from '../utils/subjectiveAnswerKeyStore';
+import {
+  loadSavedSubjectiveEvaluations,
+  type SubjectiveEvaluationRecord,
+} from '../utils/subjectiveExports';
+import { subscribeTeacherSubjectiveEvaluations } from '../utils/subjectiveFirestoreService';
 import {
   buildDailyRecordFromEntries,
   buildStarterAttendanceRecords,
@@ -66,9 +80,35 @@ import {
   AttendanceStatusDonutD3Chart,
   AttendanceTrendD3Chart,
 } from '../components/attendance/AttendanceD3Charts';
+import { OfflineRegisterScannerPanel } from '../components/attendance/OfflineRegisterScannerPanel';
+import type { OfflineRegisterScanResult } from '../utils/offlineRegisterScanner';
+import type { MultiDayRegisterScanResult } from '../utils/multiDayRegisterScanner';
+import {
+  loadLocalOmrBatchRecords,
+  loadLocalRegisterScanLogs,
+  saveLocalRegisterScanLogs,
+  type RegisterScanLog,
+} from '../utils/earlyInterventionEngine';
+import {
+  saveRegisterScanLogToFirestore,
+  subscribeTeacherRegisterScanLogs,
+} from '../utils/earlyInterventionFirestoreService';
+import {
+  buildWhatsAppHandoffUrl,
+  formatAlertMessageWithSender,
+  isValidPhoneNumber,
+  loadAlertSenderIdentity,
+  loadStudentParentContacts,
+  normalizeIndianPhone,
+} from '../utils/alertMessagingService';
+
+export type SmartAttendanceWorkspaceMode = 'live' | 'scanner';
 
 interface SmartAttendanceProps {
   lang: Language;
+  initialMode?: SmartAttendanceWorkspaceMode;
+  onOpenParentAlerts?: (studentId?: string) => void;
+  onOpenAnalytics?: () => void;
 }
 
 const STATUS_OPTIONS: Array<{
@@ -81,50 +121,65 @@ const STATUS_OPTIONS: Array<{
 }> = [
   {
     value: 'PRESENT',
-    shortEn: 'P',
-    shortOr: 'ଉ',
+    shortEn: 'Present',
+    shortOr: 'ଉପସ୍ଥିତ',
     labelEn: 'Present',
     labelOr: 'ଉପସ୍ଥିତ',
     activeClass: 'bg-emerald-700 text-white border-emerald-700',
   },
   {
-    value: 'LATE',
-    shortEn: 'L',
-    shortOr: 'ବି',
-    labelEn: 'Late',
-    labelOr: 'ବିଳମ୍ବ',
-    activeClass: 'bg-amber-600 text-white border-amber-600',
-  },
-  {
-    value: 'EXCUSED',
-    shortEn: 'E',
-    shortOr: 'ଛୁ',
-    labelEn: 'Excused',
-    labelOr: 'ଛୁଟି',
-    activeClass: 'bg-blue-600 text-white border-blue-600',
-  },
-  {
     value: 'ABSENT',
-    shortEn: 'A',
-    shortOr: 'ଅ',
+    shortEn: 'Absent',
+    shortOr: 'ଅନୁପସ୍ଥିତ',
     labelEn: 'Absent',
     labelOr: 'ଅନୁପସ୍ଥିତ',
     activeClass: 'bg-rose-600 text-white border-rose-600',
   },
+  {
+    value: 'EXCUSED',
+    shortEn: 'Leave',
+    shortOr: 'ଛୁଟି',
+    labelEn: 'Leave',
+    labelOr: 'ଛୁଟି',
+    activeClass: 'bg-blue-600 text-white border-blue-600',
+  },
 ];
 
-export function SmartAttendance({ lang }: SmartAttendanceProps) {
+export function SmartAttendance({
+  lang,
+  initialMode = 'live',
+  onOpenParentAlerts,
+  onOpenAnalytics,
+}: SmartAttendanceProps) {
   const isOr = lang === 'or';
   const { user, authReady, profileReady, isOnline, signingIn, signIn, signOut } = useFirebaseAuth();
+  const { rosters } = useSharedClassRosters();
 
-  // Class rosters (shared seamlessly with OMR / Teacher Hub)
-  const [rosters, setRosters] = useState<OmrClassSection[]>(() => loadLocalClassRosters());
+  // Dedicated Attendance Tab Modes: Online Roll Call vs. Offline Handwritten Register AI Vision Scanner
+  const [workspaceMode, setWorkspaceMode] = useState<SmartAttendanceWorkspaceMode>(initialMode);
+
+  useEffect(() => {
+    setWorkspaceMode(initialMode);
+  }, [initialMode]);
+
+  // Attendance records & notifications synced with Shared Master Student Roster (Single Source of Truth)
   const [records, setRecords] = useState<AttendanceDailyRecord[]>(() =>
-    loadLocalAttendanceRecords(loadLocalClassRosters())
+    loadLocalAttendanceRecords(rosters)
   );
   const [notifications, setNotifications] = useState<AttendanceFollowUpNotification[]>(() =>
     loadLocalAttendanceNotifications()
   );
+
+  // Linked OMR, Subjective & Register Scan databases for auto-identifying Class & Subject
+  const [omrExams, setOmrExams] = useState<OmrExam[]>(() =>
+    loadLocalOmrExams(rosters)
+  );
+  const [omrResults, setOmrResults] = useState<OmrBatchRecord[]>(() => loadLocalOmrBatchRecords());
+  const [subjectiveKeys] = useState(() => loadSavedSubjectiveAnswerKeysSync());
+  const [subjectiveEvals, setSubjectiveEvals] = useState<SubjectiveEvaluationRecord[]>(() =>
+    loadSavedSubjectiveEvaluations()
+  );
+  const [, setRegisterScanLogs] = useState<RegisterScanLog[]>(() => loadLocalRegisterScanLogs());
 
   // Cloud sync metadata
   const [cloudSynced, setCloudSynced] = useState(false);
@@ -142,11 +197,32 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
   // Operational panel tab
   const [activePanel, setActivePanel] = useState<'rollcall' | 'followups'>('rollcall');
 
-  // Auto-Follow-Up Engine configuration
+  // Auto-Follow-Up Engine configuration (defaults to direct WhatsApp deep-link invocation)
   const [autoFollowUpEnabled, setAutoFollowUpEnabled] = useState<boolean>(true);
-  const [defaultChannel, setDefaultChannel] = useState<AttendanceNotificationChannel>('SMS');
+  const [defaultChannel, setDefaultChannel] = useState<AttendanceNotificationChannel>('WHATSAPP');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState<string | null>(null);
+
+  // Resolve parent mobile numbers from Shared Master Student Roster + saved local contacts
+  const studentParentPhoneMap = useMemo(() => {
+    const saved = loadStudentParentContacts();
+    const map: Record<string, string> = {};
+    for (const [sid, contact] of Object.entries(saved)) {
+      if (contact?.parentPhone?.trim()) {
+        map[sid] = contact.parentPhone.trim();
+      }
+    }
+    for (const cls of rosters) {
+      for (const stu of cls.students) {
+        if (stu.parentContact?.trim()) {
+          map[stu.id] = stu.parentContact.trim();
+        }
+      }
+    }
+    return map;
+  }, [rosters]);
+
+  const senderIdentity = useMemo(() => loadAlertSenderIdentity(), []);
 
   const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((msg: string) => {
@@ -161,31 +237,17 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
     };
   }, []);
 
-  // Subscribe to Teacher's Firestore Rosters, Attendance Records & Notifications when authenticated
+  // Subscribe to Teacher's Firestore Attendance Records & Notifications when authenticated
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
-      const localRosters = loadLocalClassRosters();
-      setRosters(localRosters);
-      setRecords(loadLocalAttendanceRecords(localRosters));
+      setRecords(loadLocalAttendanceRecords(rosters));
       setNotifications(loadLocalAttendanceNotifications());
       setCloudSynced(false);
       setCloudHasRecords(false);
       return;
     }
     if (!profileReady) return;
-
-    const unsubRosters = subscribeTeacherClassesWithStudents(
-      user.uid,
-      (cloudClasses) => {
-        if (cloudClasses.length > 0) {
-          setRosters(cloudClasses);
-        } else {
-          setRosters(loadLocalClassRosters());
-        }
-      },
-      (err) => setSyncNotice(err.message)
-    );
 
     const unsubRecords = subscribeTeacherAttendanceRecords(
       user.uid,
@@ -197,7 +259,7 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
           saveLocalAttendanceRecords(cloudRecords);
         } else {
           setCloudHasRecords(false);
-          setRecords(loadLocalAttendanceRecords(loadLocalClassRosters()));
+          setRecords(loadLocalAttendanceRecords(rosters));
         }
       },
       (err) => setSyncNotice(err.message)
@@ -214,12 +276,50 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
       (err) => setSyncNotice(err.message)
     );
 
+    const unsubOmrExams = subscribeTeacherExams(
+      user.uid,
+      (cloudExams) => {
+        if (cloudExams.length > 0) setOmrExams(cloudExams);
+      },
+      () => {}
+    );
+
+    const unsubOmrResults = subscribeTeacherOmrResults(
+      user.uid,
+      (cloudResults) => {
+        if (cloudResults.length > 0) setOmrResults(cloudResults);
+      },
+      () => {}
+    );
+
+    const unsubSubjective = subscribeTeacherSubjectiveEvaluations(
+      user.uid,
+      (cloudEvals) => {
+        if (cloudEvals.length > 0) setSubjectiveEvals(cloudEvals);
+      },
+      () => {}
+    );
+
+    const unsubScanLogs = subscribeTeacherRegisterScanLogs(
+      user.uid,
+      (cloudLogs) => {
+        if (cloudLogs.length > 0) {
+          setRegisterScanLogs(cloudLogs);
+          saveLocalRegisterScanLogs(cloudLogs);
+        }
+      },
+      () => {}
+    );
+
     return () => {
-      unsubRosters();
       unsubRecords();
       unsubNotifs();
+      unsubOmrExams();
+      unsubOmrResults();
+      unsubSubjective();
+      unsubScanLogs();
     };
-  }, [authReady, user, profileReady]);
+  }, [authReady, user, profileReady, rosters]);
 
   // Unique Grades & matching Sections derived from saved rosters
   const availableGrades = useMemo(() => {
@@ -261,6 +361,105 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
       return true;
     });
   }, [rosters, gradeFilter, sectionFilter]);
+
+  const handleCommitRegisterScan = useCallback(
+    async (scan: OfflineRegisterScanResult) => {
+      const targetRoster = rosters.find((r) => r.id === scan.context.classId);
+      if (targetRoster) {
+        const attEntries: AttendanceStudentEntry[] = scan.rows.map((r) => ({
+          studentId: r.studentId,
+          rollNumber: r.rollNumber,
+          studentName: r.studentName,
+          status: r.attendance,
+        }));
+        const dailyRecord = buildDailyRecordFromEntries(targetRoster, scan.date, attEntries);
+        setRecords((prev) => {
+          const filtered = prev.filter((rec) => rec.id !== dailyRecord.id);
+          const next = [dailyRecord, ...filtered];
+          saveLocalAttendanceRecords(next);
+          return next;
+        });
+        if (user) {
+          void saveAttendanceRecordToFirestore(user.uid, dailyRecord).catch(() => {});
+        }
+      }
+
+      const scanLog: RegisterScanLog = {
+        id: scan.scanId,
+        classId: scan.context.classId,
+        className: scan.context.className,
+        section: scan.context.section,
+        subject: scan.context.subject,
+        assessmentTitle: scan.context.assessmentTitle,
+        date: scan.date,
+        maxScore: scan.context.maxTestScore,
+        scanMode: scan.mode,
+        entries: scan.rows.map((r) => ({
+          studentId: r.studentId,
+          rollNumber: r.rollNumber,
+          studentName: r.studentName,
+          homework: r.homework,
+          periodicScore: r.periodicScore,
+          maxScore: r.maxScore,
+        })),
+        updatedAt: new Date().toISOString(),
+      };
+
+      setRegisterScanLogs((prev) => {
+        const next = [scanLog, ...prev.filter((l) => l.id !== scanLog.id)];
+        saveLocalRegisterScanLogs(next);
+        return next;
+      });
+
+      if (user) {
+        void saveRegisterScanLogToFirestore(user.uid, scanLog).catch(() => {});
+      }
+
+      showToast(
+        isOr
+          ? `${scan.context.classLabel} (${scan.context.subject}) ର ସ୍କାନ୍ ତଥ୍ୟ ମାଷ୍ଟର୍ ପ୍ରୋଫାଇଲ୍‌ରେ ସିଙ୍କ୍ ହେଲା`
+          : `Mapped ${scan.rows.length} student profiles for ${scan.context.classLabel} (${scan.context.subject})`
+      );
+    },
+    [rosters, user, showToast, isOr]
+  );
+
+  const handleCommitMultiDayScan = useCallback(
+    async (scan: MultiDayRegisterScanResult) => {
+      const targetRoster = rosters.find((r) => r.id === scan.classId);
+      if (!targetRoster) return;
+
+      const builtRecords: AttendanceDailyRecord[] = scan.dates.map((isoDate) => {
+        const attEntries: AttendanceStudentEntry[] = scan.rows.map((r) => ({
+          studentId: r.studentId,
+          rollNumber: r.rollNumber,
+          studentName: r.studentName,
+          status: r.dayStatuses[isoDate] || 'PRESENT',
+        }));
+        return buildDailyRecordFromEntries(targetRoster, isoDate, attEntries);
+      });
+
+      const builtIds = new Set(builtRecords.map((r) => r.id));
+      setRecords((prev) => {
+        const next = [...builtRecords, ...prev.filter((rec) => !builtIds.has(rec.id))];
+        saveLocalAttendanceRecords(next);
+        return next;
+      });
+
+      if (user) {
+        for (const rec of builtRecords) {
+          void saveAttendanceRecordToFirestore(user.uid, rec).catch(() => {});
+        }
+      }
+
+      showToast(
+        isOr
+          ? `${scan.classLabel} ର ${scan.templateDays} ଦିନର ଉପସ୍ଥାନ ମାଷ୍ଟର୍ ତାଲିକାରେ ସିଙ୍କ୍ ହେଲା (0 ଡୁପ୍ଲିକେଟ୍)`
+          : `Synced ${scan.templateDays} days of attendance for ${scan.classLabel} onto Master Class List (0 duplicates)`
+      );
+    },
+    [rosters, user, showToast, isOr]
+  );
 
   // Window-filtered attendance records for D3 charts & cumulative student analytics
   const windowRecords = useMemo(
@@ -688,12 +887,16 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
           <div>
             <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2.5">
               <UserCheck className="w-6 h-6 text-emerald-700 shrink-0" />
-              <span>{isOr ? 'ଦୈନିକ ସ୍ମାର୍ଟ ଉପସ୍ଥାନ ଡ୍ୟାଶବୋର୍ଡ' : 'Daily Smart Attendance'}</span>
+              <span>
+                {isOr
+                  ? 'ଉପସ୍ଥାନ ଟ୍ୟାବ୍ — ଲାଇଭ୍ ମାର୍କିଂ ଓ 7/30-ଦିନ OCR ସ୍କାନର୍'
+                  : 'Attendance — Live Marking & Offline 7/30-Day OCR Scanner'}
+              </span>
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
               {isOr
-                ? 'ରିଅଲ୍-ଟାଇମ୍ D3 ଚାର୍ଟ, ତାରିଖ/ଶ୍ରେଣୀ/ସେକ୍ସନ୍ ଫିଲ୍ଟର୍ ଏବଂ 75% ରୁ କମ୍ ଉପସ୍ଥାନ ପାଇଁ ସ୍ୱୟଂଚାଳିତ ଫଲୋ-ଅପ୍ ସତର୍କତା।'
-                : 'Real-time D3 attendance analytics with date, grade & section filters and automatic <75% follow-up alerts.'}
+                ? 'ଅନଲାଇନ୍ ଦୈନିକ ରୋଲ୍ କଲ୍, ରିଅଲ୍-ଟାଇମ୍ D3 ଧାରା ଏବଂ ଡୁପ୍ଲିକେଟ୍-ମୁକ୍ତ 7-ଦିନ / 30-ଦିନ ଅଫଲାଇନ୍ ରେଜିଷ୍ଟର୍ OCR ସ୍କାନର୍।'
+                : 'Live online roll call with real-time D3 trends and an offline 7-day / 30-day register scanner & OCR mapped strictly to Master Class Lists.'}
             </p>
           </div>
 
@@ -930,8 +1133,82 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
             )}
           </div>
         )}
+        {/* DEDICATED 2-MODE ATTENDANCE WORKSPACE SWITCHER */}
+        <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+            {(
+              [
+                {
+                  id: 'live' as SmartAttendanceWorkspaceMode,
+                  icon: Users,
+                  label: isOr ? 'ଅନଲାଇନ୍ ରୋଲ୍ କଲ୍ (Present / Absent / Leave)' : 'Online Roll-Call (Present / Absent / Leave)',
+                },
+                {
+                  id: 'scanner' as SmartAttendanceWorkspaceMode,
+                  icon: ScanLine,
+                  label: isOr
+                    ? 'ଅଫଲାଇନ୍ ହସ୍ତଲିଖିତ ରେଜିଷ୍ଟର୍ (AI Vision)'
+                    : 'Offline Register Photo Scanner (AI Vision)',
+                },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = workspaceMode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setWorkspaceMode(tab.id)}
+                  className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer min-h-[44px] border transition-colors ${
+                    active
+                      ? 'bg-slate-950 text-white border-slate-950'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-950'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {onOpenParentAlerts && flaggedStudents.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenParentAlerts()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px] whitespace-nowrap"
+            >
+              <Send className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isOr
+                  ? `SMS/WhatsApp ଅଭିଭାବକ ସତର୍କତା (${flaggedStudents.length})`
+                  : `Send Parent Alerts (${flaggedStudents.length} <75%)`}
+              </span>
+            </button>
+          )}
+        </div>
       </section>
 
+      {/* MODE 2: OFFLINE 7-DAY / 30-DAY / 1-DAY REGISTER SCANNER & OCR */}
+      {workspaceMode === 'scanner' && (
+        <OfflineRegisterScannerPanel
+          lang={lang}
+          selectedDate={selectedDate}
+          isOnline={isOnline}
+          rosters={rosters}
+          omrExams={omrExams}
+          omrResults={omrResults}
+          subjectiveKeys={subjectiveKeys}
+          subjectiveEvals={subjectiveEvals}
+          onCommitScan={handleCommitRegisterScan}
+          onCommitMultiDayScan={handleCommitMultiDayScan}
+          onOpenAnalytics={onOpenAnalytics}
+        />
+      )}
+
+      {/* MODE 1: LIVE ONLINE MARKING, D3 ATTENDANCE TRENDS & <75% FLAGS */}
+      {workspaceMode === 'live' && (
+        <>
       {/* 4-COLUMN KPI SUMMARY STRIP */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="rounded-2xl border border-slate-200 bg-white p-4">
@@ -1235,11 +1512,18 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
                                       </span>
                                     )}
                                   </div>
-                                  {entry.guardianName && (
-                                    <p className="text-xs text-slate-500">
-                                      {isOr ? 'ଅଭିଭାବକ:' : 'Guardian:'} {entry.guardianName}
-                                    </p>
-                                  )}
+                                  {(() => {
+                                    const rosterStu = cls.students.find((s) => s.id === entry.studentId);
+                                    const contact = rosterStu?.parentContact;
+                                    if (!entry.guardianName && !contact) return null;
+                                    return (
+                                      <p className="text-xs text-slate-500 font-mono-tabular">
+                                        {entry.guardianName ? `${isOr ? 'ଅଭିଭାବକ:' : 'Parent:'} ${entry.guardianName}` : ''}
+                                        {entry.guardianName && contact ? ' · ' : ''}
+                                        {contact || ''}
+                                      </p>
+                                    );
+                                  })()}
                                 </td>
                                 <td className="py-3 pr-3 text-right font-mono-tabular">
                                   <span
@@ -1260,9 +1544,11 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
                                   )}
                                 </td>
                                 <td className="py-2.5 text-right">
-                                  <div className="inline-flex items-center gap-1">
+                                  <div className="inline-flex items-center gap-1.5">
                                     {STATUS_OPTIONS.map((opt) => {
-                                      const active = entry.status === opt.value;
+                                      const active =
+                                        entry.status === opt.value ||
+                                        (opt.value === 'PRESENT' && entry.status === 'LATE');
                                       return (
                                         <button
                                           key={opt.value}
@@ -1272,7 +1558,7 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
                                           onClick={() =>
                                             handleMarkStudentStatus(cls, entry.studentId, opt.value)
                                           }
-                                          className={`min-w-[44px] min-h-[44px] px-2.5 rounded-xl border text-xs font-extrabold transition-colors cursor-pointer ${
+                                          className={`min-h-[42px] px-3 rounded-xl border text-xs font-extrabold transition-colors cursor-pointer ${
                                             active
                                               ? opt.activeClass
                                               : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
@@ -1456,6 +1742,21 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
                 <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
                   {filteredNotifications.map((notif) => {
                     const isCopied = copiedId === notif.id;
+                    const rawParentPhone = studentParentPhoneMap[notif.studentId] || '';
+                    const hasValidPhone = isValidPhoneNumber(rawParentPhone);
+                    const normalizedParentPhone = hasValidPhone
+                      ? normalizeIndianPhone(rawParentPhone)
+                      : '';
+                    const stampedMessage = formatAlertMessageWithSender(
+                      notif.message,
+                      senderIdentity
+                    );
+                    const whatsappHref = hasValidPhone
+                      ? buildWhatsAppHandoffUrl(normalizedParentPhone, stampedMessage)
+                      : '';
+                    const usesWhatsApp =
+                      defaultChannel === 'WHATSAPP' || notif.channel === 'WHATSAPP';
+
                     return (
                       <div key={notif.id} className="p-4 bg-white space-y-2.5">
                         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1477,7 +1778,8 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
                                 : isOr
                                 ? 'ମାନୁଆଲ୍ ଫଲୋ-ଅପ୍'
                                 : 'Manual Follow-Up'}{' '}
-                              · {notif.channel} · {notif.triggeredDate} ·{' '}
+                              · {notif.channel} · {notif.triggeredDate}
+                              {normalizedParentPhone ? ` · ${normalizedParentPhone}` : ''} ·{' '}
                               <span
                                 className={
                                   notif.status === 'ACKNOWLEDGED'
@@ -1493,17 +1795,58 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {notif.status === 'QUEUED' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleUpdateNotificationStatus(notif, 'SENT', defaultChannel)
-                                }
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white px-3 py-2 text-xs font-bold cursor-pointer min-h-[38px]"
+                            {notif.status === 'QUEUED' &&
+                              (usesWhatsApp && whatsappHref ? (
+                                <a
+                                  href={whatsappHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={() =>
+                                    handleUpdateNotificationStatus(notif, 'SENT', 'WHATSAPP')
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-2 text-xs font-bold cursor-pointer min-h-[38px]"
+                                >
+                                  <Send className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {isOr ? 'ସତର୍କତା ପଠାନ୍ତୁ (WhatsApp)' : 'Send Alert (WhatsApp)'}
+                                  </span>
+                                  <ExternalLink className="w-3 h-3 shrink-0 opacity-90" />
+                                </a>
+                              ) : usesWhatsApp && !hasValidPhone && onOpenParentAlerts ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenParentAlerts(notif.studentId)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-2 text-xs font-bold cursor-pointer min-h-[38px]"
+                                >
+                                  <Send className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {isOr ? 'ଫୋନ୍ ଯୋଡ଼ି WhatsApp ପଠାନ୍ତୁ' : 'Add Phone & Send'}
+                                  </span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateNotificationStatus(notif, 'SENT', defaultChannel)
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white px-3 py-2 text-xs font-bold cursor-pointer min-h-[38px]"
+                                >
+                                  <Send className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{isOr ? 'ସତର୍କତା ପଠାନ୍ତୁ' : 'Send Alert'}</span>
+                                </button>
+                              ))}
+
+                            {notif.status !== 'QUEUED' && whatsappHref && (
+                              <a
+                                href={whatsappHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={isOr ? 'WhatsApp ରେ ପୁନଃଖୋଲନ୍ତୁ' : 'Open again in WhatsApp'}
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-2.5 py-2 text-xs font-bold min-h-[38px]"
                               >
-                                <Send className="w-3.5 h-3.5 shrink-0" />
-                                <span>{isOr ? 'ପଠାନ୍ତୁ' : 'Send Now'}</span>
-                              </button>
+                                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                <span>WhatsApp</span>
+                              </a>
                             )}
 
                             {notif.status === 'SENT' && (
@@ -1563,6 +1906,8 @@ export function SmartAttendance({ lang }: SmartAttendanceProps) {
           </div>
         )}
       </section>
+        </>
+      )}
     </div>
   );
 }

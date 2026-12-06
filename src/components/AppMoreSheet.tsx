@@ -5,12 +5,11 @@ import {
   Eye,
   CloudSunRain,
   Hand,
-  Tractor,
-  Calculator,
+  Wallet,
   HeartPulse,
   AlarmClock,
   Car,
-  Wrench,
+  Landmark,
   X,
   Repeat,
   Check,
@@ -32,7 +31,7 @@ interface AppMoreSheetProps {
   onOpenRoleLanding: () => void;
 }
 
-const ROLE_OPTIONS: UserRoleId[] = ['farmer', 'learner', 'elder', 'all'];
+const ROLE_OPTIONS: UserRoleId[] = ['citizen', 'farmer', 'learner', 'elder', 'all'];
 
 export interface AppLauncherItem {
   id: Exclude<ModuleId, 'home'>;
@@ -42,16 +41,15 @@ export interface AppLauncherItem {
 }
 
 export const APP_LAUNCHER_META: AppLauncherItem[] = [
+  { id: 'helpdesk', labelKey: 'helpdesk', icon: Landmark, iconBg: 'bg-teal-800 text-white' },
   { id: 'krishi', labelKey: 'krishi', icon: Sprout, iconBg: 'bg-emerald-800 text-white' },
   { id: 'learner', labelKey: 'learner', icon: GraduationCap, iconBg: 'bg-indigo-700 text-white' },
   { id: 'swasthya', labelKey: 'swasthya', icon: HeartPulse, iconBg: 'bg-rose-700 text-white' },
   { id: 'traffic', labelKey: 'traffic', icon: Car, iconBg: 'bg-cyan-700 text-white' },
-  { id: 'kaushal', labelKey: 'kaushal', icon: Wrench, iconBg: 'bg-amber-800 text-white' },
   { id: 'weather', labelKey: 'weather', icon: CloudSunRain, iconBg: 'bg-sky-700 text-white' },
   { id: 'vision', labelKey: 'vision', icon: Eye, iconBg: 'bg-slate-900 text-white' },
-  { id: 'calculator', labelKey: 'calculator', icon: Calculator, iconBg: 'bg-blue-700 text-white' },
+  { id: 'calculator', labelKey: 'calculator', icon: Wallet, iconBg: 'bg-blue-700 text-white' },
   { id: 'sign', labelKey: 'sign', icon: Hand, iconBg: 'bg-teal-700 text-white' },
-  { id: 'rojgar', labelKey: 'rojgar', icon: Tractor, iconBg: 'bg-amber-700 text-white' },
   { id: 'routine', labelKey: 'routine', icon: AlarmClock, iconBg: 'bg-violet-700 text-white' },
 ];
 
@@ -195,6 +193,8 @@ export function AppMoreSheet({
                       onClose();
                     }}
                     className={`app-tactile flex items-center justify-between gap-2 px-4 py-3 rounded-2xl text-sm font-bold border min-h-[50px] cursor-pointer ${
+                      roleId === 'all' ? 'col-span-2' : ''
+                    } ${
                       isCurrent
                         ? 'bg-emerald-800 text-white border-emerald-900 shadow-sm'
                         : 'bg-white text-slate-800 border-slate-200 hover:border-slate-300'

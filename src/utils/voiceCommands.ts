@@ -432,35 +432,41 @@ export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | n
     hasAnyPhrase(text, [
       'rojgar',
       'rozgar',
-      'seva bazar',
-      'bazar',
-      'bazaar',
-      'tractor',
-      'harvester',
-      'machinery',
-      'rental',
+      'rojgar seba',
+      'plumber',
+      'electrician',
+      'carpenter',
+      'mason',
+      'daily wage',
       'labor',
       'labour',
       'worker',
-      'employment',
-      'job',
       'ରୋଜଗାର',
-      'ବଜାର',
+      'ରୋଜଗାର ସେବା',
       'ଶ୍ରମିକ',
-      'ଟ୍ରାକ୍ଟର',
-      'ଯନ୍ତ୍ରପାତି',
+      'ପ୍ଲମ୍ବର',
+      'ଇଲେକ୍ଟ୍ରିସିଆନ୍',
     ])
   ) {
     return {
       kind: 'navigate',
       module: 'rojgar',
-      labelEn: 'Opening Krishi Rojgar & Seva Bazar',
-      labelOr: 'କୃଷି ରୋଜଗାର ଓ ସେବା ବଜାର ଖୋଲୁଛି',
+      labelEn: 'Opening Rojgar Seba in HELPDESK',
+      labelOr: 'ହେଲ୍ପଡେସ୍କରେ ରୋଜଗାର ସେବା ଖୋଲୁଛି',
     };
   }
 
   if (
     hasAnyPhrase(text, [
+      'finance',
+      'expense',
+      'expenses',
+      'budget',
+      'money',
+      'income',
+      'savings',
+      'kharcha',
+      'wallet',
       'calculator',
       'calculate',
       'construction',
@@ -473,6 +479,9 @@ export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | n
       'mdm',
       'ration',
       'converter',
+      'ଅର୍ଥ',
+      'ଖର୍ଚ୍ଚ',
+      'ସଞ୍ଚୟ',
       'କାଲକୁଲେଟର',
       'ହିସାବ',
       'ଆୟକର',
@@ -482,8 +491,8 @@ export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | n
     return {
       kind: 'navigate',
       module: 'calculator',
-      labelEn: 'Opening Smart Calculator Hub',
-      labelOr: 'ସ୍ମାର୍ଟ କାଲକୁଲେଟର୍ ହବ୍ ଖୋଲୁଛି',
+      labelEn: 'Opening Finance & Calculators',
+      labelOr: 'ଅର୍ଥ ଓ କାଲକୁଲେଟର୍ ଖୋଲୁଛି',
     };
   }
 
@@ -524,6 +533,9 @@ export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | n
       'routine',
       'smart routine',
       'daily routine',
+      'diary',
+      'daily diary',
+      'journal',
       'alarm',
       'wake up',
       'briefing',
@@ -535,6 +547,7 @@ export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | n
       'story',
       'stories',
       'ରୁଟିନ୍',
+      'ଡାଏରୀ',
       'ଆଲାର୍ମ',
       'ଭଜନ',
       'କାହାଣୀ',
@@ -546,6 +559,128 @@ export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | n
       module: 'routine',
       labelEn: 'Opening Smart Routine & Daily Planner',
       labelOr: 'ସ୍ମାର୍ଟ ରୁଟିନ୍ ଓ ଦୈନିକ ଯୋଜନା ଖୋଲୁଛି',
+    };
+  }
+
+  if (
+    hasAnyPhrase(text, [
+      'kaushal',
+      'kaushal hub',
+      'skill course',
+      'skill courses',
+      'vocational',
+      'pmkvy',
+      'certification',
+      'କୌଶଳ',
+      'କୌଶଳ ହବ୍',
+      'ପ୍ରଶିକ୍ଷଣ',
+    ])
+  ) {
+    return {
+      kind: 'navigate',
+      module: 'kaushal',
+      labelEn: 'Opening Kaushal Hub in HELPDESK',
+      labelOr: 'ହେଲ୍ପଡେସ୍କରେ କୌଶଳ ହବ୍ ଖୋଲୁଛି',
+    };
+  }
+
+  if (
+    hasAnyPhrase(text, [
+      'scheme',
+      'schemes',
+      'government scheme',
+      'welfare',
+      'yojana',
+      'subhadra',
+      'pension',
+      'scholarship',
+      'pm kisan',
+      'ayushman',
+      'ଯୋଜନା',
+      'ସରକାରୀ ଯୋଜନା',
+      'ସୁଭଦ୍ରା',
+      'ଭତ୍ତା',
+      'ଛାତ୍ରବୃତ୍ତି',
+    ])
+  ) {
+    return {
+      kind: 'navigate',
+      module: 'schemes',
+      labelEn: 'Opening Scheme Helpdesk in HELPDESK',
+      labelOr: 'ହେଲ୍ପଡେସ୍କରେ ଯୋଜନା ହେଲ୍ପଡେସ୍କ ଖୋଲୁଛି',
+    };
+  }
+
+  if (
+    hasAnyPhrase(text, [
+      'helpdesk',
+      'help desk',
+      'citizen helpdesk',
+      'citizen services',
+      'ହେଲ୍ପଡେସ୍କ',
+      'ନାଗରିକ ସେବା',
+    ])
+  ) {
+    return {
+      kind: 'navigate',
+      module: 'helpdesk',
+      labelEn: 'Opening HELPDESK',
+      labelOr: 'ହେଲ୍ପଡେସ୍କ ଖୋଲୁଛି',
+    };
+  }
+
+  if (
+    hasAnyPhrase(text, [
+      'career',
+      'opportunity',
+      'vacancy',
+      'vacancies',
+      'govt job',
+      'government job',
+      'private job',
+      'jobs',
+      'recruitment',
+      'ossc',
+      'opsc',
+      'osssc',
+      'ଚାକିରି',
+      'କ୍ୟାରିଅର',
+      'ନିଯୁକ୍ତି',
+      'ସୁଯୋଗ',
+    ])
+  ) {
+    return {
+      kind: 'navigate',
+      module: 'career',
+      labelEn: 'Opening Career & Opportunity',
+      labelOr: 'କ୍ୟାରିଅର ଓ ସୁଯୋଗ ଖୋଲୁଛି',
+    };
+  }
+
+  if (
+    hasAnyPhrase(text, [
+      'civic',
+      'civic issue',
+      'grievance',
+      'complaint',
+      'pothole',
+      'sanitation',
+      'garbage',
+      'streetlight',
+      'street light',
+      'municipal',
+      'panchayat',
+      'ନାଗରିକ',
+      'ଅଭିଯୋଗ',
+      'ପରିମଳ',
+      'ଷ୍ଟ୍ରିଟଲାଇଟ',
+    ])
+  ) {
+    return {
+      kind: 'navigate',
+      module: 'civic',
+      labelEn: 'Opening Civic Issues Reporter',
+      labelOr: 'ନାଗରିକ ସମସ୍ୟା ରିପୋର୍ଟର ଖୋଲୁଛି',
     };
   }
 
@@ -580,6 +715,41 @@ export interface VoiceCommandExample {
 }
 
 export const VOICE_COMMAND_EXAMPLES: VoiceCommandExample[] = [
+  {
+    phraseEn: '"HELPDESK"',
+    phraseOr: '"ହେଲ୍ପଡେସ୍କ" / "HELPDESK"',
+    descEn: 'Open unified HELPDESK',
+    descOr: 'ସମନ୍ୱିତ ହେଲ୍ପଡେସ୍କ ଖୋଲନ୍ତୁ',
+    sampleCommand: 'helpdesk',
+  },
+  {
+    phraseEn: '"Kaushal" / "Skills"',
+    phraseOr: '"କୌଶଳ" / "Kaushal"',
+    descEn: 'Open Kaushal Hub in HELPDESK',
+    descOr: 'ହେଲ୍ପଡେସ୍କରେ କୌଶଳ ହବ୍ ଖୋଲନ୍ତୁ',
+    sampleCommand: 'kaushal',
+  },
+  {
+    phraseEn: '"Civic" / "Grievance"',
+    phraseOr: '"ନାଗରିକ" / "ଅଭିଯୋଗ"',
+    descEn: 'Open Civic Report in HELPDESK',
+    descOr: 'ହେଲ୍ପଡେସ୍କରେ ନାଗରିକ ରିପୋର୍ଟ ଖୋଲନ୍ତୁ',
+    sampleCommand: 'civic',
+  },
+  {
+    phraseEn: '"Career" / "Jobs"',
+    phraseOr: '"ଚାକିରି" / "Career"',
+    descEn: 'Open Career & Job in HELPDESK',
+    descOr: 'ହେଲ୍ପଡେସ୍କରେ କ୍ୟାରିଅର ଓ ଚାକିରି ଖୋଲନ୍ତୁ',
+    sampleCommand: 'career',
+  },
+  {
+    phraseEn: '"Schemes" / "Yojana"',
+    phraseOr: '"ଯୋଜନା" / "Schemes"',
+    descEn: 'Open Scheme Helpdesk in HELPDESK',
+    descOr: 'ହେଲ୍ପଡେସ୍କରେ ସରକାରୀ ଯୋଜନା ଖୋଲନ୍ତୁ',
+    sampleCommand: 'schemes',
+  },
   {
     phraseEn: '"Krishi"',
     phraseOr: '"କୃଷି" / "Krishi"',
@@ -623,11 +793,11 @@ export const VOICE_COMMAND_EXAMPLES: VoiceCommandExample[] = [
     sampleCommand: 'rojgar',
   },
   {
-    phraseEn: '"Calculator" / "MDM"',
-    phraseOr: '"କାଲକୁଲେଟର" / "MDM"',
-    descEn: 'Open Smart Calculator Hub',
-    descOr: 'ସ୍ମାର୍ଟ କାଲକୁଲେଟର୍ ହବ୍ ଖୋଲନ୍ତୁ',
-    sampleCommand: 'calculator',
+    phraseEn: '"Finance" / "Calculator" / "MDM"',
+    phraseOr: '"ଖର୍ଚ୍ଚ" / "କାଲକୁଲେଟର" / "Finance"',
+    descEn: 'Open Finance & Calculators',
+    descOr: 'ଅର୍ଥ ଓ କାଲକୁଲେଟର୍ ଖୋଲନ୍ତୁ',
+    sampleCommand: 'finance',
   },
   {
     phraseEn: '"Swasthya" / "Emergency"',

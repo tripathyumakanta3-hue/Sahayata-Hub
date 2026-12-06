@@ -7,6 +7,7 @@ import {
   FirebaseAuthProvider,
   FirebaseErrorBoundary,
 } from './contexts/FirebaseAuthContext';
+import { SharedClassRosterProvider } from './contexts/SharedClassRosterContext';
 
 migrateLegacyStorageKeys();
 
@@ -25,7 +26,9 @@ if ('serviceWorker' in navigator) {
 createRoot(document.getElementById('root')!).render(
   <FirebaseErrorBoundary>
     <FirebaseAuthProvider>
-      <App />
+      <SharedClassRosterProvider>
+        <App />
+      </SharedClassRosterProvider>
     </FirebaseAuthProvider>
   </FirebaseErrorBoundary>
 );

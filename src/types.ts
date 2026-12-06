@@ -1,8 +1,8 @@
 export type Language = 'en' | 'or';
 
-export type ModuleId = 'home' | 'krishi' | 'learner' | 'vision' | 'weather' | 'sign' | 'rojgar' | 'calculator' | 'swasthya' | 'routine' | 'traffic' | 'kaushal';
+export type ModuleId = 'home' | 'helpdesk' | 'krishi' | 'learner' | 'vision' | 'weather' | 'sign' | 'rojgar' | 'calculator' | 'swasthya' | 'routine' | 'traffic' | 'kaushal' | 'schemes' | 'career' | 'civic';
 
-export type UserRoleId = 'farmer' | 'learner' | 'elder' | 'all';
+export type UserRoleId = 'citizen' | 'farmer' | 'learner' | 'elder' | 'all';
 
 export interface DiseaseDiagnosis {
   diseaseName: string;
@@ -103,6 +103,7 @@ export interface OmrRosterStudent {
   rollNumber: string;
   name: string;
   guardianName?: string;
+  parentContact?: string;
   admissionNo?: string;
 }
 

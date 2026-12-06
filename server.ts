@@ -27,6 +27,19 @@ import {
 } from './server/morningAssembly.ts';
 import { registerDigitalLibraryRoutes } from './server/digitalLibrary.ts';
 import { registerStudentStudioRoutes } from './server/studentStudioRoutes.ts';
+import { registerNewsHeadlineRoutes } from './server/newsHeadlines.ts';
+import { registerSubjectiveEvaluatorRoutes } from './server/subjectiveEvaluator.ts';
+import {
+  generateCleanupJobId,
+  purgeTempStudentCopies,
+  registerStudentCopyCleanupRoutes,
+  stageTempStudentCopies,
+} from './server/studentCopyCleanup.ts';
+import {
+  registerCareerPipelineRoutes,
+  startCareerIngestionScheduler,
+} from './server/careerPipeline.ts';
+import { registerCivicRouterRoutes } from './server/civicRouter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1312,121 +1325,134 @@ app.post('/api/learner/omr', async (req, res) => {
     const { mimeType, data } = stripDataUrlPrefix(image);
     const noteLang = lang === 'or' ? 'Write sheetNotes in concise Odia (max 15 words).' : 'Write sheetNotes in concise English (max 15 words).';
 
+    const cleanupJobId = generateCleanupJobId('omr');
+    const stagedFiles: Array<{ mimeType: string; data: string }> = [{ mimeType, data }];
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
       { inlineData: { mimeType, data } },
     ];
 
     if (headerImage) {
       const hdr = stripDataUrlPrefix(headerImage);
+      stagedFiles.push({ mimeType: hdr.mimeType, data: hdr.data });
       parts.push({ inlineData: { mimeType: hdr.mimeType, data: hdr.data } });
     }
 
-    parts.push({
-      text:
-        `FAST OMR BUBBLE-GRID SCAN (Questions 1 to ${maxQuestionNum}). ` +
-        `Image 1 is tightly clipped to the numbered OMR answer bubble grid and converted to high-contrast black-on-white monochrome. ` +
-        (headerImage
-          ? `Image 2 is the top identification strip showing Class/Section and a ${clampedRollDigits}-digit Roll Number bubbling grid (digits 0–9 vertically per column). ` +
-            `Read "detectedRollNumber" as the ${clampedRollDigits}-digit string from the darkened Roll Number bubbles (or handwritten digits if bubbles are empty; return empty string if unreadable), and read "detectedClassSection" (e.g. "Class 10 - Sec A") if visible. `
-          : `If a Roll Number or Class/Section is visible in the image, return "detectedRollNumber" and "detectedClassSection"; otherwise return empty strings. `) +
-        `Scan answer columns in ascending question order 1..${maxQuestionNum}. ` +
-        `Return "answers" as a compact array of exact length ${maxQuestionNum}, where index i corresponds to Question i+1 using ONLY: "A","B","C","D","E" for a single solidly filled black bubble, "-" if all bubbles remain hollow/unfilled, or "M" if multiple bubbles are solidly filled. ${noteLang}`,
-    });
+    await stageTempStudentCopies(cleanupJobId, stagedFiles);
 
-    const response = await generateContentWithFallback(
-      {
-        contents: { parts },
-        config: {
-          temperature: 0,
-          systemInstruction:
-            'You are a high-speed precision OMR (Optical Mark Recognition) reader. Inspect strictly the bubble grid rows and roll number grid without guessing. Return only the minimal compact JSON schema.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              answers: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
+    try {
+      parts.push({
+        text:
+          `FAST OMR BUBBLE-GRID SCAN (Questions 1 to ${maxQuestionNum}). ` +
+          `Image 1 is tightly clipped to the numbered OMR answer bubble grid and converted to high-contrast black-on-white monochrome. ` +
+          (headerImage
+            ? `Image 2 is the top identification strip showing Class/Section and a ${clampedRollDigits}-digit Roll Number bubbling grid (digits 0–9 vertically per column). ` +
+              `Read "detectedRollNumber" as the ${clampedRollDigits}-digit string from the darkened Roll Number bubbles (or handwritten digits if bubbles are empty; return empty string if unreadable), and read "detectedClassSection" (e.g. "Class 10 - Sec A") if visible. `
+            : `If a Roll Number or Class/Section is visible in the image, return "detectedRollNumber" and "detectedClassSection"; otherwise return empty strings. `) +
+          `Scan answer columns in ascending question order 1..${maxQuestionNum}. ` +
+          `Return "answers" as a compact array of exact length ${maxQuestionNum}, where index i corresponds to Question i+1 using ONLY: "A","B","C","D","E" for a single solidly filled black bubble, "-" if all bubbles remain hollow/unfilled, or "M" if multiple bubbles are solidly filled. ${noteLang}`,
+      });
+
+      const response = await generateContentWithFallback(
+        {
+          contents: { parts },
+          config: {
+            temperature: 0,
+            systemInstruction:
+              'You are a high-speed precision OMR (Optical Mark Recognition) reader. Inspect strictly the bubble grid rows and roll number grid without guessing. Return only the minimal compact JSON schema.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                answers: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                detectedRollNumber: { type: Type.STRING },
+                detectedClassSection: { type: Type.STRING },
+                sheetNotes: { type: Type.STRING },
               },
-              detectedRollNumber: { type: Type.STRING },
-              detectedClassSection: { type: Type.STRING },
-              sheetNotes: { type: Type.STRING },
+              required: ['answers', 'sheetNotes'],
             },
-            required: ['answers', 'sheetNotes'],
           },
         },
-      },
-      OMR_FAST_MODELS
-    );
+        OMR_FAST_MODELS
+      );
 
-    const parsed = parseJsonSafe<{
-      answers: string[];
-      detectedRollNumber?: string;
-      detectedClassSection?: string;
-      sheetNotes: string;
-    }>(response.text, 'Could not read OMR bubble sheet.');
+      const parsed = parseJsonSafe<{
+        answers: string[];
+        detectedRollNumber?: string;
+        detectedClassSection?: string;
+        sheetNotes: string;
+      }>(response.text, 'Could not read OMR bubble sheet.');
 
-    const rawAnswers = Array.isArray(parsed.answers) ? parsed.answers : [];
+      const rawAnswers = Array.isArray(parsed.answers) ? parsed.answers : [];
 
-    let correctCount = 0;
-    let incorrectCount = 0;
-    let invalidMultipleCount = 0;
-    let unattemptedCount = 0;
+      let correctCount = 0;
+      let incorrectCount = 0;
+      let invalidMultipleCount = 0;
+      let unattemptedCount = 0;
 
-    const breakdown = questionNumbers.map((qNum) => {
-      const correctOption = keyMap.get(qNum)!;
-      const markedOption = normalizeCompactBubbleCode(rawAnswers[qNum - 1]);
-      let status: 'CORRECT' | 'INCORRECT' | 'UNATTEMPTED' | 'INVALID_MULTIPLE' = 'INCORRECT';
-      let marksAwarded = 0;
+      const breakdown = questionNumbers.map((qNum) => {
+        const correctOption = keyMap.get(qNum)!;
+        const markedOption = normalizeCompactBubbleCode(rawAnswers[qNum - 1]);
+        let status: 'CORRECT' | 'INCORRECT' | 'UNATTEMPTED' | 'INVALID_MULTIPLE' = 'INCORRECT';
+        let marksAwarded = 0;
 
-      if (markedOption === 'BLANK') {
-        status = 'UNATTEMPTED';
-        unattemptedCount++;
-      } else if (markedOption === 'MULTIPLE') {
-        status = 'INVALID_MULTIPLE';
-        invalidMultipleCount++;
-      } else if (markedOption === correctOption) {
-        status = 'CORRECT';
-        marksAwarded = 1;
-        correctCount++;
-      } else {
-        status = 'INCORRECT';
-        incorrectCount++;
-      }
-      return {
-        questionNumber: qNum,
-        markedOption,
-        originalMarkedOption: markedOption,
-        correctOption,
-        status,
-        isOverridden: false,
-        isGrace: false,
-        marksAwarded,
-      };
-    });
+        if (markedOption === 'BLANK') {
+          status = 'UNATTEMPTED';
+          unattemptedCount++;
+        } else if (markedOption === 'MULTIPLE') {
+          status = 'INVALID_MULTIPLE';
+          invalidMultipleCount++;
+        } else if (markedOption === correctOption) {
+          status = 'CORRECT';
+          marksAwarded = 1;
+          correctCount++;
+        } else {
+          status = 'INCORRECT';
+          incorrectCount++;
+        }
+        return {
+          questionNumber: qNum,
+          markedOption,
+          originalMarkedOption: markedOption,
+          correctOption,
+          status,
+          isOverridden: false,
+          isGrace: false,
+          marksAwarded,
+        };
+      });
 
-    const totalQuestions = questionNumbers.length;
-    const accuracyPercent =
-      totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 1000) / 10 : 0;
-    const scanDurationMs = Math.max(1, Date.now() - startedAt);
-    const cleanedRoll = (parsed.detectedRollNumber || '').replace(/\D/g, '') || null;
-    const cleanedClass = (parsed.detectedClassSection || '').trim() || null;
+      const totalQuestions = questionNumbers.length;
+      const accuracyPercent =
+        totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 1000) / 10 : 0;
+      const scanDurationMs = Math.max(1, Date.now() - startedAt);
+      const cleanedRoll = (parsed.detectedRollNumber || '').replace(/\D/g, '') || null;
+      const cleanedClass = (parsed.detectedClassSection || '').trim() || null;
 
-    res.json({
-      totalQuestions,
-      score: correctCount,
-      correctCount,
-      graceCount: 0,
-      incorrectCount,
-      invalidMultipleCount,
-      unattemptedCount,
-      accuracyPercent,
-      detectedRollNumber: cleanedRoll,
-      detectedClassSection: cleanedClass,
-      sheetNotes: parsed.sheetNotes || (lang === 'or' ? 'OMR ବବଲ୍ ଗ୍ରିଡ୍ ସ୍କାନ୍ ସମ୍ପୂର୍ଣ୍ଣ।' : 'OMR bubble grid evaluated.'),
-      scanDurationMs,
-      breakdown,
-    });
+      const purgeReceipt = await purgeTempStudentCopies(cleanupJobId);
+
+      res.json({
+        totalQuestions,
+        score: correctCount,
+        correctCount,
+        graceCount: 0,
+        incorrectCount,
+        invalidMultipleCount,
+        unattemptedCount,
+        accuracyPercent,
+        detectedRollNumber: cleanedRoll,
+        detectedClassSection: cleanedClass,
+        sheetNotes: parsed.sheetNotes || (lang === 'or' ? 'OMR ବବଲ୍ ଗ୍ରିଡ୍ ସ୍କାନ୍ ସମ୍ପୂର୍ଣ୍ଣ।' : 'OMR bubble grid evaluated.'),
+        scanDurationMs,
+        breakdown,
+        cleanupJobId,
+        answerCopyPurgedAt: purgeReceipt.purgedAt,
+      });
+    } finally {
+      await purgeTempStudentCopies(cleanupJobId);
+    }
   } catch (err) {
     const { status, message } = formatGeminiError(err);
     res.status(status).json({ error: message });
@@ -3186,9 +3212,372 @@ app.delete('/api/teacher/morning-assembly/:id', async (req, res) => {
   }
 });
 
-// Digital Library (Admin-Curated Repository) & On-Demand Student Study Generator / Career Advisor
+// Optional online handwritten register OCR assist (complements 100% offline canvas scanner)
+app.post('/api/attendance/scan-register', async (req, res) => {
+  try {
+    const {
+      imageDataUrl,
+      rosterSummary = [],
+      knownClasses = [],
+      knownSubjects = [],
+    } = req.body as {
+      imageDataUrl?: string;
+      rosterSummary?: Array<{ rollNumber: string; name: string }>;
+      knownClasses?: string[];
+      knownSubjects?: string[];
+    };
+
+    if (!imageDataUrl || typeof imageDataUrl !== 'string') {
+      return res.status(400).json({ error: 'Register image is required.' });
+    }
+
+    const { mimeType, data } = stripDataUrlPrefix(imageDataUrl);
+    const rosterHint = rosterSummary
+      .slice(0, 60)
+      .map((s) => `${s.rollNumber}: ${s.name}`)
+      .join('\n');
+
+    const response = await generateContentWithFallback({
+      contents: {
+        parts: [
+          { inlineData: { mimeType, data } },
+          {
+            text:
+              `Inspect this physical handwritten or printed school attendance register photo.\n` +
+              `1) Identify the Class & Section (known classes: ${knownClasses.join(', ') || 'Class 6-12'}).\n` +
+              `2) Identify the Subject if written (known subjects: ${knownSubjects.join(', ') || 'Mathematics, Science, English, Social Science, Odia'}).\n` +
+              `3) Extract every visible student row with rollNumber, studentName, attendance ('PRESENT' for P / tick / ✓, 'ABSENT' for A / cross / ✗ / red circle, 'EXCUSED' for L / Leave / SL / ML), homework ('DONE' | 'PARTIAL' | 'MISSING'), periodicScore (number or null if not written), and maxScore.\n` +
+              (rosterHint
+                ? `Match student roll numbers and names closely to this master class roster when legible:\n${rosterHint}`
+                : ''),
+          },
+        ],
+      },
+      config: {
+        systemInstruction:
+          'You are an accurate school handwritten attendance register digitization assistant. Carefully read handwritten Roll Numbers and P / A / Leave marks without fabricating scores. Use null for periodicScore if no test score column is present.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            detectedClass: { type: Type.STRING },
+            detectedSubject: { type: Type.STRING },
+            detectedMaxScore: { type: Type.NUMBER },
+            rows: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  rollNumber: { type: Type.STRING },
+                  studentName: { type: Type.STRING },
+                  attendance: { type: Type.STRING },
+                  homework: { type: Type.STRING },
+                  periodicScore: { type: Type.NUMBER, nullable: true },
+                },
+                required: ['rollNumber', 'studentName', 'attendance', 'homework'],
+              },
+            },
+          },
+          required: ['detectedClass', 'detectedSubject', 'detectedMaxScore', 'rows'],
+        },
+      },
+    });
+
+    const parsed = parseJsonSafe(response.text, 'Could not parse scanned register rows.');
+    res.json(parsed);
+  } catch (err) {
+    const { status, message } = formatGeminiError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+// Multi-day (7-day or 30-day) handwritten attendance register OCR assist mapped onto Master Class Rosters
+app.post('/api/attendance/scan-multiday-register', async (req, res) => {
+  try {
+    const {
+      imageDataUrl,
+      templateDays = 7,
+      rosterSummary = [],
+      knownClasses = [],
+    } = req.body as {
+      imageDataUrl?: string;
+      templateDays?: number;
+      rosterSummary?: Array<{ rollNumber: string; name: string }>;
+      knownClasses?: string[];
+    };
+
+    if (!imageDataUrl || typeof imageDataUrl !== 'string') {
+      return res.status(400).json({ error: 'Multi-day register image is required.' });
+    }
+
+    const safeDays = templateDays === 30 ? 30 : 7;
+    const { mimeType, data } = stripDataUrlPrefix(imageDataUrl);
+    const rosterHint = Array.isArray(rosterSummary)
+      ? rosterSummary
+          .slice(0, 60)
+          .map((s) => `${String(s.rollNumber || '').slice(0, 12)}: ${String(s.name || '').slice(0, 80)}`)
+          .join('\n')
+      : '';
+
+    const response = await generateContentWithFallback({
+      contents: {
+        parts: [
+          { inlineData: { mimeType, data } },
+          {
+            text:
+              `Inspect this ${safeDays}-day school attendance register sheet.\n` +
+              `1) Identify the Class & Section (known classes: ${Array.isArray(knownClasses) ? knownClasses.slice(0, 20).join(', ') : 'Class 6-12'}).\n` +
+              `2) For each visible student row, extract rollNumber, studentName, and an array "statuses" of exactly ${safeDays} day codes where each code is "P" (Present/tick/filled), "A" (Absent/cross/blank), or "L" (Late).\n` +
+              `3) Do NOT invent extra students not present on the sheet. Match roll numbers and names strictly to the master roster below when legible:\n${rosterHint}`,
+          },
+        ],
+      },
+      config: {
+        systemInstruction:
+          'You are a precise school attendance sheet OCR extractor. Return strictly structured JSON mapping each row to P, A, or L codes across the requested day count without fabricating students.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            detectedClass: { type: Type.STRING },
+            rows: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  rollNumber: { type: Type.STRING },
+                  studentName: { type: Type.STRING },
+                  statuses: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                },
+                required: ['rollNumber', 'studentName', 'statuses'],
+              },
+            },
+          },
+          required: ['detectedClass', 'rows'],
+        },
+      },
+    });
+
+    const parsed = parseJsonSafe(response.text, 'Could not parse multi-day register rows.');
+    res.json(parsed);
+  } catch (err) {
+    const { status, message } = formatGeminiError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+// Parent Alert Simulated SMS / WhatsApp Status Check (zero external API keys required)
+app.get('/api/teacher/alerts/status', (_req, res) => {
+  res.json({
+    smsConfigured: true,
+    whatsappConfigured: true,
+    provider: 'Simulated In-App SMS & WhatsApp Engine',
+  });
+});
+
+// Parent Alert Simulated SMS / WhatsApp Dispatch Route (no Twilio or external API keys required)
+app.post('/api/teacher/alerts/send', (req, res) => {
+  try {
+    const {
+      recipientPhone,
+      channel,
+      message,
+      senderName = '',
+      senderTag = 'SAHAYATA-EDU',
+      schoolName = '',
+    } = req.body as {
+      recipientPhone?: string;
+      channel?: string;
+      message?: string;
+      senderName?: string;
+      senderTag?: string;
+      schoolName?: string;
+    };
+
+    const cleanPhone = typeof recipientPhone === 'string' ? recipientPhone.trim().replace(/\s+/g, '') : '';
+    const cleanChannel = channel === 'SMS' || channel === 'WHATSAPP' ? channel : null;
+    const cleanMessage = typeof message === 'string' ? message.trim() : '';
+
+    if (!/^\+?[0-9]{10,15}$/.test(cleanPhone)) {
+      return res.status(400).json({
+        error: 'Valid 10-digit parent mobile number is required.',
+      });
+    }
+    if (!cleanChannel) {
+      return res.status(400).json({ error: 'Channel must be SMS or WHATSAPP.' });
+    }
+    if (cleanMessage.length < 1 || cleanMessage.length > 1400) {
+      return res.status(400).json({ error: 'Alert message must be between 1 and 1400 characters.' });
+    }
+
+    const safeSenderTag = String(senderTag || 'SAHAYATA-EDU').trim().slice(0, 40);
+    const safeSchool = String(schoolName || '').trim().slice(0, 120);
+    const safeSender = String(senderName || '').trim().slice(0, 100);
+    const nowIso = new Date().toISOString();
+    const simId = `sim_${cleanChannel.toLowerCase()}_${Date.now().toString(36)}`;
+
+    res.json({
+      dispatchedVia: 'MANUAL_LOG',
+      status: 'DELIVERED',
+      providerMessageId: simId,
+      sentAt: nowIso,
+      detail: `Simulated ${cleanChannel} notification delivered to ${cleanPhone} from ${safeSenderTag}${
+        safeSchool ? ` (${safeSchool})` : ''
+      }${safeSender ? ` · ${safeSender}` : ''}.`,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to simulate parent alert.',
+    });
+  }
+});
+
+// AI Analytics Engine: Longitudinal Topic Learning Gap Detection & Academic Risk Prediction
+app.post('/api/teacher/ai-analytics-gaps', async (req, res) => {
+  try {
+    const {
+      classScope = 'All Classes',
+      lang = 'en',
+      students = [],
+      topicGaps = [],
+    } = req.body as {
+      classScope?: string;
+      lang?: AppLanguage;
+      students?: Array<{
+        studentName: string;
+        rollNumber: string;
+        classLabel: string;
+        attendancePercent: number | null;
+        academicAveragePercent: number | null;
+        homeworkCompletionPercent: number | null;
+        riskScore: number;
+        riskTier: string;
+        predictedTrajectory: string;
+        weakTopics: string[];
+        triggers: string[];
+      }>;
+      topicGaps?: Array<{
+        topic: string;
+        chapterName: string;
+        subject: string;
+        classAveragePercent: number;
+        studentsTested: number;
+        studentsStrugglingCount: number;
+      }>;
+    };
+
+    if (!Array.isArray(students) || students.length === 0) {
+      return res.status(400).json({ error: 'Student longitudinal performance data is required.' });
+    }
+
+    const langInstruction = getLanguageDirective(lang);
+    const trimmedStudents = students.slice(0, 45);
+    const trimmedTopics = topicGaps.slice(0, 20);
+
+    const response = await generateContentWithFallback({
+      contents:
+        `Analyze this longitudinal classroom dataset for ${classScope} combining Attendance, OMR/Subjective/Periodic/Annual test scores mapped to Chapters & Topics, and Homework Checklist completion.\n\n` +
+        `TOPIC MASTERY SNAPSHOT:\n${JSON.stringify(trimmedTopics)}\n\n` +
+        `STUDENT PROFILES SNAPSHOT:\n${JSON.stringify(trimmedStudents)}\n\n` +
+        `Produce an actionable Early Intervention & Learning Gap Report with:\n` +
+        `1) executiveSummary: 2-3 clear sentences summarizing overall class health, top learning bottlenecks, and urgent risk count.\n` +
+        `2) topicLearningGaps: up to 5 highest-priority topic learning gaps with rootCause and a concrete 15-minute classroom remedialStrategy.\n` +
+        `3) predictedRiskAlerts: up to 6 priority students at risk of imminent score drops or disengagement, explaining the exact predictionBasis (e.g., attendance + homework dip preceding exam) and concrete recommendedAction.\n` +
+        `4) weeklyInterventionRoadmap: 4 crisp, sequential teacher action steps for this week.`,
+      config: {
+        systemInstruction:
+          'You are a senior K-12 Instructional Data Scientist & Early Intervention Coach for Indian/Odisha schools. Ground every insight strictly in the supplied metrics—never invent student names or scores. Be practical, concise, and immediately actionable for classroom teachers. ' +
+          langInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            executiveSummary: { type: Type.STRING },
+            topicLearningGaps: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  topic: { type: Type.STRING },
+                  chapterName: { type: Type.STRING },
+                  subject: { type: Type.STRING },
+                  averageMasteryPercent: { type: Type.NUMBER },
+                  affectedStudentsCount: { type: Type.NUMBER },
+                  rootCause: { type: Type.STRING },
+                  remedialStrategy: { type: Type.STRING },
+                },
+                required: [
+                  'topic',
+                  'chapterName',
+                  'subject',
+                  'averageMasteryPercent',
+                  'affectedStudentsCount',
+                  'rootCause',
+                  'remedialStrategy',
+                ],
+              },
+            },
+            predictedRiskAlerts: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  studentName: { type: Type.STRING },
+                  rollNumber: { type: Type.STRING },
+                  predictedRiskLevel: { type: Type.STRING },
+                  predictionBasis: { type: Type.STRING },
+                  recommendedAction: { type: Type.STRING },
+                },
+                required: [
+                  'studentName',
+                  'rollNumber',
+                  'predictedRiskLevel',
+                  'predictionBasis',
+                  'recommendedAction',
+                ],
+              },
+            },
+            weeklyInterventionRoadmap: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+          },
+          required: [
+            'executiveSummary',
+            'topicLearningGaps',
+            'predictedRiskAlerts',
+            'weeklyInterventionRoadmap',
+          ],
+        },
+      },
+    });
+
+    const parsed = parseJsonSafe(response.text, 'Could not generate AI learning gap report.') as Record<
+      string,
+      unknown
+    >;
+    res.json({
+      generatedAt: new Date().toISOString(),
+      classScope,
+      ...parsed,
+    });
+  } catch (err) {
+    const { status, message } = formatGeminiError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+// Digital Library (Admin-Curated Repository), Student Studio & Live News Headlines
 registerDigitalLibraryRoutes(app);
 registerStudentStudioRoutes(app);
+registerNewsHeadlineRoutes(app);
+registerSubjectiveEvaluatorRoutes(app);
+registerStudentCopyCleanupRoutes(app);
+registerCareerPipelineRoutes(app);
+registerCivicRouterRoutes(app);
 
 // ============================================================================
 // VITE DEV MIDDLEWARE / PRODUCTION STATIC SERVING
@@ -3220,6 +3609,7 @@ async function startServer() {
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Sahayata Hub server running on http://0.0.0.0:${PORT}`);
     startMorningAssemblyScheduler();
+    startCareerIngestionScheduler();
   });
 }
 

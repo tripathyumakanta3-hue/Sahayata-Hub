@@ -13,6 +13,7 @@ import type { Language, MedicineReadResult, SceneNarration } from '../types';
 import { TRANSLATIONS } from '../i18n/translations';
 import { CameraUploadBox } from '../components/CameraUploadBox';
 import { ReadAloudButton } from '../components/ReadAloudButton';
+import { SubTabGrid } from '../components/SubTabGrid';
 import { speakText } from '../utils/speech';
 
 interface SmartVisionProps {
@@ -121,50 +122,38 @@ export function SmartVision({ lang }: SmartVisionProps) {
         </p>
       </div>
 
-      {/* Extra-Large High-Contrast Tactile Mode Switcher */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'scene'}
-          onClick={() => setMode('scene')}
-          className={`app-tactile flex items-center justify-center gap-3.5 rounded-2xl px-6 py-5 text-lg sm:text-xl font-extrabold border-2 shadow-md cursor-pointer min-h-[76px] ${
-            mode === 'scene'
-              ? 'bg-slate-950 text-white border-slate-950 shadow-slate-950/20'
-              : 'bg-white text-slate-950 border-slate-200 hover:border-slate-400'
-          }`}
-        >
-          <span
-            className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
-              mode === 'scene' ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-white'
-            }`}
-          >
-            <Eye className="w-6 h-6 shrink-0" strokeWidth={2.4} fill="currentColor" fillOpacity={0.2} />
-          </span>
-          <span>{t.vision.modeScene}</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'medicine'}
-          onClick={() => setMode('medicine')}
-          className={`app-tactile flex items-center justify-center gap-3.5 rounded-2xl px-6 py-5 text-lg sm:text-xl font-extrabold border-2 shadow-md cursor-pointer min-h-[76px] ${
-            mode === 'medicine'
-              ? 'bg-slate-950 text-white border-slate-950 shadow-slate-950/20'
-              : 'bg-white text-slate-950 border-slate-200 hover:border-slate-400'
-          }`}
-        >
-          <span
-            className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
-              mode === 'medicine' ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-white'
-            }`}
-          >
-            <Pill className="w-6 h-6 shrink-0" strokeWidth={2.4} fill="currentColor" fillOpacity={0.2} />
-          </span>
-          <span>{t.vision.modeMedicine}</span>
-        </button>
-      </div>
+      {/* Structured 2-Card High-Contrast Mode Grid */}
+      <SubTabGrid
+        activeId={mode}
+        onSelect={setMode}
+        ariaLabel={t.modules.vision.title}
+        items={[
+          {
+            id: 'scene',
+            label: t.vision.modeScene,
+            subtitle:
+              lang === 'or'
+                ? 'ଦୃଶ୍ୟ, ବସ୍ତୁ ଓ ମୁଦ୍ରା ଚିହ୍ନଟ'
+                : 'Scene, object & currency reader',
+            icon: Eye,
+            iconBg: 'bg-emerald-600 text-white',
+            activeCardClass:
+              'bg-slate-950 text-white border-slate-950 shadow-md shadow-slate-950/20',
+          },
+          {
+            id: 'medicine',
+            label: t.vision.modeMedicine,
+            subtitle:
+              lang === 'or'
+                ? 'ଔଷଧ ଲେବଲ୍ ଓ ମିଆଦ ଯାଞ୍ଚ'
+                : 'Medicine label & expiry check',
+            icon: Pill,
+            iconBg: 'bg-rose-600 text-white',
+            activeCardClass:
+              'bg-slate-950 text-white border-slate-950 shadow-md shadow-slate-950/20',
+          },
+        ]}
+      />
 
       <div key={mode} className="app-view-enter">
       {/* MODE A: SCENE & OBJECT NARRATOR */}

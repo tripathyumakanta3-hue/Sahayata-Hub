@@ -29,8 +29,8 @@ interface ClassRosterManagerProps {
   selectedClassId: string;
   onSelectClassId: (id: string) => void;
   onUpdateRosters: (next: OmrClassSection[]) => void;
-  onJumpToGenerator: (classId: string) => void;
-  onJumpToScanner: (classId: string) => void;
+  onJumpToGenerator?: (classId: string) => void;
+  onJumpToScanner?: (classId: string) => void;
 }
 
 const ROLL_DIGIT_OPTIONS: RollDigitCount[] = [2, 3, 4, 5];
@@ -64,9 +64,11 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [addRoll, setAddRoll] = useState('');
   const [addName, setAddName] = useState('');
+  const [addParentContact, setAddParentContact] = useState('');
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
   const [editStudentRoll, setEditStudentRoll] = useState('');
   const [editStudentName, setEditStudentName] = useState('');
+  const [editStudentParentContact, setEditStudentParentContact] = useState('');
 
   // Import & paste feedback
   const [showPasteBox, setShowPasteBox] = useState(false);
@@ -90,7 +92,10 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
     );
     if (!q) return list;
     return list.filter(
-      (s) => s.name.toLowerCase().includes(q) || s.rollNumber.toLowerCase().includes(q)
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.rollNumber.toLowerCase().includes(q) ||
+        (s.parentContact || '').toLowerCase().includes(q)
     );
   }, [activeClass, searchQuery]);
 
@@ -218,10 +223,12 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
       return;
     }
 
+    const cleanContact = addParentContact.trim().slice(0, 24);
     const student: OmrRosterStudent = {
       id: `stu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       rollNumber: formattedRoll,
       name: cleanName,
+      ...(cleanContact ? { parentContact: cleanContact } : {}),
     };
 
     mutateActiveClass((cls) => ({
@@ -230,11 +237,12 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
     }));
     setAddRoll('');
     setAddName('');
+    setAddParentContact('');
     setStatusMessage({
       tone: 'emerald',
       text: isOr
         ? `${cleanName} (ରୋଲ୍ ${formattedRoll}) ଯୋଗ ହେଲା।`
-        : `Added ${cleanName} (Roll ${formattedRoll}).`,
+        : `Added ${cleanName} (Roll ${formattedRoll}) — synced across Track Student, OMR & Subjective.`,
     });
   };
 
@@ -244,11 +252,19 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
     const cleanRollRaw = editStudentRoll.replace(/\D/g, '');
     if (!cleanName || !cleanRollRaw) return;
     const formattedRoll = formatRollDigits(cleanRollRaw, activeClass.rollDigits);
+    const cleanContact = editStudentParentContact.trim().slice(0, 24);
 
     mutateActiveClass((cls) => ({
       ...cls,
       students: cls.students.map((s) =>
-        s.id === editingStudentId ? { ...s, rollNumber: formattedRoll, name: cleanName } : s
+        s.id === editingStudentId
+          ? {
+              ...s,
+              rollNumber: formattedRoll,
+              name: cleanName,
+              parentContact: cleanContact || undefined,
+            }
+          : s
       ),
     }));
     setEditingStudentId(null);
@@ -609,24 +625,30 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
                 </div>
 
                 {/* Quick Cross-Tab Workflows */}
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onJumpToGenerator(activeClass.id)}
-                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 active:scale-[0.98]"
-                  >
-                    <Printer className="h-4 w-4" />
-                    {isOr ? 'ପୂର୍ବ-ପୂରିତ OMR ପ୍ରିଣ୍ଟ' : 'Print Pre-filled OMRs'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onJumpToScanner(activeClass.id)}
-                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-50 active:scale-[0.98]"
-                  >
-                    <ScanLine className="h-4 w-4 text-emerald-700" />
-                    {isOr ? 'ଏହି ଶ୍ରେଣୀ ସ୍କାନ୍' : 'Scan This Class'}
-                  </button>
-                </div>
+                {(onJumpToGenerator || onJumpToScanner) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onJumpToGenerator && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToGenerator(activeClass.id)}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 active:scale-[0.98]"
+                      >
+                        <Printer className="h-4 w-4" />
+                        {isOr ? 'ପୂର୍ବ-ପୂରିତ OMR ପ୍ରିଣ୍ଟ' : 'Print Pre-filled OMRs'}
+                      </button>
+                    )}
+                    {onJumpToScanner && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToScanner(activeClass.id)}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-50 active:scale-[0.98]"
+                      >
+                        <ScanLine className="h-4 w-4 text-emerald-700" />
+                        {isOr ? 'ଏହି ଶ୍ରେଣୀ ସ୍କାନ୍' : 'Scan This Class'}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Roster Import Action Bar */}
@@ -703,14 +725,14 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
                 <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
                   <p className="mb-1.5 text-xs font-bold text-slate-800">
                     {isOr
-                      ? 'ପ୍ରତି ଧାଡ଼ିରେ "Roll, Name" ପେଷ୍ଟ କରନ୍ତୁ (ଉଦାହରଣ: 01, Aarav Mohanty)'
-                      : 'Paste one student per line as "RollNumber, Student Name" (or tab-separated from Excel):'}
+                      ? 'ପ୍ରତି ଧାଡ଼ିରେ "Roll, Name, Parent Contact" ପେଷ୍ଟ କରନ୍ତୁ (ଉଦାହରଣ: 01, Ananya Mohanty, +91 94370 11001)'
+                      : 'Paste one student per line as "Roll No., Student Name, Parent Contact" (or tab-separated from Excel):'}
                   </p>
                   <textarea
                     rows={4}
                     value={pasteText}
                     onChange={(e) => setPasteText(e.target.value)}
-                    placeholder={`01, Aarav Mohanty\n02, Ananya Panda\n03, Biswajit Sahoo`}
+                    placeholder={`01, Ananya Mohanty, +91 94370 11001\n02, Subham Panda, +91 94370 11002\n03, Lipsa Behera, +91 94370 11003`}
                     className="w-full rounded-lg border border-slate-300 bg-white p-2.5 font-mono text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
                   />
                   <div className="mt-2 flex justify-end gap-2">
@@ -733,39 +755,46 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
               )}
 
               {/* Add Single Student + Search Row */}
-              <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                <form onSubmit={handleAddStudent} className="flex gap-2 sm:col-span-8">
+              <div className="mt-4 space-y-2.5">
+                <form onSubmit={handleAddStudent} className="grid grid-cols-1 gap-2 sm:grid-cols-12">
                   <input
                     type="text"
                     inputMode="numeric"
                     value={addRoll}
                     onChange={(e) => setAddRoll(e.target.value.replace(/\D/g, '').slice(0, activeClass.rollDigits))}
                     placeholder={`Roll (${'0'.repeat(activeClass.rollDigits)})`}
-                    className="w-28 rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono-tabular text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono-tabular text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none sm:col-span-2"
                   />
                   <input
                     type="text"
                     value={addName}
                     onChange={(e) => setAddName(e.target.value)}
                     placeholder={isOr ? 'ଛାତ୍ରଙ୍କ ପୂର୍ଣ୍ଣ ନାମ' : 'Student Full Name'}
-                    className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:outline-none sm:col-span-5"
+                  />
+                  <input
+                    type="tel"
+                    value={addParentContact}
+                    onChange={(e) => setAddParentContact(e.target.value)}
+                    placeholder={isOr ? 'ଅଭିଭାବକ ଫୋନ୍ (+91...)' : 'Parent Contact (+91...)'}
+                    className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono-tabular text-sm font-medium text-slate-900 focus:border-emerald-600 focus:outline-none sm:col-span-3"
                   />
                   <button
                     type="submit"
-                    className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 sm:col-span-2"
                   >
                     <Plus className="h-4 w-4" />
                     {isOr ? 'ଯୋଗ' : 'Add'}
                   </button>
                 </form>
 
-                <div className="relative sm:col-span-4">
+                <div className="relative">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={isOr ? 'ନାମ କିମ୍ବା ରୋଲ୍ ଖୋଜନ୍ତୁ...' : 'Search name or roll...'}
+                    placeholder={isOr ? 'ନାମ, ରୋଲ୍ କିମ୍ବା ଫୋନ୍ ଖୋଜନ୍ତୁ...' : 'Search by name, roll number, or parent contact...'}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none"
                   />
                 </div>
@@ -773,12 +802,13 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
 
               {/* Student Roster Table */}
               <div className="mt-4 overflow-hidden rounded-xl border border-slate-200">
-                <div className="max-h-[380px] overflow-y-auto">
+                <div className="max-h-[400px] overflow-y-auto">
                   <table className="w-full border-collapse text-left text-sm">
                     <thead className="sticky top-0 z-10 bg-slate-100 text-xs font-bold uppercase tracking-wide text-slate-600">
                       <tr>
-                        <th className="w-28 px-3 py-2.5">{isOr ? 'ରୋଲ୍ ନଂ' : 'Roll No.'}</th>
+                        <th className="w-24 px-3 py-2.5">{isOr ? 'ରୋଲ୍ ନଂ' : 'Roll No.'}</th>
                         <th className="px-3 py-2.5">{isOr ? 'ଛାତ୍ରଙ୍କ ନାମ' : 'Student Name'}</th>
+                        <th className="w-44 px-3 py-2.5">{isOr ? 'ଅଭିଭାବକ ଫୋନ୍' : 'Parent Contact'}</th>
                         <th className="w-24 px-3 py-2.5 text-right">{isOr ? 'କାର୍ଯ୍ୟ' : 'Actions'}</th>
                       </tr>
                     </thead>
@@ -816,6 +846,21 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
                                 stu.name
                               )}
                             </td>
+                            <td className="px-3 py-2.5 font-mono-tabular text-xs text-slate-600">
+                              {isEditing ? (
+                                <input
+                                  type="tel"
+                                  value={editStudentParentContact}
+                                  onChange={(e) => setEditStudentParentContact(e.target.value)}
+                                  placeholder="+91 94370..."
+                                  className="w-full rounded-md border border-emerald-500 px-2 py-1 font-mono-tabular text-xs font-medium text-slate-900"
+                                />
+                              ) : (
+                                stu.parentContact || (
+                                  <span className="text-slate-400">—</span>
+                                )
+                              )}
+                            </td>
                             <td className="px-3 py-2.5 text-right">
                               {isEditing ? (
                                 <div className="inline-flex items-center gap-1">
@@ -844,6 +889,7 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
                                       setEditingStudentId(stu.id);
                                       setEditStudentRoll(stu.rollNumber);
                                       setEditStudentName(stu.name);
+                                      setEditStudentParentContact(stu.parentContact || '');
                                     }}
                                     className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                                     title="Edit student"
@@ -866,7 +912,7 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
                       })}
                       {filteredStudents.length === 0 && (
                         <tr>
-                          <td colSpan={3} className="px-4 py-8 text-center text-sm text-slate-500">
+                          <td colSpan={4} className="px-4 py-8 text-center text-sm text-slate-500">
                             {activeClass.students.length === 0
                               ? isOr
                                 ? 'ଏହି ଶ୍ରେଣୀରେ କୌଣସି ଛାତ୍ର ନାହାନ୍ତି। Excel ଅପଲୋଡ୍ କରନ୍ତୁ କିମ୍ବା ଉପରେ ନାମ ଯୋଗ କରନ୍ତୁ।'

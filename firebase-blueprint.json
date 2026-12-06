@@ -121,6 +121,16 @@
           "maxLength": 120,
           "description": "Student full name."
         },
+        "guardianName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional parent or guardian name."
+        },
+        "parentContact": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Optional parent phone or WhatsApp contact number."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -1014,6 +1024,492 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "className", "subject", "chapterName", "resourceType", "title", "description", "isPublic", "uploadedByUid", "createdAt", "updatedAt"]
+    },
+    "SubjectiveEvaluation": {
+      "title": "SubjectiveEvaluation",
+      "description": "AI-graded subjective paper marks and feedback linked to the shared Class & Student roster. Student answer sheet images are never stored in Firestore and are purged from the server immediately after sync.",
+      "type": "object",
+      "properties": {
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner teacher UID."
+        },
+        "examTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Exam title."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Subject name."
+        },
+        "className": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Class and section display label."
+        },
+        "classSectionId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional linked shared class section ID."
+        },
+        "studentId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional linked shared student roster ID."
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Student full name."
+        },
+        "rollNo": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Student roll number."
+        },
+        "strictness": {
+          "type": "string",
+          "enum": ["lenient", "balanced", "strict"],
+          "description": "Grading strictness profile."
+        },
+        "totalMarksAwarded": {
+          "type": "number",
+          "description": "Total awarded marks (0 to 1000)."
+        },
+        "totalMaxMarks": {
+          "type": "number",
+          "description": "Total maximum marks (0.5 to 1000)."
+        },
+        "percentage": {
+          "type": "number",
+          "description": "Computed percentage (0 to 100)."
+        },
+        "grade": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10,
+          "description": "Computed letter grade."
+        },
+        "overallSummary": {
+          "type": "string",
+          "maxLength": 1200,
+          "description": "Concise teacher summary."
+        },
+        "strengths": {
+          "type": "array",
+          "description": "Bounded list of up to 10 student strengths."
+        },
+        "improvementPlan": {
+          "type": "array",
+          "description": "Bounded list of up to 10 actionable improvement steps."
+        },
+        "questions": {
+          "type": "array",
+          "description": "Bounded per-question marks and feedback (max 60 questions)."
+        },
+        "evaluatedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp when evaluated."
+        },
+        "answerCopyPurgedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp confirming server answer copy deletion."
+        },
+        "cleanupJobId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Temporary server evaluation job ID purged immediately after sync."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "teacherId",
+        "examTitle",
+        "subject",
+        "className",
+        "studentName",
+        "rollNo",
+        "strictness",
+        "totalMarksAwarded",
+        "totalMaxMarks",
+        "percentage",
+        "grade",
+        "overallSummary",
+        "strengths",
+        "improvementPlan",
+        "questions",
+        "evaluatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RegisterScanLog": {
+      "title": "RegisterScanLog",
+      "description": "Offline or AI-assisted scanned register log mapping student homework completion and periodic test scores to shared class rosters.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "description": "Owner teacher UID." },
+        "classId": { "type": "string", "description": "Linked Class & Section document ID." },
+        "className": { "type": "string", "description": "Class label (e.g., Class 10)." },
+        "section": { "type": "string", "description": "Section code (e.g., A)." },
+        "subject": { "type": "string", "description": "Auto-identified or selected subject name." },
+        "assessmentTitle": { "type": "string", "description": "Periodic test or register title." },
+        "date": { "type": "string", "description": "ISO date YYYY-MM-DD of the scanned register." },
+        "maxScore": { "type": "number", "description": "Maximum marks for the periodic test column." },
+        "scanMode": { "type": "string", "description": "OPTICAL_BARCODE_OFFLINE | DATABASE_CONTEXT_OFFLINE | AI_VISION_ONLINE" },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "studentId": { "type": "string" },
+              "rollNumber": { "type": "string" },
+              "studentName": { "type": "string" },
+              "homework": { "type": "string", "enum": ["DONE", "PARTIAL", "MISSING"] },
+              "periodicScore": { "type": "number" },
+              "maxScore": { "type": "number" }
+            }
+          }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "teacherId",
+        "classId",
+        "className",
+        "section",
+        "subject",
+        "assessmentTitle",
+        "date",
+        "maxScore",
+        "scanMode",
+        "entries",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InterventionActionPlan": {
+      "title": "InterventionActionPlan",
+      "description": "Teacher-logged early intervention plan and follow-up status for an at-risk student.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "rollNumber": { "type": "string" },
+        "classId": { "type": "string" },
+        "classLabel": { "type": "string" },
+        "riskTier": { "type": "string", "enum": ["CRITICAL", "HIGH", "WATCH", "ON_TRACK"] },
+        "riskScore": { "type": "number" },
+        "focusArea": { "type": "string", "enum": ["ATTENDANCE", "ACADEMICS", "HOMEWORK", "COMBINED"] },
+        "actionSummary": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "IN_PROGRESS", "RESOLVED"] },
+        "followUpDate": { "type": "string" },
+        "parentContacted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "teacherId",
+        "studentId",
+        "studentName",
+        "rollNumber",
+        "classId",
+        "classLabel",
+        "riskTier",
+        "riskScore",
+        "focusArea",
+        "actionSummary",
+        "status",
+        "followUpDate",
+        "parentContacted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HomeworkChecklistRecord": {
+      "title": "HomeworkChecklistRecord",
+      "description": "Class-level homework submission checklist tagged to subject, chapter, and specific topics.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string" },
+        "classId": { "type": "string" },
+        "classLabel": { "type": "string" },
+        "subject": { "type": "string" },
+        "chapterName": { "type": "string" },
+        "topicTags": { "type": "array", "items": { "type": "string" } },
+        "assignmentTitle": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "entries": { "type": "array", "items": { "type": "object" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "teacherId", "classId", "classLabel", "subject", "chapterName",
+        "topicTags", "assignmentTitle", "dueDate", "entries", "createdAt", "updatedAt"
+      ]
+    },
+    "AssessmentTopicTag": {
+      "title": "AssessmentTopicTag",
+      "description": "Chapter and topic metadata tagging for OMR, Subjective, Periodic, Half-Yearly, and Annual assessments with optional direct scores.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string" },
+        "assessmentKey": { "type": "string" },
+        "assessmentTitle": { "type": "string" },
+        "assessmentCategory": { "type": "string", "enum": ["PERIODIC", "OMR", "SUBJECTIVE", "HALF_YEARLY", "ANNUAL"] },
+        "classId": { "type": "string" },
+        "classLabel": { "type": "string" },
+        "subject": { "type": "string" },
+        "chapterName": { "type": "string" },
+        "topics": { "type": "array", "items": { "type": "string" } },
+        "examDate": { "type": "string" },
+        "maxMarks": { "type": "number" },
+        "directScores": { "type": "array", "items": { "type": "object" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "teacherId", "assessmentKey", "assessmentTitle", "assessmentCategory",
+        "classId", "classLabel", "subject", "chapterName", "topics", "examDate",
+        "maxMarks", "directScores", "createdAt", "updatedAt"
+      ]
+    },
+    "ParentAlertLog": {
+      "title": "ParentAlertLog",
+      "description": "SMS or WhatsApp parent alert dispatch log with sender identification, manual override audit trail, and delivery status tracking.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "rollNumber": { "type": "string" },
+        "classId": { "type": "string" },
+        "classLabel": { "type": "string" },
+        "recipientPhone": { "type": "string" },
+        "channel": { "type": "string", "enum": ["SMS", "WHATSAPP"] },
+        "senderName": { "type": "string" },
+        "senderTag": { "type": "string" },
+        "schoolName": { "type": "string" },
+        "triggerType": { "type": "string", "enum": ["ATTENDANCE_LOW", "ACADEMIC_RISK", "HOMEWORK_MISSING", "COMBINED_RISK", "MANUAL"] },
+        "message": { "type": "string" },
+        "status": { "type": "string", "enum": ["DRAFT", "SCHEDULED", "QUEUED", "SENT", "DELIVERED", "FAILED", "SUPPRESSED"] },
+        "dispatchMethod": { "type": "string", "enum": ["CLOUD_GATEWAY", "DEVICE_HANDOFF", "MANUAL_LOG"] },
+        "providerMessageId": { "type": "string" },
+        "scheduledFor": { "type": "string" },
+        "sentAt": { "type": "string" },
+        "deliveredAt": { "type": "string" },
+        "wasManuallyOverridden": { "type": "boolean" },
+        "manualOverrideNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "teacherId", "studentId", "studentName", "rollNumber", "classId", "classLabel",
+        "recipientPhone", "channel", "senderName", "senderTag", "schoolName",
+        "triggerType", "message", "status", "dispatchMethod", "providerMessageId",
+        "scheduledFor", "sentAt", "deliveredAt", "wasManuallyOverridden",
+        "manualOverrideNote", "createdAt", "updatedAt"
+      ]
+    },
+    "SchemeHelpdeskInquiry": {
+      "title": "SchemeHelpdeskInquiry",
+      "description": "Assisted Government Scheme Helpdesk inquiry where a citizen flags their profile for welfare eligibility matching and tracks document readiness.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referenceCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "district": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "blockOrTown": { "type": "string", "maxLength": 100 },
+        "age": { "type": "integer" },
+        "gender": { "type": "string", "enum": ["female", "male", "other"] },
+        "occupation": {
+          "type": "string",
+          "enum": ["farmer", "landless_agri_worker", "student", "artisan_worker", "homemaker", "salaried_private", "senior_retired", "unemployed"]
+        },
+        "residence": { "type": "string", "enum": ["rural", "urban"] },
+        "incomeBracket": { "type": "string", "enum": ["below_1l", "1l_to_2_5l", "2_5l_to_5l", "above_5l"] },
+        "socialCategory": { "type": "string", "enum": ["general", "obc_sebc", "sc", "st", "minority"] },
+        "hasRationCardOrBpl": { "type": "boolean" },
+        "ownsAgriculturalLand": { "type": "boolean" },
+        "isIncomeTaxPayer": { "type": "boolean" },
+        "flaggedSchemeIds": { "type": "array", "description": "Bounded list of up to 20 welfare scheme IDs flagged by the user." },
+        "matchedSchemeIds": { "type": "array", "description": "Bounded list of up to 20 likely-eligible matched scheme IDs." },
+        "readyDocumentIds": { "type": "array", "description": "Bounded list of up to 30 checked document IDs." },
+        "preferredChannel": { "type": "string", "enum": ["PHONE_CALL", "WHATSAPP", "CSC_VISIT"] },
+        "status": { "type": "string", "enum": ["FLAGGED_FOR_REVIEW", "ELIGIBILITY_MATCHED", "ASSISTANCE_SCHEDULED", "COMPLETED"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "flaggedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "teacherId", "referenceCode", "applicantName", "phone", "district", "blockOrTown",
+        "age", "gender", "occupation", "residence", "incomeBracket", "socialCategory",
+        "hasRationCardOrBpl", "ownsAgriculturalLand", "isIncomeTaxPayer",
+        "flaggedSchemeIds", "matchedSchemeIds", "readyDocumentIds",
+        "preferredChannel", "status", "notes", "flaggedAt", "createdAt", "updatedAt"
+      ]
+    },
+    "CareerUserProfile": {
+      "title": "CareerUserProfile",
+      "description": "User career profile storing educational qualifications, skills, certifications, location/sector preferences, and real-time job alert settings.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "age": { "type": "integer" },
+        "socialCategory": { "type": "string", "enum": ["general", "obc_sebc", "sc", "st", "ews", "pwd"] },
+        "district": { "type": "string", "maxLength": 80 },
+        "educationLevel": {
+          "type": "string",
+          "enum": ["10th", "12th", "diploma_iti", "graduate", "btech_be", "bed_teaching", "postgraduate", "medical_nursing"]
+        },
+        "stream": { "type": "string", "maxLength": 100 },
+        "percentageOrCgpa": { "type": "string", "maxLength": 24 },
+        "experienceYears": { "type": "integer" },
+        "skills": { "type": "array", "description": "Bounded list of up to 25 career skills." },
+        "certifications": { "type": "array", "description": "Bounded list of up to 15 certifications." },
+        "sectorPreference": { "type": "string", "enum": ["both", "government", "private"] },
+        "preferredWorkModes": { "type": "array", "description": "Bounded list of up to 3 work modes." },
+        "preferredLocations": { "type": "array", "description": "Bounded list of up to 15 preferred locations." },
+        "preferredDomains": { "type": "array", "description": "Bounded list of up to 12 preferred domains." },
+        "minSalaryMonthly": { "type": "integer" },
+        "minMatchAlertScore": { "type": "integer" },
+        "realtimeAlertsEnabled": { "type": "boolean" },
+        "browserPushEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "teacherId", "fullName", "age", "socialCategory", "district", "educationLevel",
+        "stream", "percentageOrCgpa", "experienceYears", "skills", "certifications",
+        "sectorPreference", "preferredWorkModes", "preferredLocations", "preferredDomains",
+        "minSalaryMonthly", "minMatchAlertScore", "realtimeAlertsEnabled", "browserPushEnabled",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "CareerSavedApplication": {
+      "title": "CareerSavedApplication",
+      "description": "Bookmarked or tracked government/private vacancy application with status and preparation notes.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "jobTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "organization": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sector": { "type": "string", "enum": ["government", "private"] },
+        "location": { "type": "string", "maxLength": 100 },
+        "applyUrl": { "type": "string", "maxLength": 500 },
+        "matchScore": { "type": "integer" },
+        "status": { "type": "string", "enum": ["SAVED", "APPLIED", "INTERVIEW", "OFFER", "ARCHIVED"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "savedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "teacherId", "jobId", "jobTitle", "organization", "sector", "location",
+        "applyUrl", "matchScore", "status", "notes", "savedAt", "createdAt", "updatedAt"
+      ]
+    },
+    "CareerMatchNotification": {
+      "title": "CareerMatchNotification",
+      "description": "Real-time vacancy match alert pushed to the user's Career & Opportunity dashboard.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "jobTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "organization": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sector": { "type": "string", "enum": ["government", "private"] },
+        "location": { "type": "string", "maxLength": 100 },
+        "matchScore": { "type": "integer" },
+        "matchSummary": { "type": "string", "maxLength": 280 },
+        "sourceName": { "type": "string", "maxLength": 100 },
+        "applyUrl": { "type": "string", "maxLength": 500 },
+        "read": { "type": "boolean" },
+        "dismissed": { "type": "boolean" },
+        "pushedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "teacherId", "jobId", "jobTitle", "organization", "sector", "location",
+        "matchScore", "matchSummary", "sourceName", "applyUrl", "read", "dismissed",
+        "pushedAt", "createdAt", "updatedAt"
+      ]
+    },
+    "CivicIssueReport": {
+      "title": "CivicIssueReport",
+      "description": "Citizen-submitted geo-tagged civic grievance routed to Municipal Corporations, Gram Panchayats, or Utility Boards with real-time status tracking.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trackingCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "category": {
+          "type": "string",
+          "enum": ["sanitation", "roads", "streetlights", "water_supply", "drainage", "public_safety"]
+        },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "localityType": { "type": "string", "enum": ["urban_municipal", "rural_panchayat"] },
+        "district": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "wardOrPanchayat": { "type": "string", "maxLength": 100 },
+        "landmark": { "type": "string", "maxLength": 120 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "photoUrl": { "type": "string", "maxLength": 180 },
+        "authorityId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorityName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorityType": {
+          "type": "string",
+          "enum": ["MUNICIPAL_CORPORATION", "GRAM_PANCHAYAT", "UTILITY_BOARD"]
+        },
+        "department": { "type": "string", "maxLength": 140 },
+        "dispatchReceiptId": { "type": "string", "maxLength": 40 },
+        "status": {
+          "type": "string",
+          "enum": ["SUBMITTED", "ROUTED", "ACKNOWLEDGED", "CREW_DISPATCHED", "IN_PROGRESS", "RESOLVED"]
+        },
+        "assignedCrew": { "type": "string", "maxLength": 100 },
+        "citizenConfirmedResolution": { "type": "boolean" },
+        "escalationCount": { "type": "integer" },
+        "timelineNotes": { "type": "array", "description": "Bounded list of up to 15 compact status progress entries." },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "teacherId", "trackingCode", "category", "severity", "title", "description",
+        "localityType", "district", "wardOrPanchayat", "landmark", "latitude", "longitude",
+        "photoUrl", "authorityId", "authorityName", "authorityType", "department",
+        "dispatchReceiptId", "status", "assignedCrew", "citizenConfirmedResolution",
+        "escalationCount", "timelineNotes", "submittedAt", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1088,6 +1584,50 @@
     "/teachers/{teacherId}/kaushalReviews/{reviewId}": {
       "schema": { "$ref": "#/entities/KaushalReview" },
       "description": "Immutable verified customer ratings and reviews for skilled professionals."
+    },
+    "/teachers/{teacherId}/subjectiveEvaluations/{evalId}": {
+      "schema": { "$ref": "#/entities/SubjectiveEvaluation" },
+      "description": "Synced subjective paper marks and per-question improvement feedback linked to the teacher's shared Class & Student roster (student sheet images auto-deleted on sync)."
+    },
+    "/teachers/{teacherId}/registerScanLogs/{logId}": {
+      "schema": { "$ref": "#/entities/RegisterScanLog" },
+      "description": "Scanned attendance register periodic test scores and homework completion logs mapped directly to shared student profiles."
+    },
+    "/teachers/{teacherId}/interventionActions/{actionId}": {
+      "schema": { "$ref": "#/entities/InterventionActionPlan" },
+      "description": "Early Intervention student support plans, parent outreach logs, and follow-up resolution states."
+    },
+    "/teachers/{teacherId}/homeworkChecklists/{checklistId}": {
+      "schema": { "$ref": "#/entities/HomeworkChecklistRecord" },
+      "description": "Chapter-tagged homework submission checklists mapped to shared class rosters."
+    },
+    "/teachers/{teacherId}/assessmentTopicTags/{tagId}": {
+      "schema": { "$ref": "#/entities/AssessmentTopicTag" },
+      "description": "Chapter and topic metadata tags mapping OMR, Subjective, Periodic, and Annual assessments to syllabus learning gaps."
+    },
+    "/teachers/{teacherId}/parentAlertLogs/{alertId}": {
+      "schema": { "$ref": "#/entities/ParentAlertLog" },
+      "description": "SMS and WhatsApp parent alert dispatch logs with sender identification, manual overrides, and delivery status tracking."
+    },
+    "/teachers/{teacherId}/schemeInquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/SchemeHelpdeskInquiry" },
+      "description": "Assisted Government Scheme Helpdesk citizen profile flags, eligibility matches, and document readiness checklists."
+    },
+    "/teachers/{teacherId}/careerProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/CareerUserProfile" },
+      "description": "User Career & Opportunity qualifications, skills, certifications, and matching preferences."
+    },
+    "/teachers/{teacherId}/careerApplications/{appId}": {
+      "schema": { "$ref": "#/entities/CareerSavedApplication" },
+      "description": "Saved and tracked government/private job vacancy applications."
+    },
+    "/teachers/{teacherId}/careerNotifications/{notifId}": {
+      "schema": { "$ref": "#/entities/CareerMatchNotification" },
+      "description": "Real-time vacancy match notifications pushed to the user's dashboard."
+    },
+    "/teachers/{teacherId}/civicReports/{reportId}": {
+      "schema": { "$ref": "#/entities/CivicIssueReport" },
+      "description": "Citizen geo-tagged civic grievance reports with routed authority metadata and real-time progress tracking."
     },
     "/studyLibraryResources/{resourceId}": {
       "schema": { "$ref": "#/entities/StudyLibraryResource" },

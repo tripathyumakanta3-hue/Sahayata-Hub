@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import type { Language } from '../types';
 import { ReadAloudButton } from '../components/ReadAloudButton';
+import { SubTabGrid } from '../components/SubTabGrid';
 import { HealthLockerTab } from '../components/swasthya/HealthLockerTab';
 import { SymptomCheckerTab } from '../components/swasthya/SymptomCheckerTab';
 import {
@@ -732,73 +733,59 @@ export function Swasthya({ lang }: SwasthyaProps) {
           </div>
         </div>
 
-        {/* 5 Primary Native Sub-Tabs */}
-        <div
-          role="tablist"
-          aria-label="Swasthya sections"
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5"
-        >
-          {(
-            [
-              {
-                id: 'meds',
-                icon: Pill,
-                label: isOr ? 'ଔଷଧ ଓ ଆଲାର୍ମ ସୂଚୀ' : 'Medication Scheduler',
-              },
-              {
-                id: 'activity',
-                icon: Activity,
-                label: isOr ? 'ଜଳ ଓ ପାଦ ଟ୍ରାକର୍' : 'Daily Activity Tracker',
-              },
-              {
-                id: 'symptom',
-                icon: Stethoscope,
-                label: isOr ? 'AI ଲକ୍ଷଣ ଯାଞ୍ଚ (Symptom Checker)' : 'AI Symptom Checker',
-              },
-              {
-                id: 'locker',
-                icon: FolderLock,
-                label: isOr ? 'ସ୍ୱାସ୍ଥ୍ୟ ଲକର୍ (Health Locker)' : 'Health Locker',
-              },
-              {
-                id: 'emergency',
-                icon: ShieldAlert,
-                label: isOr ? 'ଜରୁରୀକାଳୀନ ସେବା ଓ ID' : 'Emergency Care Directory',
-              },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setActiveTab(tab.id)}
-                className={`app-tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer min-h-[48px] border ${
-                  active
-                    ? 'bg-rose-800 text-white border-rose-900 shadow-md shadow-rose-950/15'
-                    : 'bg-white text-slate-800 border-slate-200/90 shadow-2xs hover:bg-slate-50'
-                }`}
-              >
-                <span
-                  className={`w-7 h-7 rounded-xl inline-flex items-center justify-center shrink-0 ${
-                    active ? 'bg-rose-600 text-white' : 'bg-rose-50 text-rose-700'
-                  }`}
-                >
-                  <Icon
-                    className="w-4 h-4 shrink-0"
-                    strokeWidth={2.3}
-                    fill="currentColor"
-                    fillOpacity={0.2}
-                  />
-                </span>
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {/* 5 Primary Sub-Tabs in Structured Simultaneous Grid */}
+        <SubTabGrid
+          activeId={activeTab}
+          onSelect={setActiveTab}
+          ariaLabel="Swasthya sections"
+          items={[
+            {
+              id: 'meds',
+              icon: Pill,
+              label: isOr ? 'ଔଷଧ ଓ ଆଲାର୍ମ' : 'Medication Scheduler',
+              subtitle: isOr ? 'ଡୋଜ୍ ଓ ରିମାଇଣ୍ଡର୍' : 'Doses & alarm reminders',
+              iconBg: 'bg-rose-600 text-white',
+              activeCardClass:
+                'bg-rose-900 text-white border-rose-950 shadow-md shadow-rose-950/15',
+            },
+            {
+              id: 'activity',
+              icon: Activity,
+              label: isOr ? 'ଜଳ ଓ ପାଦ ଟ୍ରାକର୍' : 'Daily Activity Tracker',
+              subtitle: isOr ? 'ପାଣି ଓ ପେଡୋମିଟର୍' : 'Water & step counter',
+              iconBg: 'bg-emerald-600 text-white',
+              activeCardClass:
+                'bg-emerald-900 text-white border-emerald-950 shadow-md shadow-emerald-950/15',
+            },
+            {
+              id: 'symptom',
+              icon: Stethoscope,
+              label: isOr ? 'AI ଲକ୍ଷଣ ଯାଞ୍ଚ' : 'AI Symptom Checker',
+              subtitle: isOr ? 'ପ୍ରାଥମିକ ସ୍ୱାସ୍ଥ୍ୟ ପରାମର୍ଶ' : 'Triage & home guidance',
+              iconBg: 'bg-indigo-600 text-white',
+              activeCardClass:
+                'bg-indigo-900 text-white border-indigo-950 shadow-md shadow-indigo-950/15',
+            },
+            {
+              id: 'locker',
+              icon: FolderLock,
+              label: isOr ? 'ସ୍ୱାସ୍ଥ୍ୟ ଲକର୍' : 'Health Locker',
+              subtitle: isOr ? 'ରିପୋର୍ଟ ଓ ପ୍ରେସକ୍ରିପସନ୍' : 'Prescriptions & records',
+              iconBg: 'bg-teal-600 text-white',
+              activeCardClass:
+                'bg-teal-900 text-white border-teal-950 shadow-md shadow-teal-950/15',
+            },
+            {
+              id: 'emergency',
+              icon: ShieldAlert,
+              label: isOr ? 'ଜରୁରୀକାଳୀନ ସେବା' : 'Emergency Care',
+              subtitle: isOr ? 'SOS କଲ୍ ଓ ମେଡିକାଲ୍ ID' : 'SOS contacts & Medical ID',
+              iconBg: 'bg-amber-600 text-white',
+              activeCardClass:
+                'bg-slate-950 text-white border-slate-950 shadow-md shadow-slate-950/20',
+            },
+          ]}
+        />
       </div>
 
       {/* LIVE MEDICATION ALARM BANNER (HIGH-CONTRAST ACTIONABLE ALERT) */}

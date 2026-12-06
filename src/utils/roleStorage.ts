@@ -2,7 +2,7 @@ import type { ModuleId, UserRoleId } from '../types';
 
 const ROLE_STORAGE_KEY = 'sahayata_hub_user_role_v1';
 
-const VALID_ROLES: readonly UserRoleId[] = ['farmer', 'learner', 'elder', 'all'];
+const VALID_ROLES: readonly UserRoleId[] = ['citizen', 'farmer', 'learner', 'elder', 'all'];
 
 export function loadSavedUserRole(): UserRoleId | null {
   try {
@@ -35,13 +35,16 @@ export function clearSavedUserRole(): void {
 
 /**
  * Maps each user profile role to its dedicated landing module:
- * - 'farmer'  -> 'krishi'   (Krishi Mitra Hub including Bazaar & Seva Marketplace)
+ * - 'citizen' -> 'helpdesk' (Unified HELPDESK: Kaushal, Rojgar Seba, Civic, Career & Schemes)
+ * - 'farmer'  -> 'krishi'   (Krishi Mitra Hub including Mandi Price & Crop Monitor)
  * - 'learner' -> 'learner'  (Learner Hub for Teachers & Students)
  * - 'elder'   -> 'swasthya' (Swasthya Offline Health, Alarms & Emergency Care)
- * - 'all'     -> 'home'     (Main Dashboard with all 9 modules)
+ * - 'all'     -> 'home'     (Main Dashboard with all modules)
  */
 export function getDefaultModuleForRole(role: UserRoleId): ModuleId {
   switch (role) {
+    case 'citizen':
+      return 'helpdesk';
     case 'farmer':
       return 'krishi';
     case 'learner':
@@ -57,6 +60,8 @@ export function getDefaultModuleForRole(role: UserRoleId): ModuleId {
 export function getRoleDisplayLabel(role: UserRoleId, lang: 'en' | 'or'): string {
   if (lang === 'or') {
     switch (role) {
+      case 'citizen':
+        return 'ନାଗରିକ (Citizens)';
       case 'farmer':
         return 'ଚାଷୀ (Farmer)';
       case 'learner':
@@ -68,6 +73,8 @@ export function getRoleDisplayLabel(role: UserRoleId, lang: 'en' | 'or'): string
     }
   }
   switch (role) {
+    case 'citizen':
+      return 'Citizens';
     case 'farmer':
       return 'Farmer';
     case 'learner':

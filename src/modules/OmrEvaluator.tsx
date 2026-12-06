@@ -60,6 +60,7 @@ import {
 } from '../components/omr/OmrMandatoryReviewScreen';
 import { ReadAloudButton } from '../components/ReadAloudButton';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
+import { useSharedClassRosters } from '../contexts/SharedClassRosterContext';
 import { exportOmrBatchToExcel } from '../utils/learnerExports';
 import { renderSyntheticOmrSheetDataUrl } from '../utils/omrLayout';
 import {
@@ -76,15 +77,11 @@ import {
   type StrictMarkedChoice,
 } from '../utils/omrGradingEngine';
 import {
-  buildDefaultClassRosters,
   clampRollDigits,
-  fetchPersistedClassRosters,
   formatClassSectionLabel,
   formatRollDigits,
   loadLocalClassRosters,
   lookupStudentInRosters,
-  saveLocalClassRosters,
-  syncClassRostersToServer,
 } from '../utils/omrRosterStore';
 import {
   OMR_QUESTION_PRESETS,
@@ -101,15 +98,18 @@ import {
   serializeAnswerKeyMap,
 } from '../utils/omrExamStore';
 import {
+  deletePersistedOmrMasterImage,
+  loadPersistedOmrMasterImage,
+  savePersistedOmrMasterImage,
+} from '../utils/subjectiveAnswerKeyStore';
+import {
   clearAllOmrResultsFromFirestore,
   deleteOmrExamFromFirestore,
   deleteOmrResultFromFirestore,
   saveOmrExamToFirestore,
   saveOmrResultToFirestore,
-  subscribeTeacherClassesWithStudents,
   subscribeTeacherExams,
   subscribeTeacherOmrResults,
-  syncTeacherClassesDiffToFirestore,
   updateOmrExamInFirestore,
   updateOmrResultMetaInFirestore,
   updateOmrResultScoreInFirestore,
@@ -217,8 +217,20 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
   const masterFileInputRef = useRef<HTMLInputElement | null>(null);
   const studentFileInputRef = useRef<HTMLInputElement | null>(null);
   const demoStudentIdxRef = useRef<number>(0);
-  const prevCloudRostersRef = useRef<OmrClassSection[]>([]);
   const metaSyncTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingCleanupJobIdRef = useRef<string | null>(null);
+
+  // Shared Class & Student Database (linked across both OMR & Subjective evaluation)
+  const {
+    rosters,
+    activeClassId,
+    setActiveClassId,
+    updateRosters,
+    importLocalRostersToCloud,
+    cloudClassesLoaded,
+    cloudFromCache: sharedRosterFromCache,
+    cloudSyncError: sharedRosterSyncError,
+  } = useSharedClassRosters();
 
   // 5-Sub-Tab OMR Scanner Interface: Exams | Scan Sheet | Master Key | Manage Classes | Results
   const [workspaceTab, setWorkspaceTab] = useState<
@@ -238,8 +250,6 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
     setCode?: OmrSetCode;
   } | null>(null);
 
-  // Class & Section Rosters + Configurable Roll Number Digits (2–5)
-  const [rosters, setRosters] = useState<OmrClassSection[]>(() => loadLocalClassRosters());
   const [exams, setExams] = useState<OmrExam[]>(() =>
     loadLocalOmrExams(loadLocalClassRosters())
   );
@@ -248,12 +258,6 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
   );
   const [activeSetCode, setActiveSetCode] = useState<OmrSetCode>(
     () => loadLocalOmrExams(loadLocalClassRosters())[0]?.activeSetCode ?? 'A'
-  );
-  const [activeClassId, setActiveClassId] = useState<string>(
-    () =>
-      loadLocalOmrExams(loadLocalClassRosters())[0]?.classSectionId ||
-      loadLocalClassRosters()[0]?.id ||
-      ''
   );
   const [rollDigits, setRollDigits] = useState<RollDigitCount>(
     () =>
@@ -264,10 +268,13 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
   const [resultsFilterMode, setResultsFilterMode] = useState<'ACTIVE_EXAM' | 'ALL'>('ACTIVE_EXAM');
 
   // Cloud Firestore Sync UI state (Spark Plan only: Firestore + Auth + Offline Persistence)
-  const [cloudClassesLoaded, setCloudClassesLoaded] = useState(false);
-  const [cloudFromCache, setCloudFromCache] = useState(false);
-  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [omrCloudFromCache, setOmrCloudFromCache] = useState(false);
+  const [omrCloudSyncError, setOmrCloudSyncError] = useState<string | null>(null);
   const [syncingStarterOrLocal, setSyncingStarterOrLocal] = useState(false);
+
+  const cloudFromCache = sharedRosterFromCache || omrCloudFromCache;
+  const cloudSyncError = omrCloudSyncError || sharedRosterSyncError;
+  const setCloudSyncError = setOmrCloudSyncError;
 
   const activeExam = useMemo(
     () => exams.find((e) => e.id === activeExamId) ?? exams[0] ?? null,
@@ -523,62 +530,45 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
     };
   }, []);
 
-  // Load local/server rosters when signed out; switch to real-time Firestore listeners when signed in
+  // Keep rollDigits aligned when the shared activeClass changes
+  useEffect(() => {
+    if (activeClass) {
+      setRollDigits(clampRollDigits(activeClass.rollDigits));
+    }
+  }, [activeClass]);
+
+  // Restore locally persisted Master Key sheet image for the active exam & set
+  useEffect(() => {
+    const persisted = loadPersistedOmrMasterImage(activeExamId, activeSetCode);
+    if (persisted) {
+      setMasterImage(persisted.dataUrl);
+      setMasterFileName(persisted.fileName);
+    } else {
+      setMasterImage(null);
+      setMasterFileName(null);
+    }
+  }, [activeExamId, activeSetCode]);
+
+  // Subscribe to Firestore Exams & OMR Results when signed in (rosters come from SharedClassRosterContext)
   useEffect(() => {
     if (!authReady) return;
 
     if (!user) {
-      setCloudClassesLoaded(false);
-      setCloudFromCache(false);
-      setCloudSyncError(null);
-      prevCloudRostersRef.current = [];
-      let cancelled = false;
-      void fetchPersistedClassRosters().then((loaded) => {
-        if (!cancelled && loaded.length > 0) {
-          setRosters(loaded);
-          setActiveClassId((prev) =>
-            prev && loaded.some((c) => c.id === prev) ? prev : loaded[0].id
-          );
-        }
-      });
+      setOmrCloudFromCache(false);
+      setOmrCloudSyncError(null);
       setBatchRecords(loadBatchFromStorage());
-      return () => {
-        cancelled = true;
-      };
+      return;
     }
 
     if (!profileReady) return;
 
-    setCloudSyncError(null);
+    setOmrCloudSyncError(null);
     const teacherId = user.uid;
-
-    const unsubClasses = subscribeTeacherClassesWithStudents(
-      teacherId,
-      (cloudClasses, fromCache) => {
-        prevCloudRostersRef.current = cloudClasses;
-        setRosters(cloudClasses);
-        setCloudClassesLoaded(true);
-        setCloudFromCache(fromCache);
-        if (cloudClasses.length > 0) {
-          saveLocalClassRosters(cloudClasses);
-          setActiveClassId((prev) => {
-            if (prev === '') return '';
-            if (cloudClasses.some((c) => c.id === prev)) return prev;
-            const first = cloudClasses[0];
-            setRollDigits(first.rollDigits);
-            return first.id;
-          });
-        }
-      },
-      (err) => {
-        setCloudSyncError(err.message);
-      }
-    );
 
     const unsubExams = subscribeTeacherExams(
       teacherId,
       (cloudExams, fromCache) => {
-        setCloudFromCache((prev) => prev || fromCache);
+        setOmrCloudFromCache((prev) => prev || fromCache);
         if (cloudExams.length > 0) {
           setExams(cloudExams);
           saveLocalOmrExams(cloudExams);
@@ -597,7 +587,7 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
         }
       },
       (err) => {
-        setCloudSyncError(err.message);
+        setOmrCloudSyncError(err.message);
       }
     );
 
@@ -605,7 +595,7 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
       teacherId,
       (cloudRecords, fromCache) => {
         setBatchRecords(cloudRecords);
-        setCloudFromCache((prev) => prev || fromCache);
+        setOmrCloudFromCache((prev) => prev || fromCache);
         setActiveRecordId((currId) => {
           if (!currId) return currId;
           const match = cloudRecords.find((r) => r.id === currId);
@@ -616,12 +606,11 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
         });
       },
       (err) => {
-        setCloudSyncError(err.message);
+        setOmrCloudSyncError(err.message);
       }
     );
 
     return () => {
-      unsubClasses();
       unsubExams();
       unsubResults();
     };
@@ -657,35 +646,17 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
   };
 
   const handleUpdateRosters = (nextRosters: OmrClassSection[]) => {
-    const prevSnapshot = user ? prevCloudRostersRef.current : rosters;
-    setRosters(nextRosters);
-    saveLocalClassRosters(nextRosters);
-    setCloudSyncError(null);
-
-    if (user && profileReady) {
-      prevCloudRostersRef.current = nextRosters;
-      void syncTeacherClassesDiffToFirestore(user.uid, prevSnapshot, nextRosters).catch((err) => {
-        setCloudSyncError(err instanceof Error ? err.message : 'Failed to sync classes to cloud.');
-      });
-    } else {
-      void syncClassRostersToServer(nextRosters);
-    }
+    updateRosters(nextRosters);
   };
 
   const handleLoadStarterClassesToCloud = async () => {
     if (!user || !profileReady) return;
     setSyncingStarterOrLocal(true);
-    setCloudSyncError(null);
+    setOmrCloudSyncError(null);
     try {
-      const localCached = loadLocalClassRosters();
-      const toUpload = localCached.length > 0 ? localCached : buildDefaultClassRosters();
-      const prevSnapshot = prevCloudRostersRef.current;
-      prevCloudRostersRef.current = toUpload;
-      setRosters(toUpload);
-      await syncTeacherClassesDiffToFirestore(user.uid, prevSnapshot, toUpload);
-      if (toUpload[0]) {
-        setActiveClassId(toUpload[0].id);
-        setRollDigits(toUpload[0].rollDigits);
+      const uploaded = await importLocalRostersToCloud();
+      if (uploaded[0]) {
+        setRollDigits(uploaded[0].rollDigits);
       }
 
       // Also upload any locally scanned guest OMR results if cloud results are empty
@@ -696,7 +667,9 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
         );
       }
     } catch (err) {
-      setCloudSyncError(err instanceof Error ? err.message : 'Failed to import classes to cloud.');
+      setOmrCloudSyncError(
+        err instanceof Error ? err.message : 'Failed to import classes to cloud.'
+      );
     } finally {
       setSyncingStarterOrLocal(false);
     }
@@ -1144,14 +1117,33 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
     setReTallyNotice(null);
     setPendingMandatoryReview(null);
 
-    if (user && profileReady) {
-      void saveOmrResultToFirestore(user.uid, newRecord, activeExam?.name || examTitle).catch((err) => {
-        setCloudSyncError(err instanceof Error ? err.message : 'Failed to save OMR scan to cloud.');
-      });
-    }
+    const syncAndCleanup = async () => {
+      if (user && profileReady) {
+        try {
+          await saveOmrResultToFirestore(user.uid, newRecord, activeExam?.name || examTitle);
+        } catch (err) {
+          setCloudSyncError(err instanceof Error ? err.message : 'Failed to save OMR scan to cloud.');
+        }
+      }
+      const cleanupJobId = pendingCleanupJobIdRef.current;
+      pendingCleanupJobIdRef.current = null;
+      if (cleanupJobId) {
+        void fetch('/api/teacher/cleanup-student-copy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cleanupJobId }),
+        }).catch(() => {
+          // Server already purged copy in finally block
+        });
+      }
+    };
+    void syncAndCleanup();
 
     setStudentName('');
     setRollNumber('');
+    // Clear evaluated student sheet copy from client memory right after marks are synced
+    setStudentImage(null);
+    setStudentFileName(null);
 
     if (params.jumpToResults) {
       setLastAutoScoredNotice(null);
@@ -1286,8 +1278,12 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
             lang,
           }),
         });
-        const data = (await resp.json()) as OmrResult & { error?: string };
+        const data = (await resp.json()) as OmrResult & {
+          error?: string;
+          cleanupJobId?: string;
+        };
         if (!resp.ok) throw new Error(data.error || 'OMR evaluation failed.');
+        pendingCleanupJobIdRef.current = data.cleanupJobId ?? null;
 
         aiDetectedRoll = data.detectedRollNumber ? String(data.detectedRollNumber).trim() : null;
         aiDetectedClassSection = data.detectedClassSection
@@ -1539,6 +1535,11 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
     if (viewfinderTarget === 'master') {
       setMasterImage(payload.imageDataUrl);
       setMasterFileName(payload.fileName);
+      savePersistedOmrMasterImage(activeExamId, activeSetCode, {
+        dataUrl: payload.imageDataUrl,
+        fileName: payload.fileName,
+        savedAt: new Date().toISOString(),
+      });
       setMasterError(null);
       void handleScanMasterKey({
         imageOverride: payload.imageDataUrl,
@@ -1568,6 +1569,11 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
       if (target === 'master') {
         setMasterImage(reader.result);
         setMasterFileName(file.name);
+        savePersistedOmrMasterImage(activeExamId, activeSetCode, {
+          dataUrl: reader.result,
+          fileName: file.name,
+          savedAt: new Date().toISOString(),
+        });
         setMasterResult(null);
         setMasterOpticalMeta(null);
         setMasterError(null);
@@ -2689,20 +2695,31 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
                     <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-medium text-slate-600 truncate">
-                          {masterFileName || 'master-omr-sheet.jpg'}
+                          {masterFileName || 'master-omr-sheet.jpg'}{' '}
+                          <span className="text-[10px] font-semibold text-emerald-700">
+                            ({isOr ? 'ଲୋକାଲ୍ ସେଭ୍' : 'Saved Locally'})
+                          </span>
                         </span>
                         <button
                           type="button"
                           onClick={() => {
+                            deletePersistedOmrMasterImage(activeExamId, activeSetCode);
                             setMasterImage(null);
                             setMasterFileName(null);
                             setMasterResult(null);
                             setMasterOpticalMeta(null);
+                            applyAnswerKeyString(
+                              '',
+                              isOr
+                                ? `ସେଟ୍ ${activeSetCode} ମାଷ୍ଟର କି ଡିଲିଟ୍ କରାଗଲା`
+                                : `Deleted Set ${activeSetCode} Master Answer Key`
+                            );
                           }}
-                          aria-label="Clear master sheet preview"
-                          className="text-slate-500 hover:text-red-700 p-1 cursor-pointer"
+                          aria-label="Delete saved master key sheet"
+                          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 cursor-pointer shrink-0"
                         >
-                          <X className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{isOr ? 'Key ଡିଲିଟ୍' : 'Delete Saved Key'}</span>
                         </button>
                       </div>
                       <img
@@ -2890,6 +2907,28 @@ export function OmrEvaluator({ lang }: OmrEvaluatorProps) {
                   >
                     {isOr ? `${questionCount}Q ନମୁନା ଭରନ୍ତୁ` : `Fill ${questionCount}Q Sample`}
                   </button>
+                  {(answerKey.trim().length > 0 || Boolean(masterImage)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        deletePersistedOmrMasterImage(activeExamId, activeSetCode);
+                        setMasterImage(null);
+                        setMasterFileName(null);
+                        setMasterResult(null);
+                        setMasterOpticalMeta(null);
+                        applyAnswerKeyString(
+                          '',
+                          isOr
+                            ? `ସେଟ୍ ${activeSetCode} ଉତ୍ତର ସୂଚୀ ଡିଲିଟ୍ କରାଗଲା`
+                            : `Deleted Set ${activeSetCode} Answer Key from local storage`
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 hover:underline cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{isOr ? 'Key ଡିଲିଟ୍' : 'Delete Key'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowKeyGrid((v) => !v)}

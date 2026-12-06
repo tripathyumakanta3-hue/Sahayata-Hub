@@ -5,12 +5,11 @@ import {
   Eye,
   CloudSunRain,
   Hand,
-  Tractor,
-  Calculator,
+  Wallet,
   HeartPulse,
   AlarmClock,
   Car,
-  Wrench,
+  Landmark,
   ChevronLeft,
   ChevronRight,
   UserCircle2,
@@ -30,30 +29,75 @@ import { LearnerHub } from './modules/LearnerHub';
 import { SmartVision } from './modules/SmartVision';
 import { WeatherAlert } from './modules/WeatherAlert';
 import { SignBridge } from './modules/SignBridge';
-import { SmartCalculatorHub } from './modules/SmartCalculatorHub';
+import { FinanceCalculatorsHub } from './modules/FinanceCalculatorsHub';
 import { Swasthya } from './modules/Swasthya';
 import { SmartRoutine } from './modules/SmartRoutine';
 import { TrafficAiHub } from './modules/TrafficAiHub';
-import { KaushalHub } from './modules/KaushalHub';
+import { HelpdeskHub, type HelpdeskSubTab } from './modules/HelpdeskHub';
 import { OfflineBanner } from './components/OfflineBanner';
-import { PWAInstallButton } from './components/PWAInstallButton';
+import { HomeHeroCarousel } from './components/HomeHeroCarousel';
 import { VoiceCommandBar } from './components/VoiceCommandBar';
 import { RoleLandingScreen } from './components/RoleLandingScreen';
 import { BrandSplashScreen } from './components/BrandSplashScreen';
 import { AppBottomNav } from './components/AppBottomNav';
 import { AppMoreSheet } from './components/AppMoreSheet';
+import { SmartBellProvider } from './context/SmartBellContext';
+import { SmartBellStatusBar } from './components/SmartBellStatusBar';
+import { SmartRoutineProvider } from './context/SmartRoutineContext';
+import { GlobalRoutineAlertBanner } from './components/GlobalRoutineAlertBanner';
+import { CareerOpportunityProvider } from './context/CareerOpportunityContext';
+import { CareerRealtimeToast } from './components/career/CareerRealtimeToast';
+import { CivicIssuesProvider } from './context/CivicIssuesContext';
+import { CivicStatusToast } from './components/civic/CivicStatusToast';
 
-const ROLE_SWITCH_OPTIONS: UserRoleId[] = ['farmer', 'learner', 'elder', 'all'];
+const ROLE_SWITCH_OPTIONS: UserRoleId[] = ['citizen', 'farmer', 'learner', 'elder', 'all'];
 
-export default function App() {
-  const [lang, setLang] = useState<Language>('en');
+function isHelpdeskSubTab(id: string | null): id is HelpdeskSubTab {
+  return (
+    id === 'kaushal' ||
+    id === 'rojgar' ||
+    id === 'civic' ||
+    id === 'career' ||
+    id === 'schemes'
+  );
+}
+
+function AppContent({
+  lang,
+  setLang,
+}: {
+  lang: Language;
+  setLang: (next: Language) => void;
+}) {
   const [userRole, setUserRole] = useState<UserRoleId | null>(() => loadSavedUserRole());
-  const [showRoleLanding, setShowRoleLanding] = useState<boolean>(() => loadSavedUserRole() === null);
+  const [helpdeskSubTab, setHelpdeskSubTab] = useState<HelpdeskSubTab>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get('module');
+    return isHelpdeskSubTab(requested) ? requested : 'kaushal';
+  });
+  const [showRoleLanding, setShowRoleLanding] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get('module');
+    if (
+      requested === 'routine' ||
+      requested === 'helpdesk' ||
+      isHelpdeskSubTab(requested)
+    ) {
+      return false;
+    }
+    return loadSavedUserRole() === null;
+  });
   const [activeModule, setActiveModule] = useState<ModuleId>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get('module');
+    if (requested === 'routine') return 'routine';
+    if (requested === 'helpdesk' || isHelpdeskSubTab(requested)) return 'helpdesk';
     const saved = loadSavedUserRole();
     return saved ? getDefaultModuleForRole(saved) : 'home';
   });
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [careerFocusJobId, setCareerFocusJobId] = useState<string | null>(null);
+  const [civicFocusReportId, setCivicFocusReportId] = useState<string | null>(null);
 
   const t = TRANSLATIONS[lang];
 
@@ -61,11 +105,40 @@ export default function App() {
     document.documentElement.lang = lang === 'or' ? 'or' : 'en';
   }, [lang]);
 
+  useEffect(() => {
+    const handleOpenRoutine = () => {
+      setShowRoleLanding(false);
+      setMoreSheetOpen(false);
+      setActiveModule('routine');
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    };
+    window.addEventListener('sahayata-open-routine', handleOpenRoutine);
+    return () => window.removeEventListener('sahayata-open-routine', handleOpenRoutine);
+  }, []);
+
   const navigateTo = (moduleId: ModuleId) => {
     stopSpeaking();
     setShowRoleLanding(false);
     setMoreSheetOpen(false);
-    setActiveModule(moduleId);
+    if (isHelpdeskSubTab(moduleId)) {
+      setHelpdeskSubTab(moduleId);
+      setActiveModule('helpdesk');
+    } else {
+      setActiveModule(moduleId);
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
+  const openSmartBellScheduler = () => {
+    try {
+      sessionStorage.setItem('sahayata_open_smart_bell', '1');
+    } catch {
+      // Ignore
+    }
+    setShowRoleLanding(false);
+    setMoreSheetOpen(false);
+    setActiveModule('learner');
+    window.dispatchEvent(new CustomEvent('sahayata-open-smart-bell'));
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   };
 
@@ -93,6 +166,13 @@ export default function App() {
     icon: typeof Sprout;
     iconBg: string;
   }> = [
+    {
+      id: 'helpdesk',
+      title: t.modules.helpdesk.title,
+      subtitle: t.modules.helpdesk.subtitle,
+      icon: Landmark,
+      iconBg: 'bg-teal-800 text-white shadow-teal-950/20',
+    },
     {
       id: 'krishi',
       title: t.modules.krishi.title,
@@ -122,13 +202,6 @@ export default function App() {
       iconBg: 'bg-cyan-700 text-white shadow-cyan-950/20',
     },
     {
-      id: 'kaushal',
-      title: t.modules.kaushal.title,
-      subtitle: t.modules.kaushal.subtitle,
-      icon: Wrench,
-      iconBg: 'bg-amber-800 text-white shadow-amber-950/20',
-    },
-    {
       id: 'weather',
       title: t.modules.weather.title,
       subtitle: t.modules.weather.subtitle,
@@ -146,7 +219,7 @@ export default function App() {
       id: 'calculator',
       title: t.modules.calculator.title,
       subtitle: t.modules.calculator.subtitle,
-      icon: Calculator,
+      icon: Wallet,
       iconBg: 'bg-blue-700 text-white shadow-blue-950/20',
     },
     {
@@ -155,13 +228,6 @@ export default function App() {
       subtitle: t.modules.sign.subtitle,
       icon: Hand,
       iconBg: 'bg-teal-700 text-white shadow-teal-950/20',
-    },
-    {
-      id: 'rojgar',
-      title: t.modules.rojgar.title,
-      subtitle: t.modules.rojgar.subtitle,
-      icon: Tractor,
-      iconBg: 'bg-amber-700 text-white shadow-amber-950/20',
     },
     {
       id: 'routine',
@@ -297,6 +363,12 @@ export default function App() {
       </header>
 
       <div className="no-print print:hidden">
+        <SmartBellStatusBar lang={lang} onOpenScheduler={openSmartBellScheduler} />
+        <GlobalRoutineAlertBanner
+          lang={lang}
+          activeModule={activeModule}
+          onOpenRoutine={() => navigateTo('routine')}
+        />
         <OfflineBanner lang={lang} />
       </div>
 
@@ -305,55 +377,8 @@ export default function App() {
         <div key={activeModule} className="app-view-enter">
           {activeModule === 'home' && (
             <div className="space-y-6">
-              {/* COMPACT NATIVE APP LAUNCHER HERO CARD */}
-              <section className="relative rounded-3xl overflow-hidden bg-slate-950 text-white shadow-[0_12px_32px_-8px_rgba(15,23,42,0.28)]">
-                <img
-                  src="/src/assets/images/hero_rural_odisha_1795049036629.jpg"
-                  alt="Green rice paddy fields in Odisha under golden morning light"
-                  referrerPolicy="no-referrer"
-                  className="absolute inset-0 w-full h-full object-cover opacity-35"
-                />
-                <div className="relative z-10 p-6 sm:p-8 lg:p-10 bg-gradient-to-r from-slate-950/90 via-slate-950/75 to-emerald-950/55 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                  <div className="space-y-2.5 max-w-xl">
-                    <p className="text-xs sm:text-sm font-bold text-emerald-300">
-                      {t.appTagline} ·{' '}
-                      {userRole
-                        ? getRoleDisplayLabel(userRole, lang)
-                        : getRoleDisplayLabel('all', lang)}
-                    </p>
-                    <h1 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-white leading-[1.15]">
-                      {t.hero.heading}
-                    </h1>
-                  </div>
-
-                  {/* High-Contrast Maximized Touch Quick-Action CTAs */}
-                  <div className="flex flex-wrap items-center gap-3 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => navigateTo('krishi')}
-                      className="app-tactile inline-flex items-center gap-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-3.5 text-sm sm:text-base font-extrabold shadow-lg shadow-emerald-950/40 whitespace-nowrap cursor-pointer min-h-[54px]"
-                    >
-                      <span className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center">
-                        <Sprout className="w-5 h-5" strokeWidth={2.4} fill="currentColor" fillOpacity={0.25} />
-                      </span>
-                      <span>{t.hero.primaryCta}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => navigateTo('vision')}
-                      className="app-tactile inline-flex items-center gap-3 rounded-2xl bg-white text-slate-950 hover:bg-slate-100 px-5 py-3.5 text-sm sm:text-base font-extrabold shadow-lg whitespace-nowrap cursor-pointer min-h-[54px]"
-                    >
-                      <span className="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center">
-                        <Eye className="w-4 h-4" strokeWidth={2.4} />
-                      </span>
-                      <span>{t.hero.secondaryCta}</span>
-                    </button>
-
-                    <PWAInstallButton lang={lang} variant="primary" />
-                  </div>
-                </div>
-              </section>
+              {/* AUTO-ROTATING 3-SLIDE HERO BANNER CAROUSEL */}
+              <HomeHeroCarousel lang={lang} />
 
               {/* HORIZONTAL TACTILE ROLE WORKSPACE SWITCHER */}
               <div className="flex items-center justify-between gap-3">
@@ -399,7 +424,7 @@ export default function App() {
                     {t.hero.selectService}
                   </h2>
                   <span className="text-xs font-bold text-slate-500 font-mono-tabular">
-                    11 {lang === 'or' ? 'ସେବା' : 'apps'}
+                    {moduleCards.length} {lang === 'or' ? 'ସେବା' : 'apps'}
                   </span>
                 </div>
 
@@ -445,18 +470,23 @@ export default function App() {
             </div>
           )}
 
-          {(activeModule === 'krishi' || activeModule === 'rojgar') && (
-            <KrishiMitra lang={lang} initialTab={activeModule === 'rojgar' ? 'bazaar' : 'disease'} />
+          {activeModule === 'helpdesk' && (
+            <HelpdeskHub
+              lang={lang}
+              initialSubTab={helpdeskSubTab}
+              initialFocusJobId={careerFocusJobId}
+              initialFocusReportId={civicFocusReportId}
+            />
           )}
+          {activeModule === 'krishi' && <KrishiMitra lang={lang} />}
           {activeModule === 'learner' && <LearnerHub lang={lang} />}
           {activeModule === 'vision' && <SmartVision lang={lang} />}
           {activeModule === 'weather' && <WeatherAlert lang={lang} />}
           {activeModule === 'sign' && <SignBridge lang={lang} />}
-          {activeModule === 'calculator' && <SmartCalculatorHub lang={lang} />}
+          {activeModule === 'calculator' && <FinanceCalculatorsHub lang={lang} />}
           {activeModule === 'swasthya' && <Swasthya lang={lang} />}
           {activeModule === 'routine' && <SmartRoutine lang={lang} />}
           {activeModule === 'traffic' && <TrafficAiHub lang={lang} />}
-          {activeModule === 'kaushal' && <KaushalHub lang={lang} />}
         </div>
       </main>
 
@@ -488,6 +518,43 @@ export default function App() {
         onNavigate={navigateTo}
         onChangeLang={setLang}
       />
+
+      {/* Real-time Career & Opportunity Match Notification Toast */}
+      <CareerRealtimeToast
+        lang={lang}
+        onOpenCareerMatch={(jobId) => {
+          setCareerFocusJobId(jobId);
+          navigateTo('career');
+        }}
+      />
+
+      {/* Real-time Civic Grievance Status Notification Toast */}
+      <CivicStatusToast
+        lang={lang}
+        onOpenCivicReport={(reportId) => {
+          setCivicFocusReportId(reportId);
+          navigateTo('civic');
+        }}
+      />
     </div>
+  );
+}
+
+export default function App() {
+  const [lang, setLang] = useState<Language>('en');
+
+  return (
+    <SmartBellProvider>
+      <SmartRoutineProvider
+        lang={lang}
+        onOpenRoutine={() => window.dispatchEvent(new CustomEvent('sahayata-open-routine'))}
+      >
+        <CareerOpportunityProvider>
+          <CivicIssuesProvider>
+            <AppContent lang={lang} setLang={setLang} />
+          </CivicIssuesProvider>
+        </CareerOpportunityProvider>
+      </SmartRoutineProvider>
+    </SmartBellProvider>
   );
 }

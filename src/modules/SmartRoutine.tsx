@@ -1,17 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sunrise,
   CalendarClock,
   Moon,
   Bell,
-  BellOff,
   BellRing,
   Volume2,
   VolumeX,
   Plus,
   Trash2,
   CheckCircle2,
-  Circle,
   Clock,
   Play,
   Square,
@@ -23,8 +21,11 @@ import {
   BookOpen,
   CloudRain,
   Wind,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 import type { Language } from '../types';
+import { SubTabGrid } from '../components/SubTabGrid';
 import { speakText, stopSpeaking } from '../utils/speech';
 import {
   AmbientSoundPlayer,
@@ -32,39 +33,29 @@ import {
   composeCustomBriefingSpeech,
   formatHHMM12,
   getBuiltInBedtimeLibrary,
-  loadAgendas,
-  loadBedtimeConfig,
   loadCachedBriefing,
-  loadWakeAlarms,
-  playAgendaAlertChime,
+  loadCachedHeadlines,
   playBedtimeLullabyChime,
   playWakeAlarmTone,
-  saveAgendas,
-  saveBedtimeConfig,
   saveCachedBriefing,
-  saveWakeAlarms,
+  saveCachedHeadlines,
   subtractMinutesFromHHMM,
-  type AgendaCategory,
-  type AgendaItem,
   type AmbientTrackId,
   type BedtimeAudioItem,
   type BedtimeConfig,
+  type LiveHeadlinesPayload,
   type MorningBriefingData,
   type WakeAlarmItem,
   type WakeToneId,
 } from '../utils/routineEngine';
+import { useSmartRoutine } from '../context/SmartRoutineContext';
+import { formatCountdownSeconds } from '../utils/smartBellEngine';
+import { DailyRoutinePlanner } from '../components/routine/DailyRoutinePlanner';
+import { LiveHeadlinesPanel } from '../components/routine/LiveHeadlinesPanel';
+import { DailyDiaryPanel } from '../components/routine/DailyDiaryPanel';
 
 interface SmartRoutineProps {
   lang: Language;
-}
-
-interface ActiveRoutineTrigger {
-  kind: 'wake' | 'agenda' | 'winddown' | 'bedtime';
-  id: string;
-  title: string;
-  subtitle: string;
-  time: string;
-  agendaId?: string;
 }
 
 const WEEKDAY_LABELS_EN = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -80,29 +71,109 @@ const BEDTIME_STORY_THEMES = [
 
 export function SmartRoutine({ lang }: SmartRoutineProps) {
   const isOr = lang === 'or';
-  const [activeTab, setActiveTab] = useState<'wake' | 'agenda' | 'bedtime'>('wake');
+  const [activeTab, setActiveTab] = useState<'planner' | 'wake' | 'bedtime' | 'diary'>('planner');
 
-  // Live Clock (updates every second)
-  const [nowClock, setNowClock] = useState<Date>(() => new Date());
-  useEffect(() => {
-    const id = window.setInterval(() => setNowClock(new Date()), 1000);
-    return () => window.clearInterval(id);
+  // Persistent app-level Smart Routine alarm engine (runs across all tabs & minimized windows)
+  const {
+    wakeAlarms,
+    setWakeAlarms,
+    agendas,
+    setAgendas,
+    bedtimeCfg,
+    setBedtimeCfg,
+    activeTrigger,
+    setActiveTrigger,
+    nowClock,
+    hasScheduledAlerts,
+    scheduledAlertsCount,
+    nextRoutineAlert,
+    notifPerm,
+    requestNotifPermission,
+    swActive,
+    bgSyncRegistered,
+    periodicSyncRegistered,
+    workerActive,
+    wakeLockSupported,
+    wakeLockMode,
+    wakeLockActive,
+    wakeLockPulseReason,
+    setWakeLockMode,
+    alarmApiMode,
+    osTriggersScheduled,
+    nativeAlarmsRegistered,
+    audioKeepAliveEnabled,
+    audioKeepAliveActive,
+    setAudioKeepAliveEnabled,
+    lockScreenLoopEnabled,
+    setLockScreenLoopEnabled,
+    isOnline,
+    offlineCacheStatus,
+    syncingOfflineCache,
+    refreshOfflineAlarmCache,
+    snoozeActiveTrigger,
+    dismissActiveTrigger,
+    markAgendaDoneFromAlert,
+    triggerRoutineAlertManually,
+    testBackgroundAlertPipeline,
+  } = useSmartRoutine();
+
+  // ============================================================================
+  // 0. LIVE TOP HEADLINES (OTV, SAMBAD, AAJ TAK & THE INDIAN EXPRESS) + OFFLINE CACHE
+  // ============================================================================
+  const [headlinesPayload, setHeadlinesPayload] = useState<LiveHeadlinesPayload | null>(() =>
+    loadCachedHeadlines()
+  );
+  const [loadingHeadlines, setLoadingHeadlines] = useState(false);
+  const [headlinesOfflineCache, setHeadlinesOfflineCache] = useState(false);
+  const [headlinesError, setHeadlinesError] = useState<string | null>(null);
+
+  const fetchLiveHeadlines = useCallback(async (forceRefresh = false) => {
+    setLoadingHeadlines(true);
+    setHeadlinesError(null);
+    try {
+      const url = forceRefresh ? '/api/routine/headlines?refresh=1' : '/api/routine/headlines';
+      const resp = await fetch(url);
+      const data = (await resp.json()) as LiveHeadlinesPayload & { error?: string };
+      if (!resp.ok || !Array.isArray(data.headlines)) {
+        throw new Error(data.error || 'Could not sync live headlines.');
+      }
+      if (data.headlines.length > 0) {
+        setHeadlinesPayload(data);
+        saveCachedHeadlines(data);
+        setHeadlinesOfflineCache(false);
+      } else {
+        const cached = loadCachedHeadlines();
+        if (cached) {
+          setHeadlinesPayload(cached);
+          setHeadlinesOfflineCache(true);
+        }
+      }
+    } catch (err) {
+      const cached = loadCachedHeadlines();
+      if (cached) {
+        setHeadlinesPayload(cached);
+        setHeadlinesOfflineCache(true);
+      } else {
+        setHeadlinesError(
+          err instanceof Error ? err.message : 'Unable to reach live news sources right now.'
+        );
+      }
+    } finally {
+      setLoadingHeadlines(false);
+    }
   }, []);
 
-  // Browser notification permission state
-  const [notifPerm, setNotifPerm] = useState<string>(() =>
-    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
-  );
-
-  // Active Trigger Banner
-  const [activeTrigger, setActiveTrigger] = useState<ActiveRoutineTrigger | null>(null);
-  const firedMinuteKeysRef = useRef<Set<string>>(new Set());
-  const snoozeTimeoutRef = useRef<number | null>(null);
+  useEffect(() => {
+    void fetchLiveHeadlines(false);
+    const intervalId = window.setInterval(() => {
+      void fetchLiveHeadlines(false);
+    }, 10 * 60 * 1000); // Auto-refresh every 10 minutes
+    return () => window.clearInterval(intervalId);
+  }, [fetchLiveHeadlines]);
 
   // ============================================================================
-  // 1. WAKE ALARMS & AUDIO BRIEFING STATE
+  // 1. WAKE ALARMS & AUDIO BRIEFING STATE (Alarms persisted in SmartRoutineContext)
   // ============================================================================
-  const [wakeAlarms, setWakeAlarms] = useState<WakeAlarmItem[]>(() => loadWakeAlarms());
   const [showWakeForm, setShowWakeForm] = useState(false);
   const [newWakeLabel, setNewWakeLabel] = useState('');
   const [newWakeTime, setNewWakeTime] = useState('06:30');
@@ -117,21 +188,8 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
   const [speakingBriefing, setSpeakingBriefing] = useState(false);
 
   // ============================================================================
-  // 2. TIMED AGENDA ALERTS STATE
+  // 2. BEDTIME RELAXING AUDIO STATE
   // ============================================================================
-  const [agendas, setAgendas] = useState<AgendaItem[]>(() => loadAgendas());
-  const [agendaFilter, setAgendaFilter] = useState<'all' | 'main' | 'pending' | 'done'>('all');
-  const [newAgendaTitle, setNewAgendaTitle] = useState('');
-  const [newAgendaTime, setNewAgendaTime] = useState('10:00');
-  const [newAgendaCategory, setNewAgendaCategory] = useState<AgendaCategory>('main');
-  const [newAgendaIsMain, setNewAgendaIsMain] = useState(true);
-  const [newAgendaAlert, setNewAgendaAlert] = useState(true);
-  const [newAgendaNotes, setNewAgendaNotes] = useState('');
-
-  // ============================================================================
-  // 3. BEDTIME ROUTINE & RELAXING AUDIO STATE
-  // ============================================================================
-  const [bedtimeCfg, setBedtimeCfg] = useState<BedtimeConfig>(() => loadBedtimeConfig());
   const [bedtimeChecklist, setBedtimeChecklist] = useState<Record<string, boolean>>({
     dimLights: false,
     silencePhone: false,
@@ -164,25 +222,10 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
     setBriefing(loadCachedBriefing(lang) || buildOfflineBriefing(lang));
   }, [lang]);
 
-  // Persist locally
-  useEffect(() => {
-    saveWakeAlarms(wakeAlarms);
-  }, [wakeAlarms]);
-
-  useEffect(() => {
-    saveAgendas(agendas);
-  }, [agendas]);
-
-  useEffect(() => {
-    saveBedtimeConfig(bedtimeCfg);
-  }, [bedtimeCfg]);
-
-  // Cleanup Web Audio & TTS on unmount
+  // Cleanup local ambient audio on unmount (persistent alarms keep running in SmartRoutineContext)
   useEffect(() => {
     return () => {
       ambientPlayerRef.current?.stop();
-      stopSpeaking();
-      if (snoozeTimeoutRef.current) window.clearTimeout(snoozeTimeoutRef.current);
     };
   }, []);
 
@@ -225,15 +268,35 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
     ambientPlayerRef.current?.setVolume(val);
   };
 
-  const notifyIfAllowed = (title: string, body: string) => {
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-      try {
-        new Notification(title, { body });
-      } catch {
-        // Ignore iframe notification restrictions
-      }
-    }
-  };
+  // Live headlines merged into Morning Briefing whenever available
+  const effectiveBriefing = useMemo<MorningBriefingData>(() => {
+    const liveItems = headlinesPayload?.headlines ?? [];
+    if (liveItems.length === 0) return briefing;
+
+    const topLive = [
+      ...liveItems.filter((h) => h.sourceGroup === 'odisha' && (isOr ? h.lang === 'or' : h.lang === 'en')).slice(0, 2),
+      ...liveItems.filter((h) => h.sourceGroup === 'indianexpress').slice(0, 2),
+      ...liveItems.filter((h) => h.sourceGroup === 'aajtak').slice(0, 2),
+    ];
+    const selected = topLive.length > 0 ? topLive : liveItems.slice(0, 5);
+    const mergedNews = selected.map((h) => ({
+      topic: h.sourceName,
+      headline: h.title,
+    }));
+
+    const next: MorningBriefingData = {
+      ...briefing,
+      newsHeadlines: mergedNews,
+    };
+    return {
+      ...next,
+      spokenScript: composeCustomBriefingSpeech(
+        next,
+        { includeQuote: true, includeNews: true, includeDateSignificance: true },
+        lang
+      ),
+    };
+  }, [briefing, headlinesPayload, isOr, lang]);
 
   // Speak Morning Briefing helper
   const playMorningBriefingAudio = (alarm?: WakeAlarmItem) => {
@@ -246,10 +309,7 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
         }
       : { includeQuote: true, includeNews: true, includeDateSignificance: true };
 
-    const script =
-      alarm && (!alarm.includeQuote || !alarm.includeNews || !alarm.includeDateSignificance)
-        ? composeCustomBriefingSpeech(briefing, opts, lang)
-        : briefing.spokenScript;
+    const script = composeCustomBriefingSpeech(effectiveBriefing, opts, lang);
 
     setSpeakingBriefing(true);
     speakText(script, lang, {
@@ -293,17 +353,23 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
         ? 'ଫୋନ୍ ସାଇଲେଣ୍ଟ କରି ଦୂରରେ ରଖନ୍ତୁ। ଶାନ୍ତ ମନରେ ବିଶ୍ରାମ ନିଅନ୍ତୁ।'
         : 'Silence notifications, set your phone aside, and unwind peacefully.';
 
-    setActiveTrigger({
-      kind,
-      id: `${kind}-${Date.now()}`,
-      title,
-      subtitle,
-      time: kind === 'winddown'
-        ? subtractMinutesFromHHMM(bedtimeCfg.bedtime, bedtimeCfg.windDownMinutesBefore)
-        : bedtimeCfg.bedtime,
-    });
-
-    notifyIfAllowed(title, subtitle);
+    triggerRoutineAlertManually(
+      {
+        kind,
+        id: `${kind}-${Date.now()}`,
+        title,
+        subtitle,
+        time:
+          kind === 'winddown'
+            ? subtractMinutesFromHHMM(bedtimeCfg.bedtime, bedtimeCfg.windDownMinutesBefore)
+            : bedtimeCfg.bedtime,
+      },
+      bedtimeCfg.autoPlayMode === 'none' && bedtimeCfg.deviceOffPrompt
+        ? isOr
+          ? 'ଶୋଇବାର ସମୟ ହୋଇଛି। ଦୟାକରି ଫୋନ୍ ଓ ଅନ୍ୟ ଯନ୍ତ୍ରପାତି ବନ୍ଦ କରି ଶାନ୍ତିରେ ବିଶ୍ରାମ ନିଅନ୍ତୁ।'
+          : 'It is bedtime. Please wind down, put away your devices, and prepare for restful sleep.'
+        : undefined
+    );
 
     if (bedtimeCfg.autoPlayMode === 'ambient') {
       startAmbientTrack(bedtimeCfg.ambientTrack, true);
@@ -314,115 +380,8 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
       if (match) {
         playBedtimeNarrative(match, true);
       }
-    } else if (bedtimeCfg.deviceOffPrompt) {
-      speakText(
-        isOr
-          ? 'ଶୋଇବାର ସମୟ ହୋଇଛି। ଦୟାକରି ଫୋନ୍ ଓ ଅନ୍ୟ ଯନ୍ତ୍ରପାତି ବନ୍ଦ କରି ଶାନ୍ତିରେ ବିଶ୍ରାମ ନିଅନ୍ତୁ।'
-          : 'It is bedtime. Please wind down, put away your devices, and prepare for restful sleep.',
-        lang
-      );
     }
   };
-
-  // ============================================================================
-  // MASTER ROUTINE CLOCK WATCHER (POLLS EVERY 10 SECONDS)
-  // ============================================================================
-  useEffect(() => {
-    const checkAllAlarms = () => {
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
-      const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      const dayOfWeek = now.getDay();
-
-      // 1. Check Wake Alarms
-      for (const alarm of wakeAlarms) {
-        if (!alarm.enabled || alarm.time !== hhmm) continue;
-        if (alarm.days.length > 0 && !alarm.days.includes(dayOfWeek)) continue;
-        const key = `${dateStr}_wake_${alarm.id}_${hhmm}`;
-        if (firedMinuteKeysRef.current.has(key)) continue;
-        firedMinuteKeysRef.current.add(key);
-
-        playWakeAlarmTone(alarm.tone);
-        setActiveTrigger({
-          kind: 'wake',
-          id: alarm.id,
-          title: alarm.label || (isOr ? 'ସକାଳ ଆଲାର୍ମ' : 'Morning Wake-Up Alarm'),
-          subtitle: isOr
-            ? 'ଆଜିର ପ୍ରେରଣାଦାୟକ ବାଣୀ, ଖବର ଓ ତାରିଖ ବିଶେଷତ୍ୱ ଶୁଣନ୍ତୁ।'
-            : 'Playing your morning motivational quote, date significance, and daily headlines.',
-          time: alarm.time,
-        });
-        notifyIfAllowed(
-          isOr ? `ସକାଳ ଆଲାର୍ମ: ${alarm.label}` : `Wake-Up Alarm: ${alarm.label}`,
-          briefing.motivationalQuote
-        );
-        window.setTimeout(() => playMorningBriefingAudio(alarm), 1100);
-        return;
-      }
-
-      // 2. Check Timed Agenda Alerts
-      for (const task of agendas) {
-        if (task.completed || !task.alertEnabled || task.time !== hhmm) continue;
-        const key = `${dateStr}_agenda_${task.id}_${hhmm}`;
-        if (firedMinuteKeysRef.current.has(key)) continue;
-        firedMinuteKeysRef.current.add(key);
-
-        playAgendaAlertChime();
-        setActiveTrigger({
-          kind: 'agenda',
-          id: task.id,
-          agendaId: task.id,
-          title: task.title,
-          subtitle:
-            task.notes ||
-            (isOr
-              ? `ନିର୍ଦ୍ଧାରିତ ସମୟ (${formatHHMM12(task.time)}) — ମୁଖ୍ୟ କାର୍ଯ୍ୟ ଆରମ୍ଭ କରନ୍ତୁ।`
-              : `Scheduled for ${formatHHMM12(task.time)} — time to begin your planned agenda.`),
-          time: task.time,
-        });
-        notifyIfAllowed(
-          isOr ? `କାର୍ଯ୍ୟ ସୂଚୀ ଆଲର୍ଟ: ${task.title}` : `Agenda Alert: ${task.title}`,
-          formatHHMM12(task.time)
-        );
-        window.setTimeout(() => {
-          speakText(
-            isOr
-              ? `କାର୍ଯ୍ୟ ସୂଚୀ ସ୍ମାରକ: ${task.title}। ବର୍ତ୍ତମାନ ସମୟ ${formatHHMM12(task.time)}।`
-              : `Agenda reminder: ${task.title}. Scheduled for ${formatHHMM12(task.time)}.`,
-            lang
-          );
-        }, 700);
-        return;
-      }
-
-      // 3. Check Bedtime Wind-Down & Bedtime Alarm
-      if (bedtimeCfg.enabled) {
-        const windDownTime = subtractMinutesFromHHMM(
-          bedtimeCfg.bedtime,
-          bedtimeCfg.windDownMinutesBefore
-        );
-        if (bedtimeCfg.windDownMinutesBefore > 0 && hhmm === windDownTime) {
-          const key = `${dateStr}_winddown_${hhmm}`;
-          if (!firedMinuteKeysRef.current.has(key)) {
-            firedMinuteKeysRef.current.add(key);
-            triggerBedtimeSequence('winddown');
-            return;
-          }
-        }
-        if (hhmm === bedtimeCfg.bedtime) {
-          const key = `${dateStr}_bedtime_${hhmm}`;
-          if (!firedMinuteKeysRef.current.has(key)) {
-            firedMinuteKeysRef.current.add(key);
-            triggerBedtimeSequence('bedtime');
-          }
-        }
-      }
-    };
-
-    checkAllAlarms();
-    const intervalId = window.setInterval(checkAllAlarms, 10_000);
-    return () => window.clearInterval(intervalId);
-  }, [wakeAlarms, agendas, bedtimeCfg, briefing, lang, isOr]);
 
   // ============================================================================
   // API HANDLERS: LIVE AI BRIEFING & AI BEDTIME BHAJAN / STORY
@@ -516,54 +475,10 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
     setShowWakeForm(false);
   };
 
-  const handleAddAgenda = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newAgendaTitle.trim()) return;
-    const item: AgendaItem = {
-      id: `ag-${Date.now()}`,
-      title: newAgendaTitle.trim(),
-      time: newAgendaTime,
-      category: newAgendaCategory,
-      isMainAgenda: newAgendaIsMain,
-      alertEnabled: newAgendaAlert,
-      completed: false,
-      notes: newAgendaNotes.trim() || undefined,
-    };
-    setAgendas((prev) => [...prev, item].sort((a, b) => a.time.localeCompare(b.time)));
-    setNewAgendaTitle('');
-    setNewAgendaNotes('');
-  };
-
   const handleSnoozeActiveTrigger = () => {
-    if (!activeTrigger) return;
-    const copy = { ...activeTrigger };
-    stopSpeaking();
     setSpeakingBriefing(false);
-    setActiveTrigger(null);
-    if (snoozeTimeoutRef.current) window.clearTimeout(snoozeTimeoutRef.current);
-    snoozeTimeoutRef.current = window.setTimeout(() => {
-      setActiveTrigger(copy);
-      if (copy.kind === 'wake') {
-        playWakeAlarmTone('sunrise');
-      } else if (copy.kind === 'agenda') {
-        playAgendaAlertChime();
-      } else {
-        playBedtimeLullabyChime();
-      }
-    }, 5 * 60 * 1000);
+    snoozeActiveTrigger(5);
   };
-
-  const filteredAgendas = useMemo(() => {
-    const sorted = [...agendas].sort((a, b) => a.time.localeCompare(b.time));
-    if (agendaFilter === 'main') return sorted.filter((a) => a.isMainAgenda);
-    if (agendaFilter === 'pending') return sorted.filter((a) => !a.completed);
-    if (agendaFilter === 'done') return sorted.filter((a) => a.completed);
-    return sorted;
-  }, [agendas, agendaFilter]);
-
-  const completedAgendasCount = agendas.filter((a) => a.completed).length;
-  const agendaProgressPct =
-    agendas.length > 0 ? Math.round((completedAgendasCount / agendas.length) * 100) : 0;
 
   const windDownTimePreview = subtractMinutesFromHHMM(
     bedtimeCfg.bedtime,
@@ -582,14 +497,6 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
-  const categoryLabels: Record<AgendaCategory, { en: string; or: string }> = {
-    main: { en: 'Main Work', or: 'ମୁଖ୍ୟ କାର୍ଯ୍ୟ' },
-    health: { en: 'Health', or: 'ସ୍ୱାସ୍ଥ୍ୟ' },
-    family: { en: 'Family', or: 'ପରିବାର' },
-    learning: { en: 'Learning', or: 'ଅଧ୍ୟୟନ' },
-    errand: { en: 'Errand', or: 'ଅନ୍ୟାନ୍ୟ' },
-  };
-
   return (
     <div className="space-y-8">
       {/* HEADER & LIVE CLOCK BAR */}
@@ -598,11 +505,11 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
           <div className="space-y-1.5">
             <p className="text-sm font-semibold text-emerald-800">
               {isOr
-                ? 'ସକାଳ ଅଡିଓ ବ୍ରିଫିଂ, ସମୟ-ଭିତ୍ତିକ କାର୍ଯ୍ୟ ସୂଚୀ ଓ ଶୋଇବା ରୁଟିନ୍'
-                : 'Morning Audio Briefings, Timed Agenda Alerts & Bedtime Wind-Down'}
+                ? 'ସମୟ-ଭିତ୍ତିକ ଦୈନିକ ରୁଟିନ୍, ଲାଇଭ୍ ମୁଖ୍ୟ ସମ୍ବାଦ ଓ ସ୍ମାରକ ଆଲର୍ଟ'
+                : 'Time-Blocked Daily Routine, Live Top Headlines & Smart Reminders'}
             </p>
             <h1 className="text-3xl font-bold tracking-tight text-slate-950">
-              {isOr ? 'ସ୍ମାର୍ଟ ରୁଟିନ୍ ଓ ଦୈନିକ ଯୋଜନା' : 'Smart Routine & Daily Planner'}
+              {isOr ? 'ସ୍ମାର୍ଟ ବ୍ୟକ୍ତିଗତ ରୁଟିନ୍' : 'Smart Personal Routine'}
             </h1>
           </div>
 
@@ -618,15 +525,8 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
             {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
               <button
                 type="button"
-                onClick={async () => {
-                  try {
-                    const p = await Notification.requestPermission();
-                    setNotifPerm(p);
-                  } catch {
-                    setNotifPerm('denied');
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer min-h-[44px]"
+                onClick={() => void requestNotifPermission()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer min-h-[44px] whitespace-nowrap shrink-0"
               >
                 <Bell className="w-4 h-4 text-emerald-800" />
                 <span>{isOr ? 'ଆଲର୍ଟ ଅନୁମତି' : 'Enable Alerts'}</span>
@@ -635,64 +535,285 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
           </div>
         </div>
 
-        {/* 3 Native Sub-Tabs */}
-        <div
-          role="tablist"
-          aria-label="Smart Routine sections"
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5"
-        >
-          {(
-            [
-              {
-                id: 'wake',
-                icon: Sunrise,
-                label: isOr ? 'ସକାଳ ଆଲାର୍ମ ଓ ଅଡିଓ ବ୍ରିଫିଂ' : 'Wake Alarm & Audio Briefing',
-              },
-              {
-                id: 'agenda',
-                icon: CalendarClock,
-                label: isOr ? 'ସମୟ-ଭିତ୍ତିକ କାର୍ଯ୍ୟ ସୂଚୀ' : 'Timed Agenda Alerts',
-              },
-              {
-                id: 'bedtime',
-                icon: Moon,
-                label: isOr ? 'ରାତ୍ରି ରୁଟିନ୍, ଭଜନ ଓ କାହାଣୀ' : 'Bedtime Routine & Audio',
-              },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setActiveTab(tab.id)}
-                className={`app-tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer min-h-[48px] border ${
-                  active
-                    ? 'bg-violet-800 text-white border-violet-900 shadow-md shadow-violet-950/15'
-                    : 'bg-white text-slate-800 border-slate-200/90 shadow-2xs hover:bg-slate-50'
-                }`}
-              >
-                <span
-                  className={`w-7 h-7 rounded-xl inline-flex items-center justify-center shrink-0 ${
-                    active ? 'bg-violet-600 text-white' : 'bg-violet-50 text-violet-700'
-                  }`}
-                >
-                  <Icon
-                    className="w-4 h-4 shrink-0"
-                    strokeWidth={2.3}
-                    fill="currentColor"
-                    fillOpacity={0.2}
-                  />
-                </span>
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {/* 4 Structured Simultaneous Sub-Tabs */}
+        <SubTabGrid
+          activeId={activeTab}
+          onSelect={setActiveTab}
+          ariaLabel="Smart Routine sections"
+          items={[
+            {
+              id: 'planner',
+              icon: CalendarClock,
+              label: isOr ? 'ଦୈନିକ ରୁଟିନ୍ ଓ ଖବର' : 'Daily Routine & News',
+              subtitle: isOr ? 'କାର୍ଯ୍ୟସୂଚୀ ଓ ଶିରୋନାମା' : 'Tasks & headlines',
+              iconBg: 'bg-emerald-600 text-white',
+              activeCardClass:
+                'bg-emerald-900 text-white border-emerald-950 shadow-md shadow-emerald-950/15',
+            },
+            {
+              id: 'diary',
+              icon: Lock,
+              label: isOr ? 'ଦୈନିକ ଡାଏରୀ (PIN)' : 'Daily Diary',
+              subtitle: isOr ? 'ବ୍ୟକ୍ତିଗତ ସୁରକ୍ଷିତ ନୋଟ୍ସ' : 'PIN-protected journal',
+              iconBg: 'bg-indigo-600 text-white',
+              activeCardClass:
+                'bg-indigo-900 text-white border-indigo-950 shadow-md shadow-indigo-950/15',
+            },
+            {
+              id: 'wake',
+              icon: Sunrise,
+              label: isOr ? 'ସକାଳ ଆଲାର୍ମ ଓ ବ୍ରିଫିଂ' : 'Wake Alarm & Briefing',
+              subtitle: isOr ? 'ସକାଳ ଅଡିଓ ସୂଚନା' : 'Morning audio alarm',
+              iconBg: 'bg-amber-600 text-white',
+              activeCardClass:
+                'bg-amber-800 text-white border-amber-900 shadow-md shadow-amber-950/15',
+            },
+            {
+              id: 'bedtime',
+              icon: Moon,
+              label: isOr ? 'ରାତ୍ରି ରୁଟିନ୍ ଓ ଭଜନ' : 'Bedtime & Audio',
+              subtitle: isOr ? 'ଶାନ୍ତ ଭଜନ ଓ କାହାଣୀ' : 'Bhajans & sleep stories',
+              iconBg: 'bg-violet-600 text-white',
+              activeCardClass:
+                'bg-slate-950 text-white border-slate-950 shadow-md shadow-slate-950/20',
+            },
+          ]}
+        />
       </div>
+
+      {/* PRECISION OFFLINE ALARMS, CACHE API, ALARMS API & WAKE LOCK PULSE GUARD */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-emerald-800 shrink-0" />
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-950">
+                {isOr
+                  ? 'ଅଫଲାଇନ୍ ଓ ଲକ୍-ସ୍କ୍ରିନ୍ ଆଲାର୍ମ, Cache API, Alarms API ଏବଂ Wake Lock'
+                  : 'Precision Offline Alarms, Cache API, Alarms API & Wake Lock'}
+              </h2>
+            </div>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              <span className="font-semibold text-emerald-900 font-mono-tabular">
+                {offlineCacheStatus.cachedCount}/{offlineCacheStatus.totalCount}{' '}
+                {isOr ? 'ଆଲାର୍ମ ଅଡିଓ କ୍ୟାସ୍' : 'alarm tones cached offline'}
+              </span>
+              {' · '}
+              {isOnline
+                ? isOr
+                  ? 'ଅନଲାଇନ୍ (ଅଫଲାଇନ୍ ପ୍ରସ୍ତୁତ)'
+                  : 'Online (Offline Ready)'
+                : isOr
+                ? 'ଅଫଲାଇନ୍ ମୋଡ୍ — ସ୍ଥାନୀୟ ଆଲାର୍ମ ସକ୍ରିୟ'
+                : 'Offline Mode — Local Alarms Ready'}
+              {' · '}
+              {alarmApiMode === 'timestamp-trigger'
+                ? isOr
+                  ? `OS ଟାଇମ୍‌ଷ୍ଟାମ୍ପ ଆଲାର୍ମ${osTriggersScheduled > 0 ? ` (${osTriggersScheduled})` : ''}`
+                  : `OS TimestampTrigger Alarms${osTriggersScheduled > 0 ? ` (${osTriggersScheduled})` : ''}`
+                : alarmApiMode === 'browser-alarms-api'
+                ? isOr
+                  ? `Alarms API${nativeAlarmsRegistered > 0 ? ` (${nativeAlarmsRegistered})` : ''}`
+                  : `Browser Alarms API${nativeAlarmsRegistered > 0 ? ` (${nativeAlarmsRegistered})` : ''}`
+                : swActive
+                ? isOr
+                  ? 'SW + ସଠିକ୍ ଆଲାର୍ମ ଇଞ୍ଜିନ୍'
+                  : 'SW + Precision Alarms Engine'
+                : isOr
+                ? 'Service Worker ସଂଯୋଗ ହେଉଛି'
+                : 'Service Worker Connecting'}
+              {bgSyncRegistered || periodicSyncRegistered
+                ? isOr
+                  ? ' · ବ୍ୟାକଗ୍ରାଉଣ୍ଡ ସିଙ୍କ୍'
+                  : ' · Background Sync'
+                : ''}
+              {' · '}
+              {hasScheduledAlerts ? (
+                <>
+                  <span className="font-semibold text-slate-900 font-mono-tabular">
+                    {scheduledAlertsCount}{' '}
+                    {isOr
+                      ? 'ଆଲାର୍ମ ସକ୍ରିୟ'
+                      : scheduledAlertsCount === 1
+                      ? 'alarm armed'
+                      : 'alarms armed'}
+                  </span>
+                  {' · '}
+                  <span
+                    className={
+                      wakeLockActive ? 'font-semibold text-emerald-900' : 'text-slate-700'
+                    }
+                  >
+                    {wakeLockPulseReason === 'off'
+                      ? isOr
+                        ? 'Wake Lock ବନ୍ଦ'
+                        : 'Wake Lock Off'
+                      : wakeLockActive && wakeLockPulseReason === 'pre_alarm_pulse'
+                      ? isOr
+                        ? 'Wake Lock ପଲ୍ସ (ଆଲାର୍ମ ପୂର୍ବ ଜାଗରଣ)'
+                        : 'Wake Lock Pulsing (60s Pre-Alarm)'
+                      : wakeLockActive && wakeLockPulseReason === 'active_ringing'
+                      ? isOr
+                        ? 'Wake Lock ସକ୍ରିୟ (ଆଲାର୍ମ ବାଜୁଛି)'
+                        : 'Wake Lock Active (Alarm Ringing)'
+                      : wakeLockActive && wakeLockPulseReason === 'post_alarm_hold'
+                      ? isOr
+                        ? 'Wake Lock ଧାରଣ (୪୫ସେ ବଫର୍)'
+                        : 'Wake Lock Active (45s Buffer)'
+                      : wakeLockActive
+                      ? isOr
+                        ? 'Wake Lock ସକ୍ରିୟ (ସର୍ବଦା ଜାଗ୍ରତ)'
+                        : 'Wake Lock Active (Always Awake)'
+                      : wakeLockPulseReason === 'standby_sleeping'
+                      ? isOr
+                        ? 'Wake Lock ପ୍ରସ୍ତୁତ (୬୦ସେ ପୂର୍ବରୁ ଜାଗ୍ରତ)'
+                        : 'Wake Lock Armed (Auto-Wakes 60s Pre-Alarm)'
+                      : !wakeLockSupported
+                      ? isOr
+                        ? 'ଅଡିଓ କିପ୍-ଆଲାଇଭ୍'
+                        : 'Audio Keep-Alive Fallback'
+                      : isOr
+                      ? 'Wake Lock ପ୍ରସ୍ତୁତ'
+                      : 'Wake Lock Standby'}
+                  </span>
+                  {workerActive ? (isOr ? ' · 500ms ୱାର୍କର୍' : ' · 500ms Worker') : ''}
+                </>
+              ) : isOr ? (
+                'କୌଣସି ଆଲାର୍ମ ଚାଲୁ ନାହିଁ'
+              ) : (
+                'No alarms currently enabled'
+              )}
+            </p>
+            {nextRoutineAlert && (
+              <p className="text-xs font-semibold text-slate-700 font-mono-tabular">
+                {isOr ? 'ପରବର୍ତ୍ତୀ ଆଲର୍ଟ:' : 'Next scheduled alert:'}{' '}
+                <span className="text-slate-950 font-bold">{nextRoutineAlert.title}</span> ·{' '}
+                {nextRoutineAlert.time12h} ·{' '}
+                <span className="text-emerald-800 font-extrabold">
+                  {isOr ? 'ବାକି' : 'in'} {formatCountdownSeconds(nextRoutineAlert.secondsUntil)}
+                </span>
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={() => void requestNotifPermission()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-3.5 py-2 text-xs font-bold whitespace-nowrap cursor-pointer min-h-[44px]"
+              >
+                <Bell className="w-4 h-4 shrink-0" />
+                <span>{isOr ? 'ଲକ୍-ସ୍କ୍ରିନ୍ ଆଲର୍ଟ ଅନୁମତି' : 'Allow Lock-Screen Alerts'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void refreshOfflineAlarmCache()}
+              disabled={syncingOfflineCache}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3 py-2 text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60 min-h-[44px]"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-emerald-800 shrink-0 ${
+                  syncingOfflineCache ? 'animate-spin' : ''
+                }`}
+              />
+              <span>{isOr ? 'ଅଫଲାଇନ୍ ଅଡିଓ କ୍ୟାସ୍' : 'Sync Offline Audio'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void testBackgroundAlertPipeline()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 px-3.5 py-2 text-xs font-bold whitespace-nowrap cursor-pointer min-h-[44px]"
+            >
+              <BellRing className="w-4 h-4 text-emerald-800 shrink-0" />
+              <span>{isOr ? 'ଲକ୍-ସ୍କ୍ରିନ୍ ଆଲର୍ଟ ପରୀକ୍ଷା' : 'Test Lock-Screen Alert'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 text-xs sm:text-sm text-slate-800">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-slate-700 whitespace-nowrap">
+              {isOr ? 'Wake Lock ମୋଡ୍:' : 'Wake Lock Mode:'}
+            </span>
+            <div
+              role="radiogroup"
+              aria-label={isOr ? 'Wake Lock ମୋଡ୍' : 'Wake Lock Mode'}
+              className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-1 gap-1"
+            >
+              {(
+                [
+                  {
+                    id: 'smart_pulse',
+                    label: isOr ? 'ସ୍ମାର୍ଟ ପଲ୍ସ (୬୦ସେ)' : 'Smart Wake Pulse (60s)',
+                  },
+                  {
+                    id: 'always_on',
+                    label: isOr ? 'ସର୍ବଦା ଜାଗ୍ରତ' : 'Always Awake',
+                  },
+                  {
+                    id: 'off',
+                    label: isOr ? 'ବନ୍ଦ' : 'Off',
+                  },
+                ] as const
+              ).map((opt) => {
+                const selected = wakeLockMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => setWakeLockMode(opt.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer min-h-[36px] transition-colors ${
+                      selected
+                        ? 'bg-emerald-800 text-white shadow-xs'
+                        : 'text-slate-700 hover:bg-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <label className="inline-flex items-center gap-2.5 cursor-pointer min-h-[36px]">
+              <input
+                type="checkbox"
+                checked={lockScreenLoopEnabled}
+                onChange={(e) => setLockScreenLoopEnabled(e.target.checked)}
+                className="w-4 h-4 accent-emerald-800 cursor-pointer"
+              />
+              <span className="font-semibold">
+                {isOr
+                  ? 'ଅଫଲାଇନ୍ ଅଡିଓ ଲୁପ୍ ଓ ଲକ୍-ସ୍କ୍ରିନ୍ ନିୟନ୍ତ୍ରଣ'
+                  : 'Offline Alarm Loop & Lock-Screen Controls'}
+              </span>
+            </label>
+
+            <label className="inline-flex items-center gap-2.5 cursor-pointer min-h-[36px]">
+              <input
+                type="checkbox"
+                checked={audioKeepAliveEnabled}
+                onChange={(e) => setAudioKeepAliveEnabled(e.target.checked)}
+                className="w-4 h-4 accent-emerald-800 cursor-pointer"
+              />
+              <span className="font-semibold">
+                {isOr ? 'ମିନିମାଇଜ୍ ଟ୍ୟାବ୍ କିପ୍-ଆଲାଇଭ୍' : 'Background Keep-Alive'}
+              </span>
+              {audioKeepAliveActive && (
+                <span className="text-xs font-bold text-emerald-800">
+                  · {isOr ? 'ଚାଲୁ ଅଛି' : 'Running'}
+                </span>
+              )}
+            </label>
+          </div>
+        </div>
+      </section>
 
       {/* LIVE ROUTINE ALARM TRIGGER BANNER */}
       {activeTrigger && (
@@ -732,15 +853,7 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
             {activeTrigger.kind === 'agenda' && activeTrigger.agendaId && (
               <button
                 type="button"
-                onClick={() => {
-                  setAgendas((prev) =>
-                    prev.map((a) =>
-                      a.id === activeTrigger.agendaId ? { ...a, completed: true } : a
-                    )
-                  );
-                  stopSpeaking();
-                  setActiveTrigger(null);
-                }}
+                onClick={() => markAgendaDoneFromAlert(activeTrigger.agendaId!)}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 text-white px-4 py-2.5 text-sm font-semibold hover:bg-emerald-900 cursor-pointer min-h-[44px]"
               >
                 <CheckCircle2 className="w-4 h-4" />
@@ -758,9 +871,8 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
             <button
               type="button"
               onClick={() => {
-                stopSpeaking();
                 setSpeakingBriefing(false);
-                setActiveTrigger(null);
+                dismissActiveTrigger();
               }}
               className="rounded-xl bg-slate-900 text-white px-4 py-2.5 text-sm font-semibold hover:bg-slate-800 cursor-pointer min-h-[44px]"
             >
@@ -771,9 +883,36 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
       )}
 
       {/* ==================================================================== */}
-      {/* TAB 1: INTELLIGENT WAKE ALARM & MORNING AUDIO BRIEFING               */}
+      {/* TAB 1: SMART DAILY ROUTINE PLANNER & LIVE TOP HEADLINES              */}
       {/* ==================================================================== */}
       <div key={activeTab} className="app-view-enter">
+      {activeTab === 'planner' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-7">
+            <DailyRoutinePlanner
+              lang={lang}
+              agendas={agendas}
+              onChangeAgendas={setAgendas}
+              notifPerm={notifPerm}
+              onRequestNotifPermission={requestNotifPermission}
+            />
+          </div>
+          <div className="lg:col-span-5">
+            <LiveHeadlinesPanel
+              lang={lang}
+              payload={headlinesPayload}
+              loading={loadingHeadlines}
+              isOfflineCache={headlinesOfflineCache}
+              error={headlinesError}
+              onRefresh={() => void fetchLiveHeadlines(true)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* TAB 2: INTELLIGENT WAKE ALARM & MORNING AUDIO BRIEFING               */}
+      {/* ==================================================================== */}
       {activeTab === 'wake' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* LEFT (5 cols): CONFIGURABLE WAKE-UP ALARMS */}
@@ -1134,13 +1273,22 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
               </p>
             </div>
 
-            {/* Daily News Headlines */}
+            {/* Live Top News Headlines Synced into Morning Briefing */}
             <div className="space-y-3 border-t border-slate-200 pt-5">
-              <h3 className="text-sm font-bold text-slate-900">
-                {isOr ? 'ଆଜିର ମୁଖ୍ୟ ଖବର ଓ ସୂଚନା' : "Today's News & Awareness Headlines"}
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900">
+                  {isOr ? 'ଆଜିର ଲାଇଭ୍ ମୁଖ୍ୟ ସମ୍ବାଦ (OTV, ସମ୍ବାଦ, Aaj Tak, Indian Express)' : "Today's Live Top Headlines"}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('planner')}
+                  className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {isOr ? 'ସମସ୍ତ ଖବର ଦେଖନ୍ତୁ' : 'View Full Feed'}
+                </button>
+              </div>
               <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
-                {briefing.newsHeadlines.map((item, idx) => (
+                {effectiveBriefing.newsHeadlines.map((item, idx) => (
                   <div key={idx} className="p-4 bg-white space-y-1">
                     <p className="text-xs font-bold text-emerald-800">
                       0{idx + 1}. {item.topic}
@@ -1154,289 +1302,6 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
         </div>
       )}
 
-      {/* ==================================================================== */}
-      {/* TAB 2: TIMED AGENDA ALERTS (DAILY PLANNER)                           */}
-      {/* ==================================================================== */}
-      {activeTab === 'agenda' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* LEFT (5 cols): ADD TIMED AGENDA FORM */}
-          <section className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
-            <div className="border-b border-slate-200 pb-4">
-              <h2 className="text-lg font-bold text-slate-950">
-                {isOr ? 'ନୂଆ କାର୍ଯ୍ୟ ଓ ଆଲର୍ଟ ଯୋଡ଼ନ୍ତୁ' : 'Schedule Timed Agenda'}
-              </h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                {isOr
-                  ? 'ଠିକ୍ ସମୟରେ ଘଣ୍ଟି ଓ ସ୍ୱର ମାଧ୍ୟମରେ ଆପଣଙ୍କ ମୁଖ୍ୟ କାର୍ଯ୍ୟ ମନେପକାଇ ଦେବ।'
-                  : 'Set exact start times to receive spoken audio alerts for your key daily agendas.'}
-              </p>
-            </div>
-
-            <form onSubmit={handleAddAgenda} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {isOr ? 'କାର୍ଯ୍ୟ / ଏଜେଣ୍ଡା *' : 'Agenda / Task Title *'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newAgendaTitle}
-                  onChange={(e) => setNewAgendaTitle(e.target.value)}
-                  placeholder={
-                    isOr
-                      ? 'ଯଥା: ବ୍ୟାଙ୍କ କାମ / ଜମି ପରିଦର୍ଶନ / ଅଧ୍ୟୟନ'
-                      : 'e.g., Client call, Bank visit, Evening revision'
-                  }
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-950 min-h-[44px]"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {isOr ? 'ଆଲର୍ଟ ସମୟ *' : 'Alert Time *'}
-                  </label>
-                  <input
-                    type="time"
-                    required
-                    value={newAgendaTime}
-                    onChange={(e) => setNewAgendaTime(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-mono-tabular font-bold text-slate-950 min-h-[44px]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {isOr ? 'ବର୍ଗ' : 'Category'}
-                  </label>
-                  <select
-                    value={newAgendaCategory}
-                    onChange={(e) => setNewAgendaCategory(e.target.value as AgendaCategory)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-950 min-h-[44px]"
-                  >
-                    <option value="main">{isOr ? 'ମୁଖ୍ୟ କାର୍ଯ୍ୟ' : 'Main Work'}</option>
-                    <option value="health">{isOr ? 'ସ୍ୱାସ୍ଥ୍ୟ' : 'Health'}</option>
-                    <option value="family">{isOr ? 'ପରିବାର' : 'Family'}</option>
-                    <option value="learning">{isOr ? 'ଅଧ୍ୟୟନ' : 'Learning'}</option>
-                    <option value="errand">{isOr ? 'ଅନ୍ୟାନ୍ୟ' : 'Errand'}</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {isOr ? 'ଟିପ୍ପଣୀ (ଐଚ୍ଛିକ)' : 'Notes (Optional)'}
-                </label>
-                <input
-                  type="text"
-                  value={newAgendaNotes}
-                  onChange={(e) => setNewAgendaNotes(e.target.value)}
-                  placeholder={isOr ? 'ଗୁରୁତ୍ୱପୂର୍ଣ୍ଣ ସୂଚନା ଲେଖନ୍ତୁ' : 'Preparation details or location'}
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-950 min-h-[44px]"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-4 text-xs font-medium text-slate-800">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={newAgendaIsMain}
-                    onChange={(e) => setNewAgendaIsMain(e.target.checked)}
-                    className="h-4 w-4 accent-emerald-800"
-                  />
-                  <span>{isOr ? 'ମୁଖ୍ୟ ଏଜେଣ୍ଡା (Main Agenda)' : 'Mark as Main Agenda'}</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={newAgendaAlert}
-                    onChange={(e) => setNewAgendaAlert(e.target.checked)}
-                    className="h-4 w-4 accent-emerald-800"
-                  />
-                  <span>{isOr ? 'ଅଡିଓ ଆଲର୍ଟ ଚାଲୁ' : 'Audible Voice Alert'}</span>
-                </label>
-              </div>
-
-              <button
-                type="submit"
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-800 text-white px-5 py-3 text-sm font-semibold hover:bg-emerald-900 cursor-pointer min-h-[48px]"
-              >
-                <Plus className="w-4 h-4" />
-                <span>{isOr ? 'କାର୍ଯ୍ୟ ସୂଚୀରେ ଯୋଡ଼ନ୍ତୁ' : 'Add to Daily Schedule'}</span>
-              </button>
-            </form>
-          </section>
-
-          {/* RIGHT (7 cols): CHRONOLOGICAL AGENDA LIST & COMPLETION BAR */}
-          <section className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
-            <div className="space-y-3 border-b border-slate-200 pb-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-950">
-                    {isOr ? 'ଆଜିର ସମୟ-ଭିତ୍ତିକ କାର୍ଯ୍ୟ ସୂଚୀ' : "Today's Timed Agenda"}
-                  </h2>
-                  <p className="text-xs text-slate-600 font-mono-tabular mt-0.5">
-                    {completedAgendasCount} / {agendas.length} {isOr ? 'ସମ୍ପୂର୍ଣ୍ଣ' : 'completed'} (
-                    {agendaProgressPct}%)
-                  </p>
-                </div>
-
-                {/* Filter Segmented Control */}
-                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">
-                  {(
-                    [
-                      { id: 'all', label: isOr ? 'ସମସ୍ତ' : 'All' },
-                      { id: 'main', label: isOr ? 'ମୁଖ୍ୟ' : 'Main' },
-                      { id: 'pending', label: isOr ? 'ବାକି' : 'Pending' },
-                      { id: 'done', label: isOr ? 'ସମ୍ପୂର୍ଣ୍ଣ' : 'Done' },
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setAgendaFilter(f.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        agendaFilter === f.id
-                          ? 'bg-white text-slate-950 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-950'
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                <div
-                  className="h-full bg-emerald-700 transition-[width] duration-300"
-                  style={{ width: `${agendaProgressPct}%` }}
-                />
-              </div>
-            </div>
-
-            {filteredAgendas.length > 0 ? (
-              <div className="divide-y divide-slate-200">
-                {filteredAgendas.map((item) => (
-                  <div
-                    key={item.id}
-                    className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="flex items-start gap-3 min-w-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAgendas((prev) =>
-                            prev.map((a) =>
-                              a.id === item.id ? { ...a, completed: !a.completed } : a
-                            )
-                          )
-                        }
-                        aria-label={`Toggle ${item.title}`}
-                        className="mt-0.5 text-emerald-800 hover:text-emerald-950 cursor-pointer shrink-0 p-1"
-                      >
-                        {item.completed ? (
-                          <CheckCircle2 className="w-5 h-5" />
-                        ) : (
-                          <Circle className="w-5 h-5 text-slate-400" />
-                        )}
-                      </button>
-
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-slate-500">
-                          <span className="font-mono-tabular font-bold text-slate-900">
-                            {formatHHMM12(item.time)}
-                          </span>
-                          <span aria-hidden="true"> · </span>
-                          <span>{categoryLabels[item.category][isOr ? 'or' : 'en']}</span>
-                          {item.isMainAgenda && (
-                            <>
-                              <span aria-hidden="true"> · </span>
-                              <span className="font-semibold text-emerald-800">
-                                {isOr ? 'ମୁଖ୍ୟ ଏଜେଣ୍ଡା' : 'Main Agenda'}
-                              </span>
-                            </>
-                          )}
-                        </p>
-                        <h3
-                          className={`text-base font-bold mt-0.5 ${
-                            item.completed ? 'line-through text-slate-400' : 'text-slate-950'
-                          }`}
-                        >
-                          {item.title}
-                        </h3>
-                        {item.notes && (
-                          <p className="text-xs text-slate-600 mt-0.5">{item.notes}</p>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playAgendaAlertChime();
-                          window.setTimeout(() => {
-                            speakText(
-                              isOr
-                                ? `କାର୍ଯ୍ୟ ସୂଚୀ: ${item.title}। ସମୟ ${formatHHMM12(item.time)}।`
-                                : `Agenda alert: ${item.title}, scheduled at ${formatHHMM12(item.time)}.`,
-                              lang
-                            );
-                          }, 500);
-                        }}
-                        title={isOr ? 'ଆଲର୍ଟ ଶୁଣନ୍ତୁ' : 'Test audible alert'}
-                        className="inline-flex items-center justify-center w-10 h-10 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
-                      >
-                        <Volume2 className="w-4 h-4" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAgendas((prev) =>
-                            prev.map((a) =>
-                              a.id === item.id ? { ...a, alertEnabled: !a.alertEnabled } : a
-                            )
-                          )
-                        }
-                        title={item.alertEnabled ? 'Mute alert' : 'Enable alert'}
-                        className={`inline-flex items-center justify-center w-10 h-10 rounded-xl border cursor-pointer ${
-                          item.alertEnabled
-                            ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-                            : 'border-slate-200 bg-white text-slate-400'
-                        }`}
-                      >
-                        {item.alertEnabled ? (
-                          <Bell className="w-4 h-4" />
-                        ) : (
-                          <BellOff className="w-4 h-4" />
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAgendas((prev) => prev.filter((a) => a.id !== item.id))
-                        }
-                        aria-label={`Delete ${item.title}`}
-                        className="inline-flex items-center justify-center w-10 h-10 rounded-xl border border-slate-200 bg-white text-red-600 hover:bg-red-50 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-600">
-                {isOr
-                  ? 'ଏହି ଫିଲ୍ଟର୍‌ରେ କୌଣସି କାର୍ଯ୍ୟ ନାହିଁ।'
-                  : 'No agenda tasks match this filter.'}
-              </div>
-            )}
-          </section>
-        </div>
-      )}
 
       {/* ==================================================================== */}
       {/* TAB 3: BEDTIME ROUTINE, WIND-DOWN & RELAXING AUDIO / BHAJANS / LORE  */}
@@ -1951,6 +1816,11 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
           </section>
         </div>
       )}
+
+      {/* ==================================================================== */}
+      {/* TAB 4: PIN-PROTECTED DAILY DIARY (100% OFFLINE INDEXEDDB)            */}
+      {/* ==================================================================== */}
+      {activeTab === 'diary' && <DailyDiaryPanel lang={lang} />}
       </div>
     </div>
   );

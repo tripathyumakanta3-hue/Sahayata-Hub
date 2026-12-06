@@ -2,6 +2,7 @@ import {
   Sprout,
   GraduationCap,
   HeartPulse,
+  Landmark,
   LayoutGrid,
   ChevronRight,
   CheckCircle2,
@@ -32,15 +33,28 @@ interface RoleOptionCard {
 
 const ROLE_OPTIONS: RoleOptionCard[] = [
   {
+    id: 'citizen',
+    icon: Landmark,
+    iconBg: 'bg-teal-800 text-white shadow-teal-950/25',
+    titleEn: 'Citizens',
+    titleOr: 'ନାଗରିକ (Citizens)',
+    hubLabelEn: 'HELPDESK · 5 Citizen Services',
+    hubLabelOr: 'ହେଲ୍ପଡେସ୍କ · ୫ଟି ନାଗରିକ ସେବା',
+    highlightsEn: ['Kaushal Hub & Rojgar Seba', 'Civic Report & Career Jobs', 'Govt Scheme Helpdesk'],
+    highlightsOr: ['କୌଶଳ ହବ୍ ଓ ରୋଜଗାର ସେବା', 'ନାଗରିକ ରିପୋର୍ଟ ଓ ଚାକିରି', 'ସରକାରୀ ଯୋଜନା ହେଲ୍ପଡେସ୍କ'],
+    ctaEn: 'Open HELPDESK',
+    ctaOr: 'ହେଲ୍ପଡେସ୍କ ଖୋଲନ୍ତୁ',
+  },
+  {
     id: 'farmer',
     icon: Sprout,
     iconBg: 'bg-emerald-800 text-white shadow-emerald-950/25',
     titleEn: 'Farmer',
     titleOr: 'ଚାଷୀ (Farmer)',
-    hubLabelEn: 'Krishi Mitra · Bazaar & Seva',
-    hubLabelOr: 'କୃଷି ମିତ୍ର · ରୋଜଗାର ବଜାର',
-    highlightsEn: ['Crop Disease Doctor', 'Soil Fertilizer Plan', 'Farm Labor & Tractors'],
-    highlightsOr: ['ଫସଲ ରୋଗ ଡାକ୍ତର', 'ମୃତ୍ତିକା ସାର ହିସାବ', 'ଶ୍ରମିକ ଓ ଟ୍ରାକ୍ଟର ବୁକିଂ'],
+    hubLabelEn: 'Krishi Mitra · Mandi & Crop Care',
+    hubLabelOr: 'କୃଷି ମିତ୍ର · ମଣ୍ଡି ଦର ଓ ଫସଲ ସେବା',
+    highlightsEn: ['Crop Disease Doctor', 'Soil Fertilizer Plan', 'Odisha Mandi Prices & MSP'],
+    highlightsOr: ['ଫସଲ ରୋଗ ଡାକ୍ତର', 'ମୃତ୍ତିକା ସାର ହିସାବ', 'ଓଡ଼ିଶା ମଣ୍ଡି ଦର ଓ MSP'],
     ctaEn: 'Open Farmer Hub',
     ctaOr: 'ଚାଷୀ ହବ୍ ଖୋଲନ୍ତୁ',
   },
@@ -52,8 +66,8 @@ const ROLE_OPTIONS: RoleOptionCard[] = [
     titleOr: 'ଶିକ୍ଷକ ଓ ଛାତ୍ର',
     hubLabelEn: 'Learner Hub · Classroom Suite',
     hubLabelOr: 'ଶିକ୍ଷାର୍ଥୀ କେନ୍ଦ୍ର · ପରୀକ୍ଷା ସୁଟ୍',
-    highlightsEn: ['OMR Scanner & Report Cards', 'Timetable & Question Papers', 'Photo Solver & Notes'],
-    highlightsOr: ['OMR ସ୍କାନର୍ ଓ ରିପୋର୍ଟ କାର୍ଡ', 'ସମୟସାରଣୀ ଓ ପ୍ରଶ୍ନପତ୍ର', 'ଫଟୋ ସଲ୍ଭର୍ ଓ ନୋଟ୍ସ'],
+    highlightsEn: ['OMR Scanner & Track Student', 'Timetable & Question Papers', 'Photo Solver & Notes'],
+    highlightsOr: ['OMR ସ୍କାନର୍ ଓ ଛାତ୍ର ଟ୍ରାକିଂ', 'ସମୟସାରଣୀ ଓ ପ୍ରଶ୍ନପତ୍ର', 'ଫଟୋ ସଲ୍ଭର୍ ଓ ନୋଟ୍ସ'],
     ctaEn: 'Open Learner Hub',
     ctaOr: 'ଶିକ୍ଷାର୍ଥୀ କେନ୍ଦ୍ର ଖୋଲନ୍ତୁ',
   },
@@ -76,10 +90,10 @@ const ROLE_OPTIONS: RoleOptionCard[] = [
     iconBg: 'bg-slate-900 text-white shadow-slate-950/25',
     titleEn: 'All Features',
     titleOr: 'ସମସ୍ତ ସେବା',
-    hubLabelEn: 'Complete App Launcher · 9 Modules',
-    hubLabelOr: 'ସମ୍ପୂର୍ଣ୍ଣ ଆପ୍ · ସମସ୍ତ ୯ଟି ସେବା',
-    highlightsEn: ['Weather & Smart Vision', 'Sign Bridge & Routine', 'MDM & Smart Calculators'],
-    highlightsOr: ['ପାଣିପାଗ ଓ ଦିବ୍ୟ ଦୃଷ୍ଟି', 'ସଙ୍କେତ ସେତୁ ଓ ରୁଟିନ୍', 'MDM ଓ କାଲକୁଲେଟର୍'],
+    hubLabelEn: 'Complete App Launcher · 10 Modules',
+    hubLabelOr: 'ସମ୍ପୂର୍ଣ୍ଣ ଆପ୍ · ସମସ୍ତ ୧୦ଟି ସେବା',
+    highlightsEn: ['HELPDESK & Krishi Mitra', 'Learner Hub & Swasthya', 'Traffic AI, Weather & Smart Vision'],
+    highlightsOr: ['ହେଲ୍ପଡେସ୍କ ଓ କୃଷି ମିତ୍ର', 'ଶିକ୍ଷାର୍ଥୀ କେନ୍ଦ୍ର ଓ ସ୍ୱାସ୍ଥ୍ୟ', 'ଟ୍ରାଫିକ୍ AI, ପାଣିପାଗ ଓ ଦିବ୍ୟ ଦୃଷ୍ଟି'],
     ctaEn: 'Open App Launcher',
     ctaOr: 'ସମ୍ପୂର୍ଣ୍ଣ ଆପ୍ ଖୋଲନ୍ତୁ',
   },
@@ -170,7 +184,7 @@ export function RoleLandingScreen({
           </div>
         </section>
 
-        {/* 4 Elevated Tactile Role Cards */}
+        {/* 5 Elevated Tactile Role Cards */}
         <section aria-label="Select your profile" className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {ROLE_OPTIONS.map((role) => {
             const Icon = role.icon;
@@ -183,6 +197,8 @@ export function RoleLandingScreen({
                 type="button"
                 onClick={() => onSelectRole(role.id)}
                 className={`app-elevated-card app-tactile group text-left p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer min-h-[196px] ${
+                  role.id === 'all' ? 'md:col-span-2' : ''
+                } ${
                   isCurrent
                     ? 'ring-2 ring-emerald-700 border-emerald-700'
                     : 'hover:border-emerald-600/80 hover:shadow-[0_12px_28px_-6px_rgba(15,23,42,0.13)]'
