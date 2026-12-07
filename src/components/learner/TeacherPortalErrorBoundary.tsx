@@ -71,8 +71,8 @@ export class TeacherPortalErrorBoundary extends Component<
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed">
               {isOr
-                ? 'ଅଫଲାଇନ୍ କିମ୍ବା ଡିଭାଇସ୍ ଷ୍ଟୋରେଜ୍ ସମସ୍ୟା ଯୋଗୁଁ ଏହି ଶିକ୍ଷକ ସାଧନ ଅସ୍ଥାୟୀ ଭାବେ ବନ୍ଦ ହୋଇଛି। ଆପଣଙ୍କର ଅନଲକ୍ ସ୍ଥିତି ସୁରକ୍ଷିତ ଅଛି — ପୁନଃ ଚେଷ୍ଟା କରନ୍ତୁ କିମ୍ବା ଅନ୍ୟ ଶିକ୍ଷକ ସାଧନ ବାଛନ୍ତୁ।'
-                : 'This teacher tool encountered a temporary issue while loading (for example, offline cache or device storage limits). Your Teacher Portal session remains unlocked — retry below or pick another tool above.'}
+                ? 'ଅଫଲାଇନ୍ କିମ୍ବା ଡିଭାଇସ୍ ଷ୍ଟୋରେଜ୍ ସମସ୍ୟା ଯୋଗୁଁ ଏହି ଶିକ୍ଷକ ସାଧନ ଅସ୍ଥାୟୀ ଭାବେ ବନ୍ଦ ହୋଇଛି। ଦୟାକରି ପୁନଃ ଚେଷ୍ଟା କରନ୍ତୁ କିମ୍ବା ଉପରୁ ଅନ୍ୟ ଶିକ୍ଷକ ସାଧନ ବାଛନ୍ତୁ।'
+                : 'This teacher tool encountered a temporary issue while loading (for example, offline cache or device storage limits). Retry below or pick another tool above.'}
             </p>
             {this.state.errorMessage && (
               <p className="text-xs font-mono-tabular text-slate-500 pt-1 break-words">

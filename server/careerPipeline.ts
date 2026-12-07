@@ -1403,7 +1403,7 @@ const store: PipelineStore = {
   jobsMap: new Map<string, IngestedJobPosting>(),
   connectors: initialConnectors.map((c) => ({ ...c })),
   running: false,
-  autoSyncEnabled: true,
+  autoSyncEnabled: false,
   intervalMinutes: 15,
   lastSyncAt: null,
   nextSyncAt: null,
@@ -1608,9 +1608,8 @@ export async function runCareerIngestionSweep(options?: {
 
     store.lastSyncAt = new Date().toISOString();
     store.totalRuns += 1;
-    store.nextSyncAt = store.autoSyncEnabled
-      ? new Date(Date.now() + store.intervalMinutes * 60_000).toISOString()
-      : null;
+    store.autoSyncEnabled = false;
+    store.nextSyncAt = null;
 
     await saveCacheToDisk();
   } finally {
@@ -1636,29 +1635,13 @@ function rescheduleAutoTimer(): void {
     clearInterval(store.timer);
     store.timer = null;
   }
-  if (!store.autoSyncEnabled) {
-    store.nextSyncAt = null;
-    return;
-  }
-  const ms = Math.max(5, Math.min(120, store.intervalMinutes)) * 60_000;
-  store.nextSyncAt = new Date(Date.now() + ms).toISOString();
-  store.timer = setInterval(() => {
-    runCareerIngestionSweep().catch((err) => {
-      console.warn('[CareerPipeline] Scheduled sweep error:', err);
-    });
-  }, ms);
+  store.autoSyncEnabled = false;
+  store.nextSyncAt = null;
 }
 
 export function startCareerIngestionScheduler(): void {
-  void loadCacheFromDisk().then(() => {
-    rescheduleAutoTimer();
-    // Run an initial live ingestion sweep shortly after startup
-    setTimeout(() => {
-      runCareerIngestionSweep().catch((err) => {
-        console.warn('[CareerPipeline] Initial boot sweep error:', err);
-      });
-    }, 3000);
-  });
+  // Load cached jobs from disk only; automated scheduled background sweeps are disabled.
+  void loadCacheFromDisk();
 }
 
 // ============================================================================
@@ -1726,32 +1709,15 @@ export function registerCareerPipelineRoutes(app: Express): void {
     }
   });
 
-  // 4. Configure automated ingestion schedule
-  app.post('/api/career/pipeline/config', (req, res) => {
-    const body = (req.body ?? {}) as {
-      autoSyncEnabled?: boolean;
-      intervalMinutes?: number;
-    };
-    if (typeof body.autoSyncEnabled === 'boolean') {
-      store.autoSyncEnabled = body.autoSyncEnabled;
-    }
-    if (typeof body.intervalMinutes === 'number' && Number.isFinite(body.intervalMinutes)) {
-      const allowed = [5, 15, 30, 60];
-      const clamped = allowed.includes(body.intervalMinutes) ? body.intervalMinutes : 15;
-      store.intervalMinutes = clamped;
-    }
+  // 4. Pipeline config (scheduled auto-sync remains disabled; strictly on-demand)
+  app.post('/api/career/pipeline/config', (_req, res) => {
+    store.autoSyncEnabled = false;
     rescheduleAutoTimer();
     const snapshot = getPipelineSnapshot();
-    broadcastSseEvent('pipeline_status', {
-      running: snapshot.running,
-      autoSyncEnabled: snapshot.autoSyncEnabled,
-      intervalMinutes: snapshot.intervalMinutes,
-      nextSyncAt: snapshot.nextSyncAt,
-    });
     res.json({
-      autoSyncEnabled: snapshot.autoSyncEnabled,
+      autoSyncEnabled: false,
       intervalMinutes: snapshot.intervalMinutes,
-      nextSyncAt: snapshot.nextSyncAt,
+      nextSyncAt: null,
     });
   });
 

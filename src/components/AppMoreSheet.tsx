@@ -14,24 +14,26 @@ import {
   Repeat,
   Check,
   UserCircle2,
+  LogOut,
+  Mail,
+  Phone,
 } from 'lucide-react';
-import type { Language, ModuleId, UserRoleId } from '../types';
+import type { Language, ModuleId, UserOnboardingProfile, UserRoleId } from '../types';
 import { TRANSLATIONS } from '../i18n/translations';
-import { getRoleDisplayLabel } from '../utils/roleStorage';
+import { CORE_USER_ROLES, getRoleDisplayLabel } from '../utils/roleStorage';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AppMoreSheetProps {
   open: boolean;
   lang: Language;
   activeModule: ModuleId;
-  userRole: UserRoleId | null;
+  userProfile: UserOnboardingProfile;
   onClose: () => void;
   onNavigate: (moduleId: ModuleId) => void;
   onSelectRole: (role: UserRoleId) => void;
   onOpenRoleLanding: () => void;
+  onResetProfile: () => void;
 }
-
-const ROLE_OPTIONS: UserRoleId[] = ['citizen', 'farmer', 'learner', 'elder', 'all'];
 
 export interface AppLauncherItem {
   id: Exclude<ModuleId, 'home'>;
@@ -57,11 +59,12 @@ export function AppMoreSheet({
   open,
   lang,
   activeModule,
-  userRole,
+  userProfile,
   onClose,
   onNavigate,
   onSelectRole,
   onOpenRoleLanding,
+  onResetProfile,
 }: AppMoreSheetProps) {
   const isOr = lang === 'or';
   const t = TRANSLATIONS[lang];
@@ -101,19 +104,28 @@ export function AppMoreSheet({
 
         {/* Sheet Header */}
         <div className="px-5 pb-3.5 pt-1 flex items-center justify-between gap-3 border-b border-slate-200 shrink-0">
-          <div>
-            <h2 className="text-lg font-extrabold tracking-tight text-slate-950">
+          <div className="min-w-0">
+            <h2 className="text-lg font-extrabold tracking-tight text-slate-950 truncate">
               {isOr ? 'ସମସ୍ତ ସେବା ଓ ପ୍ରୋଫାଇଲ୍' : 'All Modules & Profile'}
             </h2>
-            <p className="text-xs font-medium text-slate-500">
-              {t.appName} · {userRole ? getRoleDisplayLabel(userRole, lang) : getRoleDisplayLabel('all', lang)}
+            <p className="text-xs font-medium text-slate-500 flex items-center gap-1.5 truncate mt-0.5">
+              <span>{getRoleDisplayLabel(userProfile.role, lang)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 font-mono-tabular text-slate-700 truncate">
+                {userProfile.userIdType === 'email' ? (
+                  <Mail className="w-3 h-3 shrink-0" />
+                ) : (
+                  <Phone className="w-3 h-3 shrink-0" />
+                )}
+                <span className="truncate">{userProfile.userId}</span>
+              </span>
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label={isOr ? 'ବନ୍ଦ କରନ୍ତୁ' : 'Close'}
-            className="app-tactile inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-slate-100 text-slate-800 hover:bg-slate-200 cursor-pointer"
+            className="app-tactile inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-slate-100 text-slate-800 hover:bg-slate-200 shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" strokeWidth={2.5} />
           </button>
@@ -165,7 +177,7 @@ export function AppMoreSheet({
               <div className="flex items-center gap-2">
                 <UserCircle2 className="w-4 h-4 text-emerald-800" />
                 <h3 className="text-xs font-extrabold tracking-wide text-slate-500">
-                  {isOr ? 'ପ୍ରୋଫାଇଲ୍ ବଦଳାନ୍ତୁ' : 'Switch Role Workspace'}
+                  {isOr ? 'ଭୂମିକା ବଦଳାନ୍ତୁ' : 'Switch Role Workspace'}
                 </h3>
               </div>
               <button
@@ -174,16 +186,16 @@ export function AppMoreSheet({
                   onClose();
                   onOpenRoleLanding();
                 }}
-                className="inline-flex items-center gap-1 text-xs font-bold text-emerald-800 hover:underline cursor-pointer min-h-[36px]"
+                className="inline-flex items-center gap-1 text-xs font-bold text-emerald-800 hover:underline cursor-pointer min-h-[36px] whitespace-nowrap"
               >
                 <Repeat className="w-3.5 h-3.5" />
-                <span>{isOr ? 'ଭୂମିକା ସ୍କ୍ରିନ୍' : 'Role Welcome'}</span>
+                <span>{isOr ? 'ID ଓ ପ୍ରୋଫାଇଲ୍ ଏଡିଟ୍' : 'Edit Profile & ID'}</span>
               </button>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              {ROLE_OPTIONS.map((roleId) => {
-                const isCurrent = (userRole ?? 'all') === roleId;
+              {CORE_USER_ROLES.map((roleId) => {
+                const isCurrent = userProfile.role === roleId;
                 return (
                   <button
                     key={roleId}
@@ -193,8 +205,6 @@ export function AppMoreSheet({
                       onClose();
                     }}
                     className={`app-tactile flex items-center justify-between gap-2 px-4 py-3 rounded-2xl text-sm font-bold border min-h-[50px] cursor-pointer ${
-                      roleId === 'all' ? 'col-span-2' : ''
-                    } ${
                       isCurrent
                         ? 'bg-emerald-800 text-white border-emerald-900 shadow-sm'
                         : 'bg-white text-slate-800 border-slate-200 hover:border-slate-300'
@@ -208,9 +218,20 @@ export function AppMoreSheet({
             </div>
           </div>
 
-          {/* Optional PWA Install Button */}
-          <div className="pt-1 flex items-center justify-between gap-3">
+          {/* PWA Install & Switch User Account Actions */}
+          <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <PWAInstallButton lang={lang} variant="primary" />
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onResetProfile();
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-red-50 hover:border-red-200 text-xs font-bold text-slate-700 hover:text-red-800 min-h-[42px] cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span>{isOr ? 'ପ୍ରୋଫାଇଲ୍ ବଦଳାନ୍ତୁ / ଲଗଆଉଟ୍' : 'Switch User'}</span>
+            </button>
           </div>
         </div>
       </div>

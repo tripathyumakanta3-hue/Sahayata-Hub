@@ -258,7 +258,7 @@ function buildOfflineDemoPipeline(): CareerPipelineSnapshot {
   ];
   return {
     running: false,
-    autoSyncEnabled: true,
+    autoSyncEnabled: false,
     intervalMinutes: 15,
     lastSyncAt: nowIso,
     nextSyncAt: null,
@@ -277,7 +277,11 @@ function loadCachedCareerPipeline(): CareerPipelineSnapshot {
     if (raw) {
       const parsed = JSON.parse(raw) as CareerPipelineSnapshot;
       if (parsed && Array.isArray(parsed.jobs) && parsed.jobs.length > 0) {
-        return parsed;
+        return {
+          ...parsed,
+          autoSyncEnabled: false,
+          nextSyncAt: null,
+        };
       }
     }
   } catch {
@@ -295,9 +299,9 @@ export function CareerOpportunityProvider({ children }: { children: ReactNode })
   const [pipeline, setPipeline] = useState<CareerPipelineSnapshot | null>(() =>
     loadCachedCareerPipeline()
   );
-  const [loadingJobs, setLoadingJobs] = useState(false);
+  const [loadingJobs] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [streamConnected, setStreamConnected] = useState(false);
+  const [streamConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [applications, setApplications] = useState<CareerSavedApplication[]>(() =>
@@ -461,96 +465,8 @@ export function CareerOpportunityProvider({ children }: { children: ReactNode })
     });
   }, []);
 
-  // 2. Fetch initial job snapshot from server pipeline
-  const fetchSnapshot = useCallback(async (isInitialBoot = false) => {
-    try {
-      const resp = await fetch('/api/career/jobs');
-      if (!resp.ok) throw new Error('Unable to fetch career opportunities.');
-      const data = (await resp.json()) as CareerPipelineSnapshot;
-      setPipeline(data);
-      try {
-        localStorage.setItem(CAREER_PIPELINE_CACHE_KEY, JSON.stringify(data));
-      } catch {
-        // Ignore storage quota errors
-      }
-      setError(null);
-
-      // On first load ever, seed top strong matches into notifications inbox without interrupting arrival (no arrival popup!)
-      if (isInitialBoot && seenJobIdsRef.current.size === 0 && data.jobs.length > 0) {
-        processNewlyDiscoveredJobs(data.jobs, false);
-      } else if (data.jobs.length > 0) {
-        processNewlyDiscoveredJobs(data.jobs, true);
-      }
-    } catch {
-      // Fall back gracefully to cached/demo Odisha job postings in offline mode
-      setPipeline((prev) => prev ?? loadCachedCareerPipeline());
-      setError(null);
-    } finally {
-      setLoadingJobs(false);
-    }
-  }, [processNewlyDiscoveredJobs]);
-
-  useEffect(() => {
-    void fetchSnapshot(true);
-  }, [fetchSnapshot]);
-
-  // 3. Subscribe to Server-Sent Events (/api/career/stream) for real-time pushed vacancies
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
-    const es = new EventSource('/api/career/stream');
-
-    es.addEventListener('connected', () => {
-      setStreamConnected(true);
-    });
-
-    es.addEventListener('pipeline_status', (event) => {
-      try {
-        const data = JSON.parse((event as MessageEvent).data) as {
-          running?: boolean;
-          autoSyncEnabled?: boolean;
-          intervalMinutes?: number;
-          nextSyncAt?: string | null;
-        };
-        if (typeof data.running === 'boolean') setSyncing(data.running);
-        setPipeline((prev) =>
-          prev
-            ? {
-                ...prev,
-                running: data.running ?? prev.running,
-                autoSyncEnabled: data.autoSyncEnabled ?? prev.autoSyncEnabled,
-                intervalMinutes: data.intervalMinutes ?? prev.intervalMinutes,
-                nextSyncAt: data.nextSyncAt !== undefined ? data.nextSyncAt : prev.nextSyncAt,
-              }
-            : prev
-        );
-      } catch {
-        // Ignore malformed SSE frame
-      }
-    });
-
-    es.addEventListener('job_batch', (event) => {
-      try {
-        const payload = JSON.parse((event as MessageEvent).data) as {
-          newlyDiscovered?: IngestedJobPosting[];
-        };
-        if (Array.isArray(payload.newlyDiscovered) && payload.newlyDiscovered.length > 0) {
-          processNewlyDiscoveredJobs(payload.newlyDiscovered, true);
-        }
-        void fetchSnapshot(false);
-      } catch {
-        // Ignore
-      }
-    });
-
-    es.onerror = () => {
-      setStreamConnected(false);
-    };
-
-    return () => {
-      es.close();
-      setStreamConnected(false);
-    };
-  }, [fetchSnapshot, processNewlyDiscoveredJobs]);
+  // Automated background syncing and SSE push streams are disabled.
+  // Cached/local job postings load immediately and live updates run strictly on demand when the user clicks "Sync Data".
 
   // Auto-hide toast after 10 seconds
   useEffect(() => {
@@ -600,7 +516,17 @@ export function CareerOpportunityProvider({ children }: { children: ReactNode })
         if (!resp.ok) {
           throw new Error(data.error || 'Sync failed.');
         }
-        setPipeline(data);
+        const normalizedSnapshot: CareerPipelineSnapshot = {
+          ...data,
+          autoSyncEnabled: false,
+          nextSyncAt: null,
+        };
+        setPipeline(normalizedSnapshot);
+        try {
+          localStorage.setItem(CAREER_PIPELINE_CACHE_KEY, JSON.stringify(normalizedSnapshot));
+        } catch {
+          // Ignore storage quota errors
+        }
         const discovered = Array.isArray(data.newlyDiscovered) ? data.newlyDiscovered : [];
         if (discovered.length > 0) {
           processNewlyDiscoveredJobs(discovered, true);

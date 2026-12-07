@@ -93,7 +93,7 @@ interface MorningAssemblyStore {
 }
 
 const DEFAULT_CONFIG: MorningAssemblyConfig = {
-  enabled: true,
+  enabled: false,
   scheduleTime: '06:00',
   timezone: 'Asia/Kolkata',
   schoolName: 'Govt. High School, Odisha',
@@ -103,12 +103,7 @@ const DEFAULT_CONFIG: MorningAssemblyConfig = {
   lastAutoError: null,
 };
 
-let autoGenInProgress = false;
-let schedulerInterval: ReturnType<typeof setInterval> | null = null;
-let nextAutoRetryAt = 0;
-let autoFailureDateKey: string | null = null;
-let autoFailureCount = 0;
-const MAX_AUTO_RETRIES_PER_DAY = 3;
+// Automated background assembly generation is disabled; scripts are generated strictly on demand.
 
 export function getIstDateParts(now = new Date()): {
   dateKey: string;
@@ -602,104 +597,25 @@ export async function generateMorningAssemblyScript(options: {
   );
   store.scripts = [script, ...filtered].slice(0, 30);
 
-  if (options.triggeredBy === 'auto_6am') {
-    store.config.lastAutoRunDateKey = script.dateKey;
-    store.config.lastAutoRunAt = script.generatedAt;
-  }
+  store.config.enabled = false;
   store.config.lastAutoError = null;
-  autoFailureCount = 0;
-  nextAutoRetryAt = 0;
 
   await writeAssemblyStore(store);
   return script;
 }
 
 /**
- * Checks whether the daily 6:00 AM IST automated script is due and generates it if missing.
- * Uses smart exponential cooldown and a daily retry cap to avoid burning API quota on 429 errors.
+ * Automated daily 6:00 AM background assembly generation is disabled.
+ * Morning assembly scripts are generated strictly on-demand when the user clicks "Generate".
  */
 export async function checkAndRunDaily6AmAssembly(): Promise<void> {
-  if (autoGenInProgress) return;
-  if (!process.env.GEMINI_API_KEY) return;
-  if (Date.now() < nextAutoRetryAt) return;
-
-  const ist = getIstDateParts();
-  if (autoFailureDateKey !== ist.dateKey) {
-    autoFailureDateKey = ist.dateKey;
-    autoFailureCount = 0;
-  }
-  if (autoFailureCount >= MAX_AUTO_RETRIES_PER_DAY) return;
-
-  try {
-    const store = await readAssemblyStore();
-    if (!store.config.enabled) return;
-
-    // Only trigger at or after 06:00 AM IST for today's date
-    if (ist.hour < 6) return;
-
-    const alreadyRanToday = store.config.lastAutoRunDateKey === ist.dateKey;
-    const hasTodayScript = store.scripts.some((s) => s.dateKey === ist.dateKey);
-    if (alreadyRanToday || hasTodayScript) return;
-
-    autoGenInProgress = true;
-    console.log(
-      `[MorningAssembly] Auto-generating daily 6:00 AM IST script for ${ist.dateKey} (${store.config.defaultLang})...`
-    );
-
-    await generateMorningAssemblyScript({
-      dateKey: ist.dateKey,
-      schoolName: store.config.schoolName,
-      lang: store.config.defaultLang,
-      triggeredBy: 'auto_6am',
-    });
-
-    console.log(`[MorningAssembly] Daily 6:00 AM script ready for ${ist.dateKey}.`);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    autoFailureDateKey = ist.dateKey;
-    autoFailureCount += 1;
-
-    // Back off generously on quota/auth errors (60 min) or progressively on transient failures (5/15/30 min)
-    const cooldownMs =
-      status === 429 || status === 403
-        ? 60 * 60_000
-        : autoFailureCount === 1
-        ? 5 * 60_000
-        : autoFailureCount === 2
-        ? 15 * 60_000
-        : 30 * 60_000;
-    nextAutoRetryAt = Date.now() + cooldownMs;
-
-    console.info(
-      `[MorningAssembly] Scheduled 6:00 AM attempt ${autoFailureCount}/${MAX_AUTO_RETRIES_PER_DAY} deferred (${Math.round(cooldownMs / 60_000)}m cooldown): ${message}`
-    );
-
-    try {
-      const store = await readAssemblyStore();
-      store.config.lastAutoError = message;
-      await writeAssemblyStore(store);
-    } catch {
-      // ignore disk write error
-    }
-  } finally {
-    autoGenInProgress = false;
-  }
+  return;
 }
 
 export function startMorningAssemblyScheduler(): void {
-  if (schedulerInterval) return;
-
-  // Check shortly after startup (in case server booted after 6:00 AM IST)
-  setTimeout(() => {
-    void checkAndRunDaily6AmAssembly();
-  }, 6000);
-
-  // Poll every 60 seconds to catch 6:00 AM IST reliably every day
-  schedulerInterval = setInterval(() => {
-    void checkAndRunDaily6AmAssembly();
-  }, 60_000);
+  // No-op: scheduled background generation is disabled.
 }
 
 export function isAutoAssemblyRunning(): boolean {
-  return autoGenInProgress;
+  return false;
 }

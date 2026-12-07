@@ -118,10 +118,15 @@ export function WeatherAlert({ lang }: WeatherAlertProps) {
     []
   );
 
-  // Initial load & automatic bilingual refresh on language switch
+  // Hydrate previously cached weather locally without auto-fetching on mount;
+  // live weather is fetched strictly when the user clicks Search, selects a district, or taps GPS.
   useEffect(() => {
-    fetchWeather(lastQueryRef.current, lang);
-  }, [lang, fetchWeather]);
+    const cached = readCachedWeather();
+    if (cached) {
+      setWeather(cached.data);
+      setShowingOfflineCache(true);
+    }
+  }, []);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

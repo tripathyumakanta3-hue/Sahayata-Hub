@@ -29,7 +29,6 @@ export function CivicIssuesHub({ lang, initialFocusReportId = null }: CivicIssue
     webhookConfigured,
     loading,
     submitting,
-    streamConnected,
     error,
     refreshReports,
     submitReport,
@@ -90,7 +89,7 @@ export function CivicIssuesHub({ lang, initialFocusReportId = null }: CivicIssue
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>{isOr ? 'ରିଫ୍ରେସ୍' : 'Refresh'}</span>
+              <span>{isOr ? 'ଡାଟା ସିଙ୍କ୍' : 'Sync Data'}</span>
             </button>
 
             {!user ? (
@@ -113,14 +112,7 @@ export function CivicIssuesHub({ lang, initialFocusReportId = null }: CivicIssue
               </button>
             ) : (
               <span className="text-xs font-medium text-slate-600 whitespace-nowrap">
-                {isOr ? 'କ୍ଲାଉଡ୍ ସିଙ୍କ୍ ସକ୍ରିୟ' : 'Cloud Sync Active'} ·{' '}
-                {streamConnected
-                  ? isOr
-                    ? 'ଲାଇଭ୍ ଷ୍ଟ୍ରିମ୍ ସଂଯୁକ୍ତ'
-                    : 'Live Stream Connected'
-                  : isOr
-                  ? 'ଅଫଲାଇନ୍ କ୍ୟାସ୍'
-                  : 'Offline Cache'}
+                {isOr ? 'କ୍ଲାଉଡ୍ ସାଇନ୍ ଇନ୍ · ଅନ-ଡିମାଣ୍ଡ ସିଙ୍କ୍' : 'Cloud Signed In · On-Demand Sync'}
               </span>
             )}
           </div>

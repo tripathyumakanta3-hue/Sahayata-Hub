@@ -23,9 +23,9 @@ export function CareerPipelinePanel({
   lang,
   pipeline,
   syncing,
-  streamConnected,
+  streamConnected: _streamConnected,
   onTriggerSync,
-  onUpdateConfig,
+  onUpdateConfig: _onUpdateConfig,
 }: CareerPipelinePanelProps) {
   const isOr = lang === 'or';
   const [aiQuery, setAiQuery] = useState('');
@@ -56,31 +56,25 @@ export function CareerPipelinePanel({
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
               <span className="inline-flex items-center gap-1.5 text-slate-700">
-                <Radio className={`w-3.5 h-3.5 ${streamConnected ? 'text-emerald-700' : 'text-amber-600'}`} />
+                <Radio className="w-3.5 h-3.5 text-slate-500" />
                 <span>
-                  {streamConnected
-                    ? isOr
-                      ? 'ରିଅଲ୍-ଟାଇମ୍ SSE ଷ୍ଟ୍ରିମ୍ ସଂଯୁକ୍ତ'
-                      : 'Real-Time Push Stream Connected'
-                    : isOr
-                    ? 'ପୁନଃସଂଯୋଗ ହେଉଛି'
-                    : 'Reconnecting Stream'}
+                  {isOr ? 'ଅନ-ଡିମାଣ୍ଡ ସିଙ୍କ୍ ମୋଡ୍' : 'On-Demand Sync Mode'}
                 </span>
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
-                {pipeline?.totalRuns ?? 0} {isOr ? 'ଥର ସିଙ୍କ୍' : 'sweeps completed'}
+                {pipeline?.totalRuns ?? 0} {isOr ? 'ଥର ସିଙ୍କ୍' : 'manual syncs completed'}
               </span>
             </div>
             <h2 className="text-xl font-bold tracking-tight text-slate-950">
               {isOr
-                ? 'ସ୍ୱୟଂଚାଳିତ ଚାକିରି ସ୍କ୍ରାପିଂ ଓ API ପାଇପଲାଇନ୍'
-                : 'Automated Scraping & API Ingestion Pipeline'}
+                ? 'ଅନ-ଡିମାଣ୍ଡ ଚାକିରି ଡାଟା ସିଙ୍କ୍ ପାଇପଲାଇନ୍'
+                : 'On-Demand Job Data Sync Pipeline'}
             </h2>
             <p className="text-sm text-slate-600 max-w-2xl">
               {isOr
-                ? 'ସରକାରୀ ଭର୍ତ୍ତି ପୋର୍ଟାଲ୍ (OSSC, OSSSC, OPSC, SSC, RRB, IBPS) ଏବଂ ଘରୋଇ ଚାକିରି API ରୁ ନିରନ୍ତର ନୂତନ ବିଜ୍ଞପ୍ତି ସଂଗ୍ରହ କରେ।'
-                : 'Continuously fetches live private job APIs, Odisha & Central government recruitment feeds, and allowlisted public portals with automatic deduplication.'}
+                ? 'ଆପଣ "ଡାଟା ସିଙ୍କ୍ କରନ୍ତୁ" କ୍ଲିକ୍ କଲେ ହିଁ ସରକାରୀ ଭର୍ତ୍ତି ପୋର୍ଟାଲ୍ (OSSC, OSSSC, OPSC, SSC, RRB, IBPS) ଓ ଘରୋଇ ଚାକିରି API ରୁ ନୂତନ ପଦବୀ ଆଣେ।'
+                : 'Fetches live private job APIs, Odisha & Central government recruitment feeds, and allowlisted official portals strictly on demand when you click Sync Data.'}
             </p>
           </div>
 
@@ -95,59 +89,30 @@ export function CareerPipelinePanel({
               <span>
                 {syncing
                   ? isOr
-                    ? 'ସିଙ୍କ୍ ଚାଲିଛି...'
-                    : 'Ingesting...'
+                    ? 'ଡାଟା ସିଙ୍କ୍ ହେଉଛି...'
+                    : 'Syncing Data...'
                   : isOr
-                  ? 'ସବୁ ଉତ୍ସ ସିଙ୍କ୍ କରନ୍ତୁ'
-                  : 'Sync All Sources Now'}
+                  ? 'ଡାଟା ସିଙ୍କ୍ କରନ୍ତୁ'
+                  : 'Sync Data'}
               </span>
             </button>
           </div>
         </div>
 
-        {/* Schedule Controls & Metrics Strip */}
+        {/* On-Demand Status & Metrics Strip */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-4 border-t border-slate-100">
           <div className="space-y-1">
             <p className="text-xs font-medium text-slate-500">
-              {isOr ? 'ସ୍ୱୟଂଚାଳିତ ସିଡ୍ୟୁଲର୍' : 'Auto-Ingestion Scheduler'}
+              {isOr ? 'ସ୍ୱୟଂଚାଳିତ ବ୍ୟାକଗ୍ରାଉଣ୍ଡ ସିଙ୍କ୍' : 'Background Auto-Sync'}
             </p>
-            <div className="flex items-center gap-2 pt-0.5">
-              <button
-                type="button"
-                onClick={() =>
-                  void onUpdateConfig({ autoSyncEnabled: !(pipeline?.autoSyncEnabled ?? true) })
-                }
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap cursor-pointer min-h-[36px] ${
-                  pipeline?.autoSyncEnabled
-                    ? 'bg-emerald-800 text-white border-emerald-800'
-                    : 'bg-slate-100 text-slate-700 border-slate-200'
-                }`}
-              >
-                {pipeline?.autoSyncEnabled
-                  ? isOr
-                    ? 'ଚାଲୁ ଅଛି'
-                    : 'Active'
-                  : isOr
-                  ? 'ବିରତି'
-                  : 'Paused'}
-              </button>
-              <select
-                aria-label="Sync interval"
-                value={pipeline?.intervalMinutes ?? 15}
-                onChange={(e) => void onUpdateConfig({ intervalMinutes: Number(e.target.value) })}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono tabular-nums text-slate-900 bg-white min-h-[36px]"
-              >
-                <option value={5}>Every 5 min</option>
-                <option value={15}>Every 15 min</option>
-                <option value={30}>Every 30 min</option>
-                <option value={60}>Every 60 min</option>
-              </select>
-            </div>
+            <p className="text-sm font-bold text-slate-800 pt-1">
+              {isOr ? 'ବନ୍ଦ (କେବଳ ଅନ-ଡିମାଣ୍ଡ)' : 'Disabled (On-Demand Only)'}
+            </p>
           </div>
 
           <div className="space-y-1">
             <p className="text-xs font-medium text-slate-500">
-              {isOr ? 'ଶେଷ ସିଙ୍କ୍ ସମୟ' : 'Last Completed Sweep'}
+              {isOr ? 'ଶେଷ ସିଙ୍କ୍ ସମୟ' : 'Last Manual Sync'}
             </p>
             <p className="text-sm font-bold text-slate-900 font-mono tabular-nums pt-1">
               {formatTime(pipeline?.lastSyncAt ?? null)}
@@ -156,11 +121,11 @@ export function CareerPipelinePanel({
 
           <div className="space-y-1">
             <p className="text-xs font-medium text-slate-500">
-              {isOr ? 'ପରବର୍ତ୍ତୀ ସିଡ୍ୟୁଲ୍ ସିଙ୍କ୍' : 'Next Scheduled Sweep'}
+              {isOr ? 'ସିଙ୍କ୍ ଟ୍ରିଗର୍' : 'Sync Trigger'}
             </p>
-            <p className="text-sm font-bold text-slate-900 font-mono tabular-nums pt-1 flex items-center gap-1.5">
+            <p className="text-sm font-bold text-slate-900 pt-1 flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span>{formatTime(pipeline?.nextSyncAt ?? null)}</span>
+              <span>{isOr ? 'ମାନୁଆଲ୍ ବଟନ୍' : 'Manual Click Only'}</span>
             </p>
           </div>
 

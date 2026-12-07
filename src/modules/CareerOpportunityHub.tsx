@@ -219,14 +219,8 @@ export function CareerOpportunityHub({
                 {isOr ? 'କ୍ୟାରିଅର ଓ ନିଯୁକ୍ତି' : 'Career & Opportunity'}
               </span>
               <span aria-hidden="true">·</span>
-              <span className={streamConnected ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
-                {streamConnected
-                  ? isOr
-                    ? 'ଲାଇଭ୍ ଷ୍ଟ୍ରିମ୍ ସକ୍ରିୟ'
-                    : 'Live Alert Stream Active'
-                  : isOr
-                  ? 'ଅଫଲାଇନ୍ କ୍ୟାସ୍'
-                  : 'Local Cache'}
+              <span className="text-slate-600 font-semibold">
+                {isOr ? 'ଅନ-ଡିମାଣ୍ଡ ସିଙ୍କ୍' : 'On-Demand Sync'}
               </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 [text-wrap:balance]">
@@ -236,8 +230,8 @@ export function CareerOpportunityHub({
             </h1>
             <p className="text-sm text-slate-600 max-w-2xl">
               {isOr
-                ? 'ଆପଣଙ୍କ ଶିକ୍ଷାଗତ ଯୋଗ୍ୟତା, ଦକ୍ଷତା ଓ ସ୍ଥାନ ଅନୁଯାୟୀ ନିରନ୍ତର ଅଦ୍ୟତନ ହେଉଥିବା ସରକାରୀ ଓ ଘରୋଇ ପଦବୀ ଖୋଜନ୍ତୁ।'
-                : 'Continuously ingested government recruitment bulletins and private job APIs, ranked transparently against your qualifications, skills, and preferences.'}
+                ? 'ଆପଣଙ୍କ ଶିକ୍ଷାଗତ ଯୋଗ୍ୟତା, ଦକ୍ଷତା ଓ ସ୍ଥାନ ଅନୁଯାୟୀ ସରକାରୀ ଓ ଘରୋଇ ପଦବୀ ଖୋଜନ୍ତୁ। ନୂତନ ପଦବୀ ପାଇଁ "ଡାଟା ସିଙ୍କ୍ କରନ୍ତୁ" କ୍ଲିକ୍ କରନ୍ତୁ।'
+                : 'Browse saved government recruitment bulletins and private job postings ranked against your profile. Click Sync Data whenever you want fresh listings.'}
             </p>
           </div>
 
@@ -263,11 +257,11 @@ export function CareerOpportunityHub({
               <span>
                 {syncing
                   ? isOr
-                    ? 'ସିଙ୍କ୍ ହେଉଛି...'
-                    : 'Syncing Feed...'
+                    ? 'ଡାଟା ସିଙ୍କ୍ ହେଉଛି...'
+                    : 'Syncing Data...'
                   : isOr
-                  ? 'ନୂତନ ଚାକିରି ସିଙ୍କ୍'
-                  : 'Sync Live Feed'}
+                  ? 'ଡାଟା ସିଙ୍କ୍ କରନ୍ତୁ'
+                  : 'Sync Data'}
               </span>
             </button>
           </div>

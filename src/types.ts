@@ -2,7 +2,17 @@ export type Language = 'en' | 'or';
 
 export type ModuleId = 'home' | 'helpdesk' | 'krishi' | 'learner' | 'vision' | 'weather' | 'sign' | 'rojgar' | 'calculator' | 'swasthya' | 'routine' | 'traffic' | 'kaushal' | 'schemes' | 'career' | 'civic';
 
-export type UserRoleId = 'citizen' | 'farmer' | 'learner' | 'elder' | 'all';
+export type UserRoleId = 'farmer' | 'teacher' | 'student' | 'citizen';
+
+export type UserIdType = 'mobile' | 'email';
+
+export interface UserOnboardingProfile {
+  role: UserRoleId;
+  userId: string;
+  userIdType: UserIdType;
+  onboardedAt: string;
+  updatedAt: string;
+}
 
 export interface DiseaseDiagnosis {
   diseaseName: string;

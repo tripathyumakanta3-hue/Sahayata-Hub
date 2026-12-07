@@ -100,9 +100,9 @@ export function CivicIssuesProvider({ children }: { children: ReactNode }) {
   const [reports, setReports] = useState<CivicReportRecord[]>(() => loadLocalCivicReports());
   const [authorities, setAuthorities] = useState<CivicAuthorityDirectoryItem[]>([]);
   const [webhookConfigured, setWebhookConfigured] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [streamConnected, setStreamConnected] = useState(false);
+  const [streamConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeToast, setActiveToast] = useState<CivicLiveToast | null>(null);
 
@@ -186,50 +186,13 @@ export function CivicIssuesProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Initial fetch + SSE live stream
+  // Automated background syncing and SSE live streams are disabled.
+  // Saved local records load immediately and server sync runs strictly on demand when the user clicks "Sync Data".
   useEffect(() => {
-    void refreshReports();
-    const es = new EventSource('/api/civic/stream');
-
-    es.addEventListener('connected', () => {
-      setStreamConnected(true);
-    });
-
-    es.addEventListener('report_created', (evt) => {
-      try {
-        const parsed = JSON.parse((evt as MessageEvent).data) as { report?: CivicReportRecord };
-        if (parsed.report) {
-          upsertIntoState(parsed.report);
-        }
-      } catch {
-        // Ignore malformed frame
-      }
-    });
-
-    es.addEventListener('report_updated', (evt) => {
-      try {
-        const parsed = JSON.parse((evt as MessageEvent).data) as { report?: CivicReportRecord };
-        if (parsed.report) {
-          upsertIntoState(parsed.report);
-          showLiveToast(parsed.report);
-          if (userRef.current?.uid) {
-            void updateCivicReportStatusInFirestore(userRef.current.uid, parsed.report);
-          }
-        }
-      } catch {
-        // Ignore malformed frame
-      }
-    });
-
-    es.onerror = () => {
-      setStreamConnected(false);
-    };
-
     return () => {
-      es.close();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
-  }, [refreshReports, showLiveToast, upsertIntoState]);
+  }, []);
 
   // Firestore real-time sync when signed in
   useEffect(() => {

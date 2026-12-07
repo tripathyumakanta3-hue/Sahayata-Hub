@@ -163,13 +163,8 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
     }
   }, []);
 
-  useEffect(() => {
-    void fetchLiveHeadlines(false);
-    const intervalId = window.setInterval(() => {
-      void fetchLiveHeadlines(false);
-    }, 10 * 60 * 1000); // Auto-refresh every 10 minutes
-    return () => window.clearInterval(intervalId);
-  }, [fetchLiveHeadlines]);
+  // Live headlines are synced strictly on-demand when the user clicks "Sync Data"
+  // (previously cached headlines load immediately offline without background polling).
 
   // ============================================================================
   // 1. WAKE ALARMS & AUDIO BRIEFING STATE (Alarms persisted in SmartRoutineContext)
@@ -1215,7 +1210,7 @@ export function SmartRoutine({ lang }: SmartRoutineProps) {
                   ) : (
                     <RefreshCw className="w-4 h-4" />
                   )}
-                  <span>{isOr ? 'ନୂଆ AI ବ୍ରିଫିଂ' : 'Refresh AI Briefing'}</span>
+                  <span>{isOr ? 'ନୂଆ ବ୍ରିଫିଂ ତିଆରି (Generate)' : 'Generate Briefing'}</span>
                 </button>
 
                 <button

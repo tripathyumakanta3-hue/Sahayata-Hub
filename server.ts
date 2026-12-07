@@ -20,9 +20,6 @@ import {
   generateMorningAssemblyScript,
   getIstDateParts,
   getNext6AmIstIso,
-  startMorningAssemblyScheduler,
-  checkAndRunDaily6AmAssembly,
-  isAutoAssemblyRunning,
   type AssemblyLanguage,
 } from './server/morningAssembly.ts';
 import { registerDigitalLibraryRoutes } from './server/digitalLibrary.ts';
@@ -3091,7 +3088,7 @@ app.post('/api/swasthya/symptom-check', async (req, res) => {
 });
 
 // ============================================================================
-// TEACHERS AUTOMATED MORNING ASSEMBLY GENERATOR (DAILY 6:00 AM IST SCHEDULER)
+// TEACHERS MORNING ASSEMBLY GENERATOR (STRICTLY ON-DEMAND)
 // ============================================================================
 
 app.get('/api/teacher/morning-assembly', async (_req, res) => {
@@ -3100,23 +3097,13 @@ app.get('/api/teacher/morning-assembly', async (_req, res) => {
     const ist = getIstDateParts();
     const nextRunIso = getNext6AmIstIso();
 
-    // If scheduler is enabled and it is >= 6:00 AM IST with no script for today yet, kick off catch-up asynchronously
-    if (
-      store.config.enabled &&
-      ist.hour >= 6 &&
-      !store.scripts.some((s) => s.dateKey === ist.dateKey) &&
-      !isAutoAssemblyRunning()
-    ) {
-      void checkAndRunDaily6AmAssembly();
-    }
-
     res.json({
-      config: store.config,
+      config: { ...store.config, enabled: false },
       todayDateKey: ist.dateKey,
       todayDisplayDate: ist.humanDateEn,
       currentIstTime: ist.timeStr,
       nextRunIso,
-      isAutoGenerating: isAutoAssemblyRunning(),
+      isAutoGenerating: false,
       scripts: store.scripts,
     });
   } catch (err) {
@@ -3128,16 +3115,15 @@ app.get('/api/teacher/morning-assembly', async (_req, res) => {
 
 app.put('/api/teacher/morning-assembly/config', async (req, res) => {
   try {
-    const { enabled, schoolName, defaultLang } = req.body as {
+    const { schoolName, defaultLang } = req.body as {
       enabled?: boolean;
       schoolName?: string;
       defaultLang?: AssemblyLanguage;
     };
 
     const store = await readAssemblyStore();
-    if (typeof enabled === 'boolean') {
-      store.config.enabled = enabled;
-    }
+    // Always keep automated background generation disabled; scripts generate strictly on demand
+    store.config.enabled = false;
     if (typeof schoolName === 'string' && schoolName.trim()) {
       store.config.schoolName = schoolName.trim().slice(0, 120);
     }
@@ -3147,17 +3133,13 @@ app.put('/api/teacher/morning-assembly/config', async (req, res) => {
 
     await writeAssemblyStore(store);
 
-    if (store.config.enabled) {
-      void checkAndRunDaily6AmAssembly();
-    }
-
     res.json({
       config: store.config,
       nextRunIso: getNext6AmIstIso(),
     });
   } catch (err) {
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Failed to save assembly schedule settings.',
+      error: err instanceof Error ? err.message : 'Failed to save assembly settings.',
     });
   }
 });
@@ -3608,7 +3590,7 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Sahayata Hub server running on http://0.0.0.0:${PORT}`);
-    startMorningAssemblyScheduler();
+    // Load previously cached career jobs from disk without starting any automated background syncs
     startCareerIngestionScheduler();
   });
 }

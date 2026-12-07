@@ -106,30 +106,6 @@ interface MorningAssemblyGeneratorProps {
   lang: Language;
 }
 
-function formatCountdown(targetIso: string | null, nowMs: number): string {
-  if (!targetIso) return '--:--:--';
-  const diff = Math.max(0, new Date(targetIso).getTime() - nowMs);
-  const totalSec = Math.floor(diff / 1000);
-  const hrs = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-  return `${String(hrs).padStart(2, '0')}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
-}
-
-function formatIstNow(nowMs: number): string {
-  try {
-    return new Intl.DateTimeFormat('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: true,
-    }).format(new Date(nowMs));
-  } catch {
-    return '';
-  }
-}
-
 function buildPlainTextScript(script: MorningAssemblyScript): string {
   const lines: string[] = [
     `MORNING ASSEMBLY SCRIPT — ${script.schoolName}`,
@@ -186,7 +162,7 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
   const isOr = lang === 'or';
 
   const [config, setConfig] = useState<MorningAssemblyConfig>({
-    enabled: true,
+    enabled: false,
     scheduleTime: '06:00',
     timezone: 'Asia/Kolkata',
     schoolName: 'Govt. High School, Odisha',
@@ -201,18 +177,14 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
   );
   const [todayDateKey, setTodayDateKey] = useState<string>('');
   const [targetDateKey, setTargetDateKey] = useState<string>('');
-  const [nextRunIso, setNextRunIso] = useState<string | null>(null);
   const [scripts, setScripts] = useState<MorningAssemblyScript[]>([]);
   const [activeScriptId, setActiveScriptId] = useState<string | null>(null);
 
   const [isLoadingStore, setIsLoadingStore] = useState(true);
-  const [isAutoGenerating, setIsAutoGenerating] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [isSavingConfig, setIsSavingConfig] = useState(false);
   const [configSavedNotice, setConfigSavedNotice] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Interactive Quiz & News Region states
   const [selectedOptions, setSelectedOptions] = useState<Record<string, number>>({});
@@ -225,10 +197,10 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
       const resp = await fetch('/api/teacher/morning-assembly');
       const data = await resp.json();
       if (!resp.ok) {
-        throw new Error(data.error || 'Could not load morning assembly scheduler.');
+        throw new Error(data.error || 'Could not load saved morning assembly scripts.');
       }
       if (data.config) {
-        setConfig(data.config);
+        setConfig({ ...data.config, enabled: false });
         setSchoolNameDraft((prev) =>
           silent && prev.trim() ? prev : data.config.schoolName || prev
         );
@@ -240,8 +212,6 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
         setTodayDateKey(data.todayDateKey);
         setTargetDateKey((prev) => prev || data.todayDateKey);
       }
-      if (data.nextRunIso) setNextRunIso(data.nextRunIso);
-      setIsAutoGenerating(Boolean(data.isAutoGenerating));
       const fetchedScripts: MorningAssemblyScript[] = Array.isArray(data.scripts)
         ? data.scripts
         : [];
@@ -253,7 +223,7 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
     } catch (err) {
       if (!silent) {
         setErrorMsg(
-          err instanceof Error ? err.message : 'Unable to connect to assembly scheduler.'
+          err instanceof Error ? err.message : 'Unable to load saved assembly scripts.'
         );
       }
     } finally {
@@ -264,23 +234,6 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
   useEffect(() => {
     void fetchAssemblyState(false);
   }, [fetchAssemblyState]);
-
-  // Live 1-second clock & countdown to next 6:00 AM IST
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  // Poll cleanly while automated 6:00 AM generation is running on the server
-  useEffect(() => {
-    if (!isAutoGenerating) return;
-    const poller = window.setInterval(() => {
-      void fetchAssemblyState(true);
-    }, 4000);
-    return () => window.clearInterval(poller);
-  }, [isAutoGenerating, fetchAssemblyState]);
 
   const activeScript = useMemo(
     () => scripts.find((s) => s.id === activeScriptId) ?? scripts[0] ?? null,
@@ -294,13 +247,12 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
   }, [activeScript?.id]);
 
   const handleSaveScheduleConfig = async (
-    nextOverrides?: Partial<Pick<MorningAssemblyConfig, 'enabled' | 'schoolName' | 'defaultLang'>>
+    nextOverrides?: Partial<Pick<MorningAssemblyConfig, 'schoolName' | 'defaultLang'>>
   ) => {
-    setIsSavingConfig(true);
     setErrorMsg(null);
     try {
       const payload = {
-        enabled: nextOverrides?.enabled ?? config.enabled,
+        enabled: false,
         schoolName: (nextOverrides?.schoolName ?? schoolNameDraft).trim() || config.schoolName,
         defaultLang: nextOverrides?.defaultLang ?? scriptLang,
       };
@@ -311,16 +263,13 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
       });
       const data = await resp.json();
       if (!resp.ok) {
-        throw new Error(data.error || 'Could not update schedule settings.');
+        throw new Error(data.error || 'Could not update assembly preferences.');
       }
-      setConfig(data.config);
-      if (data.nextRunIso) setNextRunIso(data.nextRunIso);
+      setConfig({ ...data.config, enabled: false });
       setConfigSavedNotice(true);
       window.setTimeout(() => setConfigSavedNotice(false), 2500);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save schedule settings.');
-    } finally {
-      setIsSavingConfig(false);
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save assembly settings.');
     }
   };
 
@@ -351,8 +300,7 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
       if (data.script?.id) {
         setActiveScriptId(data.script.id);
       }
-      if (data.config) setConfig(data.config);
-      if (data.nextRunIso) setNextRunIso(data.nextRunIso);
+      if (data.config) setConfig({ ...data.config, enabled: false });
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -444,7 +392,7 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
 
   return (
     <div className="space-y-6">
-      {/* AUTOMATED 6:00 AM DAILY SCHEDULE CONTROL PANEL (Hidden in Print) */}
+      {/* ON-DEMAND MORNING ASSEMBLY / PRAYER CLASS GENERATOR PANEL (Hidden in Print) */}
       <section className="no-print print:hidden rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100">
           <div className="flex items-start gap-3.5">
@@ -454,51 +402,24 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
             <div>
               <h2 className="text-lg sm:text-xl font-bold text-slate-950">
                 {isOr
-                  ? 'ସ୍ୱୟଂଚାଳିତ ପ୍ରାତଃ ପ୍ରାର୍ଥନା ସଭା ନିର୍ମାତା'
-                  : 'Automated Morning Assembly Generator'}
+                  ? 'ପ୍ରାତଃ ପ୍ରାର୍ଥନା ସଭା ନିର୍ମାତା (ଅନ-ଡିମାଣ୍ଡ)'
+                  : 'Morning Assembly & Prayer Class Generator'}
               </h2>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm text-slate-500 mt-0.5">
                 <span>
-                  {isOr ? 'ପ୍ରତିଦିନ ସକାଳ ୬:୦୦ (IST) ସ୍ୱୟଂଚାଳିତ' : 'Daily 6:00 AM IST Schedule'}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono-tabular text-slate-700 font-semibold">
-                  {isOr ? 'IST ସମୟ' : 'IST Now'}: {formatIstNow(nowMs)}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono-tabular text-indigo-700 font-semibold">
-                  {isOr ? 'ପରବର୍ତ୍ତୀ ୬:୦୦ AM' : 'Next 6:00 AM Run'}:{' '}
-                  {formatCountdown(nextRunIso, nowMs)}
+                  {isOr
+                    ? 'କେବଳ ଅନ-ଡିମାଣ୍ଡ · କୌଣସି ସ୍ୱୟଂଚାଳିତ ବ୍ୟାକଗ୍ରାଉଣ୍ଡ ଜେନେରେସନ୍ ନାହିଁ'
+                    : 'Strictly On-Demand · Automated Background Generation Disabled'}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* 6:00 AM Automation Toggle */}
-          <div className="flex items-center gap-3 self-start lg:self-center">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={config.enabled}
-              disabled={isSavingConfig}
-              onClick={() => void handleSaveScheduleConfig({ enabled: !config.enabled })}
-              className={`inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold transition-colors cursor-pointer min-h-[44px] whitespace-nowrap ${
-                config.enabled
-                  ? 'bg-emerald-800 text-white border-emerald-900 hover:bg-emerald-900'
-                  : 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200'
-              }`}
-            >
-              <Clock className="w-4 h-4 shrink-0" />
-              <span>
-                {config.enabled
-                  ? isOr
-                    ? 'ସକାଳ ୬:୦୦ ଅଟୋ-ଜେନେରେଟ୍: ଚାଲୁ'
-                    : '6:00 AM Auto-Generate: ON'
-                  : isOr
-                  ? 'ସକାଳ ୬:୦୦ ଅଟୋ-ଜେନେରେଟ୍: ବନ୍ଦ'
-                  : '6:00 AM Auto-Generate: OFF'}
-              </span>
-            </button>
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 self-start lg:self-center">
+            <Clock className="w-4 h-4 text-slate-400 shrink-0" />
+            <span>
+              {isOr ? 'ମାନୁଆଲ୍ ମୋଡ୍ ସକ୍ରିୟ' : 'Manual Generation Only'}
+            </span>
           </div>
         </div>
 
@@ -528,7 +449,7 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
 
           <div className="md:col-span-3 space-y-1.5">
             <label htmlFor="assembly-lang" className="block text-xs font-bold text-slate-700">
-              {isOr ? 'ସ୍କ୍ରିପ୍ଟ ଭାଷା (୬:୦୦ AM ଡିଫଲ୍ଟ)' : 'Script Language (6:00 AM Default)'}
+              {isOr ? 'ସ୍କ୍ରିପ୍ଟ ଭାଷା' : 'Script Language'}
             </label>
             <select
               id="assembly-lang"
@@ -579,11 +500,11 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
                   <span>
                     {hasTodayScript && targetDateKey === todayDateKey
                       ? isOr
-                        ? 'ଆଜିର ସ୍କ୍ରିପ୍ଟ ପୁନଃ ତିଆରି'
-                        : 'Regenerate Script'
+                        ? 'ପୁନଃ ତିଆରି (Generate)'
+                        : 'Generate Again'
                       : isOr
-                      ? 'ଏବେ ସ୍କ୍ରିପ୍ଟ ତିଆରି କରନ୍ତୁ'
-                      : 'Generate Script Now'}
+                      ? 'ସ୍କ୍ରିପ୍ଟ ତିଆରି (Generate)'
+                      : 'Generate'}
                   </span>
                 </>
               )}
@@ -591,34 +512,20 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
           </div>
         </div>
 
-        {/* Quiet status line for 6:00 AM automation */}
+        {/* Quiet status line for on-demand generation */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pt-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span>
-              {hasTodayScript
-                ? isOr
-                  ? `ଆଜି (${todayDateKey}) ର ପ୍ରାର୍ଥନା ସଭା ସ୍କ୍ରିପ୍ଟ ପ୍ରସ୍ତୁତ ଅଛି`
-                  : `Today's assembly script (${todayDateKey}) is ready`
-                : isAutoGenerating
-                ? isOr
-                  ? 'ସକାଳ ୬:୦୦ ସ୍ୱୟଂଚାଳିତ ସ୍କ୍ରିପ୍ଟ ପ୍ରସ୍ତୁତ ହେଉଛି...'
-                  : 'Running scheduled 6:00 AM script generation...'
-                : isOr
-                ? 'ପ୍ରତିଦିନ ସକାଳ ୬:୦୦ (IST) ରେ ସ୍ୱୟଂଚାଳିତ ନୂଆ ସ୍କ୍ରିପ୍ଟ ତିଆରି ହେବ'
-                : 'Automatically prepares a fresh 5-part assembly script every morning at 6:00 AM IST'}
-            </span>
-            {config.lastAutoRunDateKey && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono-tabular">
-                  {isOr ? 'ଶେଷ ଅଟୋ-ରନ୍' : 'Last 6:00 AM Auto-Run'}: {config.lastAutoRunDateKey}
-                </span>
-              </>
-            )}
-          </div>
+          <span>
+            {hasTodayScript
+              ? isOr
+                ? `ଆଜି (${todayDateKey}) ର ପ୍ରାର୍ଥନା ସଭା ସ୍କ୍ରିପ୍ଟ ପ୍ରସ୍ତୁତ ଅଛି`
+                : `Today's assembly script (${todayDateKey}) is saved`
+              : isOr
+              ? 'ଦିନର ମହତ୍ତ୍ୱ, ସୁବିଚାର, ନୂଆ ଶବ୍ଦ, ୫ କୁଇଜ୍ ଓ ଖବର ପ୍ରସ୍ତୁତ କରିବାକୁ ଉପର "Generate" ବଟନ୍ କ୍ଲିକ୍ କରନ୍ତୁ।'
+              : 'Click "Generate" above whenever you want to create prayers, thoughts, word of the day, quiz, and news.'}
+          </span>
           {configSavedNotice && (
             <span className="text-emerald-700 font-semibold">
-              {isOr ? 'ସେଟିଂ ସଞ୍ଚିତ ହେଲା' : 'Schedule settings saved'}
+              {isOr ? 'ସେଟିଂ ସଞ୍ଚିତ ହେଲା' : 'Settings saved'}
             </span>
           )}
         </div>
@@ -632,12 +539,12 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
       </section>
 
       {/* LOADING STATE */}
-      {(isLoadingStore || (isGenerating && !activeScript) || (isAutoGenerating && !activeScript)) && (
+      {(isLoadingStore || (isGenerating && !activeScript)) && (
         <div className="rounded-2xl border border-slate-200 bg-white p-8 space-y-5">
           <div className="flex items-center gap-3 text-slate-700">
             <Loader2 className="w-5 h-5 animate-spin text-indigo-700" />
             <span className="text-sm font-semibold">
-              {isGenerating || isAutoGenerating
+              {isGenerating
                 ? isOr
                   ? 'ଦିନର ମହତ୍ତ୍ୱ, ଚିନ୍ତାଧାରା, ଶବ୍ଦ, ୫ଟି କୁଇଜ୍ ଓ ଓଡ଼ିଶା-ଭାରତ-ବିଶ୍ୱ ଖବର ପ୍ରସ୍ତୁତ ହେଉଛି...'
                   : 'Generating Importance of the Day, Thought, Word of the Day, 5 Quiz Questions & Odisha/India/World Headlines...'
@@ -655,7 +562,7 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
       )}
 
       {/* EMPTY STATE */}
-      {!isLoadingStore && !isGenerating && !isAutoGenerating && !activeScript && (
+      {!isLoadingStore && !isGenerating && !activeScript && (
         <section className="rounded-2xl border border-slate-200 bg-white p-8 sm:p-10 text-center space-y-4">
           <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center mx-auto">
             <Sunrise className="w-6 h-6" />
@@ -668,8 +575,8 @@ export function MorningAssemblyGenerator({ lang }: MorningAssemblyGeneratorProps
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed">
               {isOr
-                ? 'ପ୍ରତିଦିନ ସକାଳ ୬:୦୦ ରେ ସ୍ୱୟଂଚାଳିତ ଭାବେ ଦିନର ମହତ୍ତ୍ୱ, ଆଜିର ଚିନ୍ତାଧାରା, ଆଜିର ଶବ୍ଦ, ୫ଟି କୁଇଜ୍ ପ୍ରଶ୍ନ ଓ ଓଡ଼ିଶା, ଭାରତ ଏବଂ ବିଶ୍ୱର ମୁଖ୍ୟ ଖବର ପ୍ରସ୍ତୁତ ହେବ।'
-                : 'Every morning at 6:00 AM IST, the scheduler automatically builds a stage-ready assembly script covering Importance of the Day, Thought of the Day, Word of the Day, 5 Interactive Quiz Questions, and Odisha, India & World Headlines.'}
+                ? 'ଆପଣ ଯେତେବେଳେ ଚାହିଁବେ "Generate" ବଟନ୍ କ୍ଲିକ୍ କରି ଦିନର ମହତ୍ତ୍ୱ, ଆଜିର ଚିନ୍ତାଧାରା, ଆଜିର ଶବ୍ଦ, ୫ଟି କୁଇଜ୍ ପ୍ରଶ୍ନ ଓ ଓଡ଼ିଶା, ଭାରତ ଏବଂ ବିଶ୍ୱର ମୁଖ୍ୟ ଖବର ପ୍ରସ୍ତୁତ କରିପାରିବେ।'
+                : 'Click Generate whenever you need a stage-ready assembly script covering Importance of the Day, Thought of the Day, Word of the Day, 5 Interactive Quiz Questions, and Odisha, India & World Headlines.'}
             </p>
           </div>
           <button

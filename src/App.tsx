@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useState, useTransition } from 'react';
 import {
   Sprout,
   GraduationCap,
@@ -14,15 +14,19 @@ import {
   ChevronRight,
   UserCircle2,
   Repeat,
+  AlertTriangle,
+  RotateCcw,
 } from 'lucide-react';
-import type { Language, ModuleId, UserRoleId } from './types';
+import type { Language, ModuleId, UserOnboardingProfile, UserRoleId } from './types';
 import { TRANSLATIONS } from './i18n/translations';
 import { stopSpeaking } from './utils/speech';
 import {
+  CORE_USER_ROLES,
+  clearOnboardingProfile,
   getDefaultModuleForRole,
   getRoleDisplayLabel,
-  loadSavedUserRole,
-  saveUserRole,
+  loadOnboardingProfile,
+  updateSavedUserRole,
 } from './utils/roleStorage';
 import { KrishiMitra } from './modules/KrishiMitra';
 import { LearnerHub } from './modules/LearnerHub';
@@ -50,8 +54,6 @@ import { CareerRealtimeToast } from './components/career/CareerRealtimeToast';
 import { CivicIssuesProvider } from './context/CivicIssuesContext';
 import { CivicStatusToast } from './components/civic/CivicStatusToast';
 
-const ROLE_SWITCH_OPTIONS: UserRoleId[] = ['citizen', 'farmer', 'learner', 'elder', 'all'];
-
 function isHelpdeskSubTab(id: string | null): id is HelpdeskSubTab {
   return (
     id === 'kaushal' ||
@@ -62,39 +64,124 @@ function isHelpdeskSubTab(id: string | null): id is HelpdeskSubTab {
   );
 }
 
+function safeReadRequestedModule(): string | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('module');
+  } catch {
+    return null;
+  }
+}
+
+interface AppRootErrorBoundaryProps {
+  lang: Language;
+  onResetProfile?: () => void;
+  children: ReactNode;
+}
+
+interface AppRootErrorBoundaryState {
+  hasError: boolean;
+}
+
+class AppRootErrorBoundary extends Component<AppRootErrorBoundaryProps, AppRootErrorBoundaryState> {
+  state: AppRootErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): AppRootErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: unknown, info: ErrorInfo): void {
+    console.error('Sahayata Hub initialization error caught:', error, info.componentStack);
+  }
+
+  private handleReload = () => {
+    this.setState({ hasError: false });
+  };
+
+  private handleResetAndReload = () => {
+    clearOnboardingProfile();
+    this.props.onResetProfile?.();
+    this.setState({ hasError: false });
+  };
+
+  render(): ReactNode {
+    if (!this.state.hasError) {
+      return this.props.children;
+    }
+
+    const isOr = this.props.lang === 'or';
+    return (
+      <div className="min-h-screen bg-[#eef2f6] text-slate-900 flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl bg-white border border-slate-200 shadow-lg p-6 sm:p-8 space-y-5">
+          <div className="flex items-start gap-3.5">
+            <span className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-800 inline-flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-6 h-6" strokeWidth={2.2} />
+            </span>
+            <div className="space-y-1">
+              <h1 className="text-lg font-extrabold text-slate-950">
+                {isOr ? 'ଆପ୍ ପୁନଃ ଆରମ୍ଭ କରନ୍ତୁ' : 'Recover Sahayata Hub'}
+              </h1>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                {isOr
+                  ? 'ଆପ୍ ଖୋଲିବା ସମୟରେ ଏକ ଅସ୍ଥାୟୀ ତ୍ରୁଟି ଦେଖାଦେଇଛି। ପୁନଃ ଚେଷ୍ଟା କରନ୍ତୁ କିମ୍ବା ପ୍ରୋଫାଇଲ୍ ପୁନଃ ସେଟ୍ କରନ୍ତୁ।'
+                  : 'Something went wrong while initializing the app. Try reloading the view or resetting your local profile.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={this.handleReload}
+              className="flex-1 min-h-[46px] rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-bold inline-flex items-center justify-center gap-2 px-4 cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>{isOr ? 'ପୁନଃ ଚେଷ୍ଟା' : 'Try Again'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={this.handleResetAndReload}
+              className="flex-1 min-h-[46px] rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-bold inline-flex items-center justify-center gap-2 px-4 cursor-pointer whitespace-nowrap"
+            >
+              <span>{isOr ? 'ପ୍ରୋଫାଇଲ୍ ରିସେଟ୍' : 'Reset Profile'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+}
+
 function AppContent({
   lang,
   setLang,
+  userProfile,
+  onUpdateProfile,
+  onOpenProfileEditor,
+  onResetProfile,
 }: {
   lang: Language;
   setLang: (next: Language) => void;
+  userProfile: UserOnboardingProfile;
+  onUpdateProfile: (profile: UserOnboardingProfile) => void;
+  onOpenProfileEditor: () => void;
+  onResetProfile: () => void;
 }) {
-  const [userRole, setUserRole] = useState<UserRoleId | null>(() => loadSavedUserRole());
+  const [, startNavTransition] = useTransition();
+
   const [helpdeskSubTab, setHelpdeskSubTab] = useState<HelpdeskSubTab>(() => {
-    const params = new URLSearchParams(window.location.search);
-    const requested = params.get('module');
+    const requested = safeReadRequestedModule();
     return isHelpdeskSubTab(requested) ? requested : 'kaushal';
   });
-  const [showRoleLanding, setShowRoleLanding] = useState<boolean>(() => {
-    const params = new URLSearchParams(window.location.search);
-    const requested = params.get('module');
-    if (
-      requested === 'routine' ||
-      requested === 'helpdesk' ||
-      isHelpdeskSubTab(requested)
-    ) {
-      return false;
-    }
-    return loadSavedUserRole() === null;
-  });
+
   const [activeModule, setActiveModule] = useState<ModuleId>(() => {
-    const params = new URLSearchParams(window.location.search);
-    const requested = params.get('module');
+    const requested = safeReadRequestedModule();
     if (requested === 'routine') return 'routine';
     if (requested === 'helpdesk' || isHelpdeskSubTab(requested)) return 'helpdesk';
-    const saved = loadSavedUserRole();
-    return saved ? getDefaultModuleForRole(saved) : 'home';
+    return getDefaultModuleForRole(userProfile.role);
   });
+
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
   const [careerFocusJobId, setCareerFocusJobId] = useState<string | null>(null);
   const [civicFocusReportId, setCivicFocusReportId] = useState<string | null>(null);
@@ -102,62 +189,70 @@ function AppContent({
   const t = TRANSLATIONS[lang];
 
   useEffect(() => {
-    document.documentElement.lang = lang === 'or' ? 'or' : 'en';
-  }, [lang]);
-
-  useEffect(() => {
     const handleOpenRoutine = () => {
-      setShowRoleLanding(false);
       setMoreSheetOpen(false);
-      setActiveModule('routine');
+      startNavTransition(() => {
+        setActiveModule('routine');
+      });
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     };
     window.addEventListener('sahayata-open-routine', handleOpenRoutine);
     return () => window.removeEventListener('sahayata-open-routine', handleOpenRoutine);
-  }, []);
+  }, [startNavTransition]);
 
-  const navigateTo = (moduleId: ModuleId) => {
-    stopSpeaking();
-    setShowRoleLanding(false);
-    setMoreSheetOpen(false);
-    if (isHelpdeskSubTab(moduleId)) {
-      setHelpdeskSubTab(moduleId);
-      setActiveModule('helpdesk');
-    } else {
-      setActiveModule(moduleId);
-    }
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  };
+  const navigateTo = useCallback(
+    (moduleId: ModuleId) => {
+      stopSpeaking();
+      setMoreSheetOpen(false);
+      startNavTransition(() => {
+        if (isHelpdeskSubTab(moduleId)) {
+          setHelpdeskSubTab(moduleId);
+          setActiveModule('helpdesk');
+        } else {
+          setActiveModule(moduleId);
+        }
+      });
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    },
+    [startNavTransition]
+  );
 
-  const openSmartBellScheduler = () => {
+  const openSmartBellScheduler = useCallback(() => {
     try {
       sessionStorage.setItem('sahayata_open_smart_bell', '1');
     } catch {
       // Ignore
     }
-    setShowRoleLanding(false);
     setMoreSheetOpen(false);
-    setActiveModule('learner');
+    startNavTransition(() => {
+      setActiveModule('learner');
+    });
     window.dispatchEvent(new CustomEvent('sahayata-open-smart-bell'));
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  };
+  }, [startNavTransition]);
 
-  const handleSelectRole = (role: UserRoleId) => {
-    stopSpeaking();
-    saveUserRole(role);
-    setUserRole(role);
-    setShowRoleLanding(false);
-    setMoreSheetOpen(false);
-    setActiveModule(getDefaultModuleForRole(role));
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  };
+  const handleSelectRole = useCallback(
+    (role: UserRoleId) => {
+      stopSpeaking();
+      const updated = updateSavedUserRole(role);
+      if (updated) {
+        onUpdateProfile(updated);
+      }
+      setMoreSheetOpen(false);
+      startNavTransition(() => {
+        setActiveModule(getDefaultModuleForRole(role));
+      });
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    },
+    [onUpdateProfile, startNavTransition]
+  );
 
-  const openRoleLanding = () => {
-    stopSpeaking();
-    setMoreSheetOpen(false);
-    setShowRoleLanding(true);
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  };
+  const preferredLearnerTab: 'teachers' | 'students' | undefined =
+    userProfile.role === 'teacher'
+      ? 'teachers'
+      : userProfile.role === 'student'
+      ? 'students'
+      : undefined;
 
   const moduleCards: Array<{
     id: Exclude<ModuleId, 'home'>;
@@ -241,24 +336,8 @@ function AppContent({
   const activeModuleMeta =
     activeModule === 'home' ? null : moduleCards.find((m) => m.id === activeModule) ?? null;
 
-  if (showRoleLanding) {
-    return (
-      <>
-        <BrandSplashScreen lang={lang} />
-        <RoleLandingScreen
-          lang={lang}
-          onChangeLang={setLang}
-          currentRole={userRole}
-          onSelectRole={handleSelectRole}
-        />
-      </>
-    );
-  }
-
   return (
     <div className="min-h-screen flex flex-col bg-[#eef2f6] text-slate-900">
-      <BrandSplashScreen lang={lang} />
-
       {/* NATIVE STICKY TOP APP HEADER (Compact 56px, Bold High-Contrast Branding & Quick Controls) */}
       <header className="no-print print:hidden sticky top-0 z-30 bg-white/95 backdrop-blur-lg border-b border-slate-200/90 shadow-[0_2px_14px_-4px_rgba(15,23,42,0.08)]">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-[60px] flex items-center justify-between gap-3">
@@ -349,11 +428,7 @@ function AppContent({
               type="button"
               onClick={() => setMoreSheetOpen(true)}
               aria-label={lang === 'or' ? 'ପ୍ରୋଫାଇଲ୍ ଓ ସମସ୍ତ ସେବା' : 'Profile & All Tools'}
-              title={
-                userRole
-                  ? getRoleDisplayLabel(userRole, lang)
-                  : getRoleDisplayLabel('all', lang)
-              }
+              title={`${getRoleDisplayLabel(userProfile.role, lang)} · ${userProfile.userId}`}
               className="app-tactile inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-slate-900 text-white hover:bg-slate-800 shadow-xs shrink-0 cursor-pointer"
             >
               <UserCircle2 className="w-5 h-5" strokeWidth={2.3} />
@@ -387,8 +462,8 @@ function AppContent({
                   aria-label={lang === 'or' ? 'ପ୍ରୋଫାଇଲ୍ ବଦଳାନ୍ତୁ' : 'Switch role profile'}
                   className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
                 >
-                  {ROLE_SWITCH_OPTIONS.map((roleId) => {
-                    const isActive = (userRole ?? 'all') === roleId;
+                  {CORE_USER_ROLES.map((roleId) => {
+                    const isActive = userProfile.role === roleId;
                     return (
                       <button
                         key={roleId}
@@ -409,15 +484,15 @@ function AppContent({
 
                 <button
                   type="button"
-                  onClick={openRoleLanding}
+                  onClick={onOpenProfileEditor}
                   className="app-tactile hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-white border border-slate-200/90 text-xs font-bold text-emerald-900 shadow-xs hover:border-emerald-600 whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
                 >
                   <Repeat className="w-4 h-4 shrink-0" />
-                  <span>{lang === 'or' ? 'ପ୍ରୋଫାଇଲ୍ ସ୍କ୍ରିନ୍' : 'Role Screen'}</span>
+                  <span>{lang === 'or' ? 'ପ୍ରୋଫାଇଲ୍ ଏଡିଟ୍' : 'Edit Profile'}</span>
                 </button>
               </div>
 
-              {/* ELEVATED NATIVE APP LAUNCHER GRID (9 CORE MODULES) */}
+              {/* ELEVATED NATIVE APP LAUNCHER GRID (10 CORE MODULES) */}
               <section aria-label={t.hero.selectService} className="space-y-3.5">
                 <div className="flex items-baseline justify-between gap-2 px-0.5">
                   <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-950">
@@ -479,7 +554,9 @@ function AppContent({
             />
           )}
           {activeModule === 'krishi' && <KrishiMitra lang={lang} />}
-          {activeModule === 'learner' && <LearnerHub lang={lang} />}
+          {activeModule === 'learner' && (
+            <LearnerHub lang={lang} preferredRoleTab={preferredLearnerTab} />
+          )}
           {activeModule === 'vision' && <SmartVision lang={lang} />}
           {activeModule === 'weather' && <WeatherAlert lang={lang} />}
           {activeModule === 'sign' && <SignBridge lang={lang} />}
@@ -504,11 +581,12 @@ function AppContent({
         open={moreSheetOpen}
         lang={lang}
         activeModule={activeModule}
-        userRole={userRole}
+        userProfile={userProfile}
         onClose={() => setMoreSheetOpen(false)}
         onNavigate={navigateTo}
         onSelectRole={handleSelectRole}
-        onOpenRoleLanding={openRoleLanding}
+        onOpenRoleLanding={onOpenProfileEditor}
+        onResetProfile={onResetProfile}
       />
 
       {/* Global Web Speech API Voice Command FAB (Positioned cleanly above Bottom Nav) */}
@@ -542,19 +620,79 @@ function AppContent({
 
 export default function App() {
   const [lang, setLang] = useState<Language>('en');
+  const [userProfile, setUserProfile] = useState<UserOnboardingProfile | null>(() =>
+    loadOnboardingProfile()
+  );
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [, startProfileTransition] = useTransition();
+
+  useEffect(() => {
+    document.documentElement.lang = lang === 'or' ? 'or' : 'en';
+  }, [lang]);
+
+  const handleCompleteOnboarding = useCallback(
+    (profile: UserOnboardingProfile) => {
+      stopSpeaking();
+      startProfileTransition(() => {
+        setUserProfile(profile);
+        setEditingProfile(false);
+      });
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    },
+    [startProfileTransition]
+  );
+
+  const handleOpenProfileEditor = useCallback(() => {
+    stopSpeaking();
+    setEditingProfile(true);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  const handleResetProfile = useCallback(() => {
+    stopSpeaking();
+    clearOnboardingProfile();
+    setUserProfile(null);
+    setEditingProfile(false);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  // Mandatory onboarding gate: strictly restrict access until both a valid Role
+  // (Farmer, Teacher, Student, or Citizen) and a unique User ID (email/mobile) exist.
+  const isGateActive = !userProfile || editingProfile;
 
   return (
-    <SmartBellProvider>
-      <SmartRoutineProvider
-        lang={lang}
-        onOpenRoutine={() => window.dispatchEvent(new CustomEvent('sahayata-open-routine'))}
-      >
-        <CareerOpportunityProvider>
-          <CivicIssuesProvider>
-            <AppContent lang={lang} setLang={setLang} />
-          </CivicIssuesProvider>
-        </CareerOpportunityProvider>
-      </SmartRoutineProvider>
-    </SmartBellProvider>
+    <AppRootErrorBoundary lang={lang} onResetProfile={handleResetProfile}>
+      <BrandSplashScreen lang={lang} />
+      {isGateActive ? (
+        <RoleLandingScreen
+          lang={lang}
+          onChangeLang={setLang}
+          existingProfile={userProfile}
+          isMandatory={!userProfile}
+          onCompleteOnboarding={handleCompleteOnboarding}
+          onCancelEdit={userProfile ? () => setEditingProfile(false) : undefined}
+        />
+      ) : (
+        <SmartBellProvider>
+          <SmartRoutineProvider
+            lang={lang}
+            onOpenRoutine={() => window.dispatchEvent(new CustomEvent('sahayata-open-routine'))}
+          >
+            <CareerOpportunityProvider>
+              <CivicIssuesProvider>
+                <AppContent
+                  lang={lang}
+                  setLang={setLang}
+                  userProfile={userProfile}
+                  onUpdateProfile={setUserProfile}
+                  onOpenProfileEditor={handleOpenProfileEditor}
+                  onResetProfile={handleResetProfile}
+                />
+              </CivicIssuesProvider>
+            </CareerOpportunityProvider>
+          </SmartRoutineProvider>
+        </SmartBellProvider>
+      )}
+    </AppRootErrorBoundary>
   );
 }
