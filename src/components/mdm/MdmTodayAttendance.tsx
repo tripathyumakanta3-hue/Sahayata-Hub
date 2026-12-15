@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   Calendar,
   ChevronLeft,
@@ -8,8 +9,18 @@ import {
   Wheat,
   FileText,
   AlertCircle,
+  ScanFace,
+  CheckCircle2,
 } from 'lucide-react';
 import type { Language } from '../../types';
+import {
+  MDM_UPDATED_EVENT,
+  SMART_GATE_UPDATED_EVENT,
+  getAttendanceSyncSourceLabel,
+  loadSmartGateMdmSyncMeta,
+  resetTodaySmartGateDemo,
+  type SmartGateMdmSyncMeta,
+} from '../../utils/smartGateEngine';
 import {
   DAY_NAMES_FULL_EN,
   DAY_NAMES_FULL_OR,
@@ -34,6 +45,7 @@ interface MdmTodayAttendanceProps {
   onAttendanceChange: (date: string, sec: MdmSectionId, val: number) => void;
   onToggleHoliday: (date: string) => void;
   onNavigateView: (view: 'daily' | 'laddooStock' | 'mdcfBill') => void;
+  onOpenSmartGate?: () => void;
 }
 
 function getTodayLocalIso(): string {
@@ -61,10 +73,28 @@ export function MdmTodayAttendance({
   onAttendanceChange,
   onToggleHoliday,
   onNavigateView,
+  onOpenSmartGate,
 }: MdmTodayAttendanceProps) {
   const isOr = lang === 'or';
   const enabledSections = getEnabledSections(state);
   const todayIso = getTodayLocalIso();
+  const [gateSyncMeta, setGateSyncMeta] = useState<SmartGateMdmSyncMeta | null>(() =>
+    loadSmartGateMdmSyncMeta()
+  );
+
+  useEffect(() => {
+    const refresh = () => setGateSyncMeta(loadSmartGateMdmSyncMeta());
+    window.addEventListener(MDM_UPDATED_EVENT, refresh);
+    window.addEventListener(SMART_GATE_UPDATED_EVENT, refresh);
+    return () => {
+      window.removeEventListener(MDM_UPDATED_EVENT, refresh);
+      window.removeEventListener(SMART_GATE_UPDATED_EVENT, refresh);
+    };
+  }, []);
+
+  const isGateSyncedForSelectedDate = Boolean(
+    gateSyncMeta && gateSyncMeta.active && gateSyncMeta.dateIso === (state.days[0] ? selectedDate : todayIso)
+  );
 
   // Locate the selected day row inside active month days; fall back gracefully to day 1
   const dayIndex = Math.max(
@@ -159,6 +189,94 @@ export function MdmTodayAttendance({
 
   return (
     <div className="space-y-6">
+      {/* SMART GATE PHOTO ATTENDANCE LIVE SYNC BAR */}
+      {isViewingActualToday && (isGateSyncedForSelectedDate || onOpenSmartGate) && (
+        <section
+          className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            isGateSyncedForSelectedDate
+              ? 'border-emerald-300 bg-emerald-50/90 text-emerald-950'
+              : 'border-slate-200 bg-slate-50 text-slate-900'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                isGateSyncedForSelectedDate
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-teal-700 text-white'
+              }`}
+            >
+              <ScanFace className="w-5 h-5" />
+            </div>
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="text-sm font-extrabold">
+                  {isGateSyncedForSelectedDate && gateSyncMeta
+                    ? isOr
+                      ? `ସ୍ମାର୍ଟ ଉପସ୍ଥାନ (${getAttendanceSyncSourceLabel(gateSyncMeta.source, true)}) ରୁ ସିଙ୍କ୍ ହୋଇଛି`
+                      : `Live Synced via ${getAttendanceSyncSourceLabel(gateSyncMeta.source, false)}`
+                    : isOr
+                    ? 'ସ୍ମାର୍ଟ ଉପସ୍ଥାନ ଓ MDM ସିଙ୍କ୍ (ଅଫଲାଇନ୍)'
+                    : 'Smart Attendance & MDM Sync (Offline Auto-Sync)'}
+                </h4>
+                {isGateSyncedForSelectedDate && gateSyncMeta && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-700 text-white px-2.5 py-0.5 text-[11px] font-bold">
+                    <CheckCircle2 className="w-3 h-3" />
+                    {gateSyncMeta.totalPresent} {isOr ? 'ଉପସ୍ଥିତ' : 'Verified'} ·{' '}
+                    {gateSyncMeta.lastSyncedAt}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-700">
+                {isGateSyncedForSelectedDate && gateSyncMeta
+                  ? isOr
+                    ? `ପ୍ରାଥମିକ (BV + I–V): ${
+                        gateSyncMeta.bySection.balVatika + gateSyncMeta.bySection.primary
+                      } | ଉଚ୍ଚ ପ୍ରାଥମିକ (VI–X): ${
+                        gateSyncMeta.bySection.upperPrimary + gateSyncMeta.bySection.secondary
+                      } — ଚାଉଳ, ଡାଲି ଓ ରୋଷେଇ ଖର୍ଚ୍ଚ ସ୍ୱୟଂ-ଅପଡେଟ୍ ହୋଇଛି।`
+                    : `Primary (BV + I–V): ${
+                        gateSyncMeta.bySection.balVatika + gateSyncMeta.bySection.primary
+                      } · Upper Primary (VI–X): ${
+                        gateSyncMeta.bySection.upperPrimary + gateSyncMeta.bySection.secondary
+                      } — daily rice, pulses, and cooking cost updated automatically.`
+                  : isOr
+                  ? 'ସ୍ମାର୍ଟ ଗେଟ୍ ଫଟୋ ସ୍କାନ୍, ମାନୁଆଲ୍ ଉପସ୍ଥାନ କିମ୍ବା ଖାତା OCR ସ୍କାନ୍ ବ୍ୟବହାର କରି ଆଜିର ଉପସ୍ଥାନ ସ୍ୱୟଂଚାଳିତ ଭରନ୍ତୁ।'
+                  : 'Use Smart Gate Photo Scan, Manual Roll Call, or Register OCR Scan to auto-populate today’s Primary & Upper Primary attendance.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isGateSyncedForSelectedDate && (
+              <button
+                type="button"
+                onClick={() => {
+                  resetTodaySmartGateDemo(todayIso);
+                  setGateSyncMeta(loadSmartGateMdmSyncMeta());
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 px-3 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{isOr ? 'ଡେମୋ ରିସେଟ୍' : 'Reset Demo'}</span>
+              </button>
+            )}
+            {onOpenSmartGate && (
+              <button
+                type="button"
+                onClick={onOpenSmartGate}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+              >
+                <ScanFace className="w-4 h-4" />
+                <span>
+                  {isOr ? 'ସ୍ମାର୍ଟ ଉପସ୍ଥାନ ଖୋଲନ୍ତୁ' : 'Open Smart Attendance'}
+                </span>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Date Banner, Day Name, Date Picker & Holiday Toggle */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 pb-4">

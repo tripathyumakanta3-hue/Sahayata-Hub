@@ -101,8 +101,11 @@ export function FinanceCalculatorsHub({ lang }: FinanceCalculatorsHubProps) {
             },
             {
               id: 'calculators',
-              label: isOr ? 'ସ୍ମାର୍ଟ କାଲକୁଲେଟର୍' : 'Smart Calculators',
-              subtitle: isOr ? 'EMI, GST, ସୁଧ ଓ ମାପ' : 'EMI, GST, interest & units',
+              label: isOr ? 'ନିବେଶ ଓ କାଲକୁଲେଟର୍' : 'Investment & Calculators',
+              subtitle:
+                isOr
+                  ? 'FD/RD, AI ପରାମର୍ଶ ଓ ଆୟକର'
+                  : 'FD/RD, AI Advisor & Tax',
               icon: Calculator,
               iconBg: 'bg-blue-600 text-white',
               activeCardClass:

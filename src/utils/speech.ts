@@ -1,4 +1,8 @@
 import type { Language } from '../types';
+import {
+  isMediaRecorderAsrSupported,
+  MediaRecorderGeminiRecognizer,
+} from './geminiMediaRecorderAsr';
 
 export type TtsLangCode = 'or-IN' | 'hi-IN' | 'en-IN';
 
@@ -1005,23 +1009,27 @@ export interface SpeechRecognitionLike {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
+  onresult:
+    | ((event: {
+        resultIndex: number;
+        results: ArrayLike<{
+          isFinal: boolean;
+          length: number;
+          [index: number]: { transcript: string; confidence: number };
+        }>;
+      }) => void)
+    | null;
+  onerror: ((event: { error: string; message?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
 }
 
 export function createSpeechRecognition(lang: Language): SpeechRecognitionLike | null {
-  if (typeof window === 'undefined') return null;
-  const win = window as unknown as {
-    SpeechRecognition?: new () => SpeechRecognitionLike;
-    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-  };
-  const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
-  if (!Ctor) return null;
-  const recognition = new Ctor();
-  recognition.lang = lang === 'or' ? 'or-IN' : 'en-IN';
+  if (!isMediaRecorderAsrSupported()) return null;
+  const recognition = new MediaRecorderGeminiRecognizer(
+    lang === 'or' ? 'odia-sambalpuri' : 'en-IN'
+  );
   recognition.continuous = false;
   recognition.interimResults = false;
   return recognition;

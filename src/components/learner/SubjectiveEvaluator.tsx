@@ -3,9 +3,11 @@ import {
   BookmarkPlus,
   Camera,
   CheckCircle2,
+  CheckSquare,
   ClipboardCheck,
   Cloud,
   Download,
+  FileDown,
   FileSpreadsheet,
   FileText,
   FolderOpen,
@@ -13,9 +15,11 @@ import {
   Loader2,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   Users,
+  Wand2,
   X,
 } from 'lucide-react';
 import type { Language } from '../../types';
@@ -28,16 +32,23 @@ import {
   lookupStudentInRosters,
 } from '../../utils/omrRosterStore';
 import {
+  buildMultilingualDemoBatch,
+  computeFeedbackTier,
   exportBatchEvaluationsCsv,
   exportBatchEvaluationsExcel,
   exportSingleEvaluationCsv,
   exportSingleEvaluationExcel,
+  inferDetectedScript,
+  loadSavedSchoolName,
   loadSavedSubjectiveEvaluations,
   recalculateEvaluationTotals,
+  saveSchoolName,
   saveSubjectiveEvaluations,
   type GradingStrictness,
   type SubjectiveEvaluationRecord,
 } from '../../utils/subjectiveExports';
+import { preprocessHandwritingImage } from '../../utils/handwritingPreprocess';
+import { SubjectiveBatchPdfReport } from './SubjectiveBatchPdfReport';
 import {
   clearActiveSubjectiveKeyDraft,
   deleteSavedSubjectiveAnswerKeyById,
@@ -60,7 +71,9 @@ interface SubjectiveEvaluatorProps {
   lang: Language;
 }
 
-type AttachedFileItem = PersistedKeyAttachment;
+type AttachedFileItem = PersistedKeyAttachment & {
+  preprocessNote?: string;
+};
 
 const SAMPLE_ANSWER_KEY = `Q1 (3 Marks) - Photosynthesis:
 Define photosynthesis and write its balanced chemical equation.
@@ -151,7 +164,10 @@ function compressDataUrlForHandwriting(dataUrl: string, maxWidth = 1600): Promis
   });
 }
 
-async function readAndCompressAttachment(file: File): Promise<AttachedFileItem> {
+async function readAndCompressAttachment(
+  file: File,
+  enhanceHandwriting = false
+): Promise<AttachedFileItem> {
   const lowerName = file.name.toLowerCase();
   const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
   const isHeic = isHeicOrHeifFile(file);
@@ -199,7 +215,29 @@ async function readAndCompressAttachment(file: File): Promise<AttachedFileItem> 
 
   const rawUrl = await blobToDataUrl(workingBlob);
   try {
-    const compressedUrl = await compressDataUrlForHandwriting(rawUrl, 1600);
+    if (enhanceHandwriting) {
+      const enhanced = await preprocessHandwritingImage(rawUrl, {
+        maxWidth: 1440,
+        enableEnhance: true,
+      });
+      const tags: string[] = [];
+      if (enhanced.cropped) tags.push('Cropped');
+      if (Math.abs(enhanced.deskewDegrees) >= 0.5) {
+        tags.push(`Deskewed ${enhanced.deskewDegrees > 0 ? '+' : ''}${enhanced.deskewDegrees}°`);
+      }
+      if (enhanced.contrastEnhanced) tags.push('Contrast+');
+      tags.push(`${enhanced.sizeKb}KB`);
+      return {
+        id: fileId,
+        name: displayName,
+        dataUrl: enhanced.dataUrl,
+        isPdf: false,
+        convertedFromHeic: convertedFromHeic || isHeic,
+        preprocessNote: tags.join(' · '),
+      };
+    }
+
+    const compressedUrl = await compressDataUrlForHandwriting(rawUrl, 1440);
     return {
       id: fileId,
       name: displayName,
@@ -242,6 +280,7 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
   const [showRosterDrawer, setShowRosterDrawer] = useState(false);
 
   // Step 1: Persistent Exam & Answer Key state (backed by localStorage + IndexedDB)
+  const [schoolName, setSchoolName] = useState(() => loadSavedSchoolName());
   const [examTitle, setExamTitle] = useState(
     () => initialDraft?.examTitle || 'Unit Test 1 — Subjective Paper'
   );
@@ -265,6 +304,7 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
   const [rollNo, setRollNo] = useState('');
   const [studentAnswerText, setStudentAnswerText] = useState('');
   const [studentSheetFiles, setStudentSheetFiles] = useState<AttachedFileItem[]>([]);
+  const [fastEnhanceEnabled, setFastEnhanceEnabled] = useState(true);
 
   // Evaluation & Saved Batch state (synced with Firestore when signed in)
   const [evaluating, setEvaluating] = useState(false);
@@ -278,6 +318,11 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
     const existing = loadSavedSubjectiveEvaluations();
     return existing[0]?.id ?? null;
   });
+  const [selectedEvalIds, setSelectedEvalIds] = useState<Set<string>>(() => {
+    const existing = loadSavedSubjectiveEvaluations();
+    return new Set(existing.map((r) => r.id));
+  });
+  const [registerClassFilter, setRegisterClassFilter] = useState<string>('ALL');
 
   const keyFileInputRef = useRef<HTMLInputElement | null>(null);
   const studentFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -367,6 +412,11 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
       (cloudRecords) => {
         setSavedEvaluations(cloudRecords);
         saveSubjectiveEvaluations(cloudRecords);
+        setSelectedEvalIds((prev) =>
+          prev.size === 0 && cloudRecords.length > 0
+            ? new Set(cloudRecords.map((r) => r.id))
+            : prev
+        );
         setActiveEvalId((curr) =>
           curr && cloudRecords.some((r) => r.id === curr) ? curr : cloudRecords[0]?.id ?? null
         );
@@ -378,15 +428,115 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
     return () => unsub();
   }, [authReady, profileReady, user]);
 
+  // Persist school name locally for A4 PDF headers
+  useEffect(() => {
+    saveSchoolName(schoolName);
+  }, [schoolName]);
+
   // Persist evaluations locally whenever changed (offline mirror)
   useEffect(() => {
     saveSubjectiveEvaluations(savedEvaluations);
+  }, [savedEvaluations]);
+
+  // Ensure selectedEvalIds never references deleted records
+  useEffect(() => {
+    const validIds = new Set(savedEvaluations.map((r) => r.id));
+    setSelectedEvalIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
   }, [savedEvaluations]);
 
   const activeEvaluation = useMemo(
     () => savedEvaluations.find((item) => item.id === activeEvalId) ?? null,
     [savedEvaluations, activeEvalId]
   );
+
+  // Unique class options present in evaluated papers for batch filtering
+  const registerClassOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of savedEvaluations) {
+      if (r.className && r.className.trim()) set.add(r.className.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [savedEvaluations]);
+
+  // Merit-sorted list of evaluations filtered by selected class/section
+  const meritSortedRegister = useMemo(() => {
+    const filtered =
+      registerClassFilter === 'ALL'
+        ? savedEvaluations
+        : savedEvaluations.filter((r) => r.className === registerClassFilter);
+
+    return [...filtered].sort((a, b) => {
+      if (b.totalMarksAwarded !== a.totalMarksAwarded) {
+        return b.totalMarksAwarded - a.totalMarksAwarded;
+      }
+      if (b.percentage !== a.percentage) {
+        return b.percentage - a.percentage;
+      }
+      return a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true });
+    });
+  }, [savedEvaluations, registerClassFilter]);
+
+  const selectedRecordsForPdf = useMemo(
+    () => meritSortedRegister.filter((r) => selectedEvalIds.has(r.id)),
+    [meritSortedRegister, selectedEvalIds]
+  );
+
+  const allVisibleSelected =
+    meritSortedRegister.length > 0 &&
+    meritSortedRegister.every((r) => selectedEvalIds.has(r.id));
+
+  const toggleSelectEval = (id: string) => {
+    setSelectedEvalIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedEvalIds((prev) => {
+        const next = new Set(prev);
+        for (const r of meritSortedRegister) next.delete(r.id);
+        return next;
+      });
+    } else {
+      setSelectedEvalIds((prev) => {
+        const next = new Set(prev);
+        for (const r of meritSortedRegister) next.add(r.id);
+        return next;
+      });
+    }
+  };
+
+  const handleLoadMultilingualDemoBatch = () => {
+    const demoBatch = buildMultilingualDemoBatch(resolvedClassName, schoolName);
+    setSavedEvaluations((prev) => {
+      const demoIds = new Set(demoBatch.map((d) => d.id));
+      return [...demoBatch, ...prev.filter((item) => !demoIds.has(item.id))];
+    });
+    setActiveEvalId(demoBatch[0].id);
+    setRegisterClassFilter('ALL');
+    setSelectedEvalIds((prev) => {
+      const next = new Set(prev);
+      for (const d of demoBatch) next.add(d.id);
+      return next;
+    });
+    setPurgeBanner(
+      isOr
+        ? 'ଓଡ଼ିଆ, ହିନ୍ଦୀ ଓ ଇଂରାଜୀ ବହୁଭାଷୀ ନମୁନା ବ୍ୟାଚ୍ (୪ ଜଣ ଛାତ୍ର) ଲୋଡ୍ ହେଲା — ତଳେ ଥିବା A4 PDF ରିପୋର୍ଟ ଯାଞ୍ଚ କରନ୍ତୁ।'
+        : 'Loaded 4-student multilingual demo batch (Odia, Hindi & English) — scroll down to preview and download the merit-sorted A4 PDF report.'
+    );
+  };
 
   const handleSelectRosterStudent = (studentId: string) => {
     setSelectedStudentId(studentId);
@@ -493,7 +643,10 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
     try {
       for (const file of Array.from(files).slice(0, slots)) {
         try {
-          const processed = await readAndCompressAttachment(file);
+          const processed = await readAndCompressAttachment(
+            file,
+            target === 'student' && fastEnhanceEnabled
+          );
           added.push(processed);
         } catch (err) {
           setEvalError(err instanceof Error ? err.message : 'Could not attach file.');
@@ -543,14 +696,6 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
 
   const handleEvaluatePaper = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!answerKeyText.trim() && answerKeyFiles.length === 0) {
-      setEvalError(
-        isOr
-          ? 'ଦୟାକରି ଉତ୍ତର ସୂଚୀ (Answer Key) ଲେଖନ୍ତୁ କିମ୍ବା ଫଟୋ/PDF ଅପଲୋଡ୍ କରନ୍ତୁ।'
-          : 'Please provide a Model Answer Key (typed text or uploaded photo/PDF).'
-      );
-      return;
-    }
     if (!studentAnswerText.trim() && studentSheetFiles.length === 0) {
       setEvalError(
         isOr
@@ -570,6 +715,7 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          schoolName,
           examTitle,
           subject,
           className: resolvedClassName,
@@ -649,6 +795,7 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
 
       const finalizedRecord: SubjectiveEvaluationRecord = {
         ...record,
+        schoolName: schoolName.trim() || record.schoolName,
         answerCopyPurgedAt: purgedAt,
       };
 
@@ -656,6 +803,11 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
         finalizedRecord,
         ...prev.filter((item) => item.id !== finalizedRecord.id),
       ]);
+      setSelectedEvalIds((prev) => {
+        const next = new Set(prev);
+        next.add(finalizedRecord.id);
+        return next;
+      });
       setActiveEvalId(finalizedRecord.id);
 
       // Clear temporary student sheet copies from browser memory immediately after marks are synced
@@ -786,6 +938,19 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
             >
               <Sparkles className="w-4 h-4 text-indigo-700 shrink-0" />
               <span>{isOr ? 'ନମୁନା ପ୍ରଶ୍ନ ଓ ଖାତା' : 'Load Sample Paper'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLoadMultilingualDemoBatch}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-indigo-900 hover:bg-indigo-100 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
+            >
+              <FileDown className="w-4 h-4 text-indigo-700 shrink-0" />
+              <span>
+                {isOr
+                  ? 'ବହୁଭାଷୀ ଡେମୋ ବ୍ୟାଚ୍ (Odia/Hindi/Eng)'
+                  : 'Demo Merit Batch (Odia/Hindi/Eng)'}
+              </span>
             </button>
 
             {savedEvaluations.length > 0 && (
@@ -974,17 +1139,31 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-3">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {isOr ? 'ପରୀକ୍ଷା ନାମ' : 'Exam Title'}
-              </label>
-              <input
-                type="text"
-                value={examTitle}
-                onChange={(e) => setExamTitle(e.target.value)}
-                placeholder="e.g., Class 10 Science Unit Test 2"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-950 min-h-[42px]"
-              />
+            <div className="sm:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {isOr ? 'ବିଦ୍ୟାଳୟ ନାମ (A4 ରିପୋର୍ଟ ପାଇଁ)' : 'School Name (for A4 PDF Report)'}
+                </label>
+                <input
+                  type="text"
+                  value={schoolName}
+                  onChange={(e) => setSchoolName(e.target.value)}
+                  placeholder="Ichhapur High School"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-950 min-h-[42px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {isOr ? 'ପରୀକ୍ଷା ନାମ' : 'Exam Title'}
+                </label>
+                <input
+                  type="text"
+                  value={examTitle}
+                  onChange={(e) => setExamTitle(e.target.value)}
+                  placeholder="e.g., Class 10 Science Unit Test 2"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-950 min-h-[42px]"
+                />
+              </div>
             </div>
 
             <div>
@@ -1111,8 +1290,8 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
               onChange={(e) => setAnswerKeyText(e.target.value)}
               placeholder={
                 isOr
-                  ? 'ପ୍ରଶ୍ନ ନମ୍ବର, ମୋଟ ମାର୍କ ଓ ମୁଖ୍ୟ ଉତ୍ତର ବିନ୍ଦୁ ଲେଖନ୍ତୁ (ଯଥା: Q1 (3 Marks): ଆଲୋକ ସଂଶ୍ଳେଷଣ...)'
-                  : 'Paste questions, max marks, and expected key points (e.g., Q1 (3 Marks): Define photosynthesis + balanced equation...)'
+                  ? 'ଐଚ୍ଛିକ — ପ୍ରଶ୍ନ ଓ ଉତ୍ତର ସୂଚୀ ଲେଖନ୍ତୁ (ଖାଲି ଛାଡ଼ିଲେ AI ସ୍ୱୟଂଚାଳିତ ଭାବେ BSE ଓଡ଼ିଶା / CBSE ସୋପାନ-ମାର୍କିଂ ନିୟମ ବ୍ୟବହାର କରିବ)...'
+                  : 'Optional — paste Question Paper / Answer Key & marking scheme (if left empty, AI grades strictly using standard BSE Odisha / CBSE step-marking rubrics)...'
               }
               className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-xs sm:text-sm text-slate-950 font-mono-tabular leading-relaxed resize-y"
             />
@@ -1242,6 +1421,26 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
               className="hidden"
             />
 
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/40 px-3 py-2 text-xs">
+              <label className="inline-flex items-center gap-2 font-semibold text-indigo-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={fastEnhanceEnabled}
+                  onChange={(e) => setFastEnhanceEnabled(e.target.checked)}
+                  className="w-4 h-4 rounded border-indigo-300 text-indigo-700"
+                />
+                <Wand2 className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                <span>
+                  {isOr
+                    ? 'ଦ୍ରୁତ ହସ୍ତଲିଖିତ ସ୍କାନ୍ ଉନ୍ନତିକରଣ (Auto-Crop · Deskew · Contrast)'
+                    : 'Fast Handwriting Preprocess (Auto-Crop · Auto-Deskew · Ink Contrast)'}
+                </span>
+              </label>
+              <span className="text-[11px] font-medium text-indigo-800">
+                {isOr ? 'ଓଡ଼ିଆ / ହିନ୍ଦୀ / ଇଂରାଜୀ ଅଟୋ-ଚିହ୍ନଟ' : 'Auto-detects Odia / Hindi / English'}
+              </span>
+            </div>
+
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -1257,8 +1456,8 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
                 <span>
                   {convertingTarget === 'student'
                     ? isOr
-                      ? 'HEIC / ଫଟୋ ପ୍ରକ୍ରିୟାକରଣ...'
-                      : 'Converting HEIC / photos...'
+                      ? 'Auto-Crop ଓ ପ୍ରକ୍ରିୟାକରଣ...'
+                      : 'Enhancing & deskewing...'
                     : isOr
                     ? `ଉତ୍ତର ଖାତା ଫଟୋ/HEIC/PDF (${studentSheetFiles.length}/6)`
                     : `Upload Pages / HEIC / PDF (${studentSheetFiles.length}/6)`}
@@ -1277,30 +1476,32 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
             </div>
 
             {studentSheetFiles.length > 0 && (
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                 {studentSheetFiles.map((file, idx) => (
                   <div
                     key={file.id}
-                    className="relative aspect-[3/4] rounded-xl overflow-hidden border border-slate-200 bg-slate-50 flex flex-col items-center justify-center p-1"
+                    className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50 flex flex-col"
                   >
-                    {file.isPdf || file.dataUrl.startsWith('data:image/heic') ? (
-                      <div className="text-center space-y-1">
-                        <FileText className="w-5 h-5 text-indigo-700 mx-auto" />
-                        <p className="text-[10px] font-semibold text-slate-700 line-clamp-2 break-all">
-                          {file.name}
-                        </p>
+                    <div className="aspect-[4/3] w-full flex flex-col items-center justify-center bg-slate-100 overflow-hidden">
+                      {file.isPdf || file.dataUrl.startsWith('data:image/heic') ? (
+                        <div className="text-center space-y-1 p-2">
+                          <FileText className="w-5 h-5 text-indigo-700 mx-auto" />
+                          <p className="text-[10px] font-semibold text-slate-700 line-clamp-2 break-all">
+                            {file.name}
+                          </p>
+                        </div>
+                      ) : (
+                        <img
+                          src={file.dataUrl}
+                          alt={`Student sheet page ${idx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                    </div>
+                    {(file.preprocessNote || file.convertedFromHeic) && (
+                      <div className="px-2 py-1 bg-white border-t border-slate-200 text-[10px] font-mono-tabular font-semibold text-emerald-900 truncate">
+                        {file.preprocessNote || 'HEIC→JPG'}
                       </div>
-                    ) : (
-                      <img
-                        src={file.dataUrl}
-                        alt={`Student sheet page ${idx + 1}`}
-                        className="w-full h-full object-cover"
-                      />
-                    )}
-                    {file.convertedFromHeic && (
-                      <span className="absolute bottom-1 left-1 rounded bg-slate-900/80 px-1 py-0.5 text-[9px] font-bold text-white">
-                        HEIC→JPG
-                      </span>
                     )}
                     <button
                       type="button"
@@ -1308,7 +1509,7 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
                         setStudentSheetFiles((prev) => prev.filter((item) => item.id !== file.id))
                       }
                       aria-label={`Remove page ${idx + 1}`}
-                      className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-red-700 cursor-pointer"
+                      className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-red-700 cursor-pointer"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -1439,19 +1640,25 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
 
               <div className="pt-2 sm:pt-0 sm:px-4">
                 <p className="text-xs font-semibold text-slate-500">
-                  {isOr ? 'ଗ୍ରେଡ୍' : 'Grade'}
+                  {isOr ? 'ପ୍ରଦର୍ଶନ ସ୍ତର ଓ ଗ୍ରେଡ୍' : 'Performance Tier & Grade'}
                 </p>
-                <p className="text-2xl font-bold text-indigo-800 font-mono-tabular mt-0.5">
-                  {activeEvaluation.grade}
+                <p className="text-lg sm:text-xl font-bold text-indigo-900 mt-0.5">
+                  {activeEvaluation.feedbackTier || computeFeedbackTier(activeEvaluation.percentage)}{' '}
+                  <span className="font-mono-tabular text-sm text-slate-500">
+                    ({activeEvaluation.grade})
+                  </span>
                 </p>
               </div>
 
               <div className="pt-2 sm:pt-0 sm:pl-4">
                 <p className="text-xs font-semibold text-slate-500">
-                  {isOr ? 'ମୂଲ୍ୟାଙ୍କିତ ପ୍ରଶ୍ନ' : 'Questions Graded'}
+                  {isOr ? 'ଚିହ୍ନିତ ଲିପି ଓ ପ୍ରଶ୍ନ' : 'Detected Script & Questions'}
                 </p>
-                <p className="text-2xl font-bold text-slate-950 font-mono-tabular mt-0.5">
-                  {activeEvaluation.questions.length}
+                <p className="text-lg sm:text-xl font-bold text-slate-950 mt-0.5">
+                  {inferDetectedScript(activeEvaluation)}{' '}
+                  <span className="font-mono-tabular text-sm text-slate-500">
+                    · {activeEvaluation.questions.length} Qs
+                  </span>
                 </p>
               </div>
             </div>
@@ -1571,12 +1778,41 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
                       )}
                     </div>
 
-                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs sm:text-sm text-slate-800 leading-relaxed">
-                      <strong className="text-slate-950">
-                        {isOr ? 'ଉନ୍ନତି ପାଇଁ ବିସ୍ତୃତ ପରାମର୍ଶ:' : 'Detailed Improvement Feedback:'}
-                      </strong>{' '}
-                      {q.detailedFeedback}
-                    </div>
+                    {(q.mistakesHighlighted || q.howToGetFullMarks) ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs sm:text-sm">
+                        <div className="rounded-lg bg-rose-50/70 border border-rose-200/80 p-3 space-y-1">
+                          <p className="text-xs font-bold text-rose-900">
+                            {isOr
+                              ? 'ଚିହ୍ନିତ ତ୍ରୁଟି (ଛାତ୍ରଙ୍କ ଲିପିରେ)'
+                              : "Highlighted Mistakes (In Student's Script)"}
+                          </p>
+                          <p className="text-rose-950 leading-relaxed">
+                            {q.mistakesHighlighted ||
+                              (q.missingPoints.length > 0
+                                ? q.missingPoints.join('; ')
+                                : q.detailedFeedback)}
+                          </p>
+                        </div>
+
+                        <div className="rounded-lg bg-emerald-50/70 border border-emerald-200/80 p-3 space-y-1">
+                          <p className="text-xs font-bold text-emerald-900">
+                            {isOr
+                              ? 'ପୂର୍ଣ୍ଣ ମାର୍କ ପାଇଁ କିପରି ଲେଖିବେ (ଆଦର୍ଶ ଉତ୍ତର)'
+                              : 'How to Write for Full Marks (Ideal Answer Guide)'}
+                          </p>
+                          <p className="text-emerald-950 leading-relaxed">
+                            {q.howToGetFullMarks || q.detailedFeedback}
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs sm:text-sm text-slate-800 leading-relaxed">
+                        <strong className="text-slate-950">
+                          {isOr ? 'ଉନ୍ନତି ପାଇଁ ବିସ୍ତୃତ ପରାମର୍ଶ:' : 'Detailed Improvement Feedback:'}
+                        </strong>{' '}
+                        {q.detailedFeedback}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1612,16 +1848,16 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
         </section>
       )}
 
-      {/* EVALUATED STUDENTS BATCH REGISTER */}
+      {/* EVALUATED STUDENTS BATCH REGISTER (WITH BATCH SELECTION & MERIT-BASED SORTING) */}
       {savedEvaluations.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-          <div className="p-5 sm:p-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden no-print">
+          <div className="p-5 sm:p-6 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
-              <h3 className="text-base sm:text-lg font-bold text-slate-950 flex items-center gap-2">
+              <h3 className="text-base sm:text-lg font-bold text-slate-950 flex flex-wrap items-center gap-2">
                 <span>
                   {isOr
-                    ? `ମୂଲ୍ୟାଙ୍କିତ ଛାତ୍ର ତାଲିକା (${savedEvaluations.length})`
-                    : `Evaluated Papers Register (${savedEvaluations.length})`}
+                    ? `ମେରିଟ୍ କ୍ରମାନୁସାରେ ଛାତ୍ର ତାଲିକା (${meritSortedRegister.length})`
+                    : `Merit-Sorted Evaluated Papers Register (${meritSortedRegister.length})`}
                 </span>
                 {user && profileReady && (
                   <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-800">
@@ -1632,27 +1868,86 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 {isOr
-                  ? 'ସମସ୍ତ ମୂଲ୍ୟାଙ୍କିତ ଛାତ୍ରଙ୍କ ମାର୍କ ଓ ପରାମର୍ଶ ଗୋଟିଏ Excel ବା CSV ଫାଇଲ୍‌ରେ ଡାଉନଲୋଡ୍ କରନ୍ତୁ'
-                  : 'Click any student to inspect or export the entire evaluated class register'}
+                  ? `ସର୍ବାଧିକ ମାର୍କ ଅନୁସାରେ ସ୍ୱୟଂଚାଳିତ ର‍୍ୟାଙ୍କିଂ · A4 PDF ପାଇଁ ${selectedRecordsForPdf.length} ଜଣ ଛାତ୍ର ଚୟନିତ`
+                  : `Auto-ranked by Total Marks descending · ${selectedRecordsForPdf.length} selected for printable A4 PDF report below`}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {registerClassOptions.length > 1 && (
+                <select
+                  value={registerClassFilter}
+                  onChange={(e) => setRegisterClassFilter(e.target.value)}
+                  aria-label={isOr ? 'ଶ୍ରେଣୀ ଫିଲ୍ଟର' : 'Filter by class'}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 min-h-[38px]"
+                >
+                  <option value="ALL">
+                    {isOr ? `ସମସ୍ତ ଶ୍ରେଣୀ (${savedEvaluations.length})` : `All Classes (${savedEvaluations.length})`}
+                  </option>
+                  {registerClassOptions.map((cls) => (
+                    <option key={cls} value={cls}>
+                      {cls}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               <button
                 type="button"
-                onClick={() => exportBatchEvaluationsExcel(savedEvaluations)}
+                onClick={toggleSelectAllVisible}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-50 whitespace-nowrap cursor-pointer min-h-[38px]"
+              >
+                {allVisibleSelected ? (
+                  <CheckSquare className="w-3.5 h-3.5 text-indigo-700" />
+                ) : (
+                  <Square className="w-3.5 h-3.5 text-slate-500" />
+                )}
+                <span>
+                  {allVisibleSelected
+                    ? isOr
+                      ? 'ସବୁ ଅଚୟନ'
+                      : 'Deselect All'
+                    : isOr
+                      ? 'ସବୁ ଚୟନ'
+                      : 'Select All'}
+                </span>
+              </button>
+
+              <a
+                href="#subjective-batch-pdf-section"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-700 text-white px-3.5 py-2 text-xs font-semibold hover:bg-indigo-800 whitespace-nowrap min-h-[38px]"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                <span>
+                  {isOr
+                    ? `A4 PDF ରିପୋର୍ଟ (${selectedRecordsForPdf.length})`
+                    : `A4 PDF Report (${selectedRecordsForPdf.length})`}
+                </span>
+              </a>
+
+              <button
+                type="button"
+                onClick={() =>
+                  exportBatchEvaluationsExcel(
+                    selectedRecordsForPdf.length > 0 ? selectedRecordsForPdf : meritSortedRegister
+                  )
+                }
                 className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 text-white px-3.5 py-2 text-xs font-semibold hover:bg-slate-800 whitespace-nowrap cursor-pointer min-h-[38px]"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>{isOr ? 'ସବୁ Excel (.xlsx)' : 'Export All Excel'}</span>
+                <span>{isOr ? 'Excel (.xlsx)' : 'Export Excel'}</span>
               </button>
               <button
                 type="button"
-                onClick={() => exportBatchEvaluationsCsv(savedEvaluations)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 px-3.5 py-2 text-xs font-semibold hover:bg-slate-50 whitespace-nowrap cursor-pointer min-h-[38px]"
+                onClick={() =>
+                  exportBatchEvaluationsCsv(
+                    selectedRecordsForPdf.length > 0 ? selectedRecordsForPdf : meritSortedRegister
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-50 whitespace-nowrap cursor-pointer min-h-[38px]"
               >
                 <Download className="w-3.5 h-3.5 text-emerald-800" />
-                <span>{isOr ? 'ସବୁ CSV' : 'Export All CSV'}</span>
+                <span>{isOr ? 'CSV' : 'CSV'}</span>
               </button>
             </div>
           </div>
@@ -1661,18 +1956,32 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
             <table className="w-full text-left border-collapse text-xs sm:text-sm">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                  <th className="py-3 px-4 font-semibold">{isOr ? 'ରୋଲ୍' : 'Roll'}</th>
-                  <th className="py-3 px-4 font-semibold">{isOr ? 'ଛାତ୍ର ନାମ' : 'Student'}</th>
-                  <th className="py-3 px-4 font-semibold">{isOr ? 'ଶ୍ରେଣୀ / ପରୀକ୍ଷା' : 'Class / Exam'}</th>
-                  <th className="py-3 px-4 font-semibold text-right">{isOr ? 'ମାର୍କ' : 'Marks'}</th>
-                  <th className="py-3 px-4 font-semibold text-right">%</th>
-                  <th className="py-3 px-4 font-semibold text-center">{isOr ? 'ଗ୍ରେଡ୍' : 'Grade'}</th>
-                  <th className="py-3 px-4 font-semibold text-right">{isOr ? 'କାର୍ଯ୍ୟ' : 'Actions'}</th>
+                  <th className="py-3 px-3 w-10 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAllVisible}
+                      aria-label={isOr ? 'ସବୁ ଛାତ୍ର ଚୟନ କରନ୍ତୁ' : 'Select all students'}
+                      className="w-4 h-4 rounded border-slate-300 text-indigo-700 cursor-pointer"
+                    />
+                  </th>
+                  <th className="py-3 px-3 font-semibold">{isOr ? 'ର‍୍ୟାଙ୍କ୍' : 'Rank'}</th>
+                  <th className="py-3 px-3 font-semibold">{isOr ? 'ରୋଲ୍' : 'Roll'}</th>
+                  <th className="py-3 px-3 font-semibold">{isOr ? 'ଛାତ୍ର ନାମ' : 'Student'}</th>
+                  <th className="py-3 px-3 font-semibold">{isOr ? 'ଲିପି' : 'Script'}</th>
+                  <th className="py-3 px-3 font-semibold">{isOr ? 'ଶ୍ରେଣୀ / ବିଷୟ' : 'Class / Subject'}</th>
+                  <th className="py-3 px-3 font-semibold text-right">{isOr ? 'ମାର୍କ' : 'Marks'}</th>
+                  <th className="py-3 px-3 font-semibold text-right">%</th>
+                  <th className="py-3 px-3 font-semibold">{isOr ? 'ସ୍ତର' : 'Feedback Tier'}</th>
+                  <th className="py-3 px-3 font-semibold text-right">{isOr ? 'କାର୍ଯ୍ୟ' : 'Actions'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {savedEvaluations.map((rec) => {
+                {meritSortedRegister.map((rec, rankIdx) => {
                   const isCurrent = rec.id === activeEvalId;
+                  const isChecked = selectedEvalIds.has(rec.id);
+                  const detectedScript = inferDetectedScript(rec);
+                  const tier = rec.feedbackTier || computeFeedbackTier(rec.percentage);
                   return (
                     <tr
                       key={rec.id}
@@ -1681,24 +1990,42 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
                         isCurrent ? 'bg-emerald-50/70' : 'hover:bg-slate-50'
                       }`}
                     >
-                      <td className="py-3 px-4 font-mono-tabular font-semibold text-slate-700">
+                      <td
+                        className="py-3 px-3 text-center"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSelectEval(rec.id)}
+                          aria-label={`Select ${rec.studentName} for A4 PDF`}
+                          className="w-4 h-4 rounded border-slate-300 text-indigo-700 cursor-pointer"
+                        />
+                      </td>
+                      <td className="py-3 px-3 font-mono-tabular font-extrabold text-indigo-900">
+                        #{rankIdx + 1}
+                      </td>
+                      <td className="py-3 px-3 font-mono-tabular font-semibold text-slate-700">
                         {rec.rollNo}
                       </td>
-                      <td className="py-3 px-4 font-bold text-slate-950">{rec.studentName}</td>
-                      <td className="py-3 px-4 text-slate-600">
-                        {rec.className} · {rec.examTitle} ({rec.subject})
+                      <td className="py-3 px-3 font-bold text-slate-950">{rec.studentName}</td>
+                      <td className="py-3 px-3 text-xs font-semibold text-slate-700">
+                        {detectedScript}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono-tabular font-bold text-slate-950">
+                      <td className="py-3 px-3 text-slate-600">
+                        {rec.className} · {rec.subject}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono-tabular font-bold text-slate-950 whitespace-nowrap">
                         {rec.totalMarksAwarded} / {rec.totalMaxMarks}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-emerald-800">
-                        {rec.percentage}%
+                      <td className="py-3 px-3 text-right font-mono-tabular font-semibold text-emerald-800">
+                        {rec.percentage.toFixed(1)}%
                       </td>
-                      <td className="py-3 px-4 text-center font-mono-tabular font-bold text-indigo-800">
-                        {rec.grade}
+                      <td className="py-3 px-3 font-semibold text-xs text-slate-800 whitespace-nowrap">
+                        {tier}
                       </td>
                       <td
-                        className="py-3 px-4 text-right"
+                        className="py-3 px-3 text-right"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="inline-flex items-center gap-1">
@@ -1735,6 +2062,19 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
             </table>
           </div>
         </section>
+      )}
+
+      {/* PRINTABLE A4 MERIT PDF REPORT GENERATOR (5-COLUMN TABLE + STRUCTURED JSON) */}
+      {savedEvaluations.length > 0 && (
+        <SubjectiveBatchPdfReport
+          lang={lang}
+          selectedRecords={selectedRecordsForPdf}
+          schoolName={schoolName}
+          onSchoolNameChange={setSchoolName}
+          defaultClassName={resolvedClassName}
+          defaultSubject={subject}
+          defaultExamTitle={examTitle}
+        />
       )}
     </div>
   );

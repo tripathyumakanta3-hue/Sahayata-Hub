@@ -1510,6 +1510,30 @@
         "dispatchReceiptId", "status", "assignedCrew", "citizenConfirmedResolution",
         "escalationCount", "timelineNotes", "submittedAt", "createdAt", "updatedAt"
       ]
+    },
+    "JoyfulLearningProgress": {
+      "title": "JoyfulLearningProgress",
+      "description": "Persistent student gamification progress across Science Quest levels, Science Expressions, Digital Badges, and Bonus Mini-Game high scores.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "playerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "xp": { "type": "integer" },
+        "completedLevels": { "type": "array", "description": "Bounded list of up to 10 completed Science Quest level numbers." },
+        "completedStageIds": { "type": "array", "description": "Bounded list of up to 30 completed stage IDs." },
+        "solvedExpressionIds": { "type": "array", "description": "Bounded list of up to 20 mastered Science Expression IDs." },
+        "earnedBadgeIds": { "type": "array", "description": "Bounded list of up to 20 earned digital badge IDs." },
+        "formulaSprintBest": { "type": "integer" },
+        "mirrorLevelsCleared": { "type": "integer" },
+        "helpfulMessagesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "teacherId", "playerName", "xp", "completedLevels", "completedStageIds",
+        "solvedExpressionIds", "earnedBadgeIds", "formulaSprintBest",
+        "mirrorLevelsCleared", "helpfulMessagesCount", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1628,6 +1652,10 @@
     "/teachers/{teacherId}/civicReports/{reportId}": {
       "schema": { "$ref": "#/entities/CivicIssueReport" },
       "description": "Citizen geo-tagged civic grievance reports with routed authority metadata and real-time progress tracking."
+    },
+    "/teachers/{teacherId}/joyfulProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/JoyfulLearningProgress" },
+      "description": "Student Science Quest level completions, Science Expressions mastery, earned digital badges, and bonus mini-game scores."
     },
     "/studyLibraryResources/{resourceId}": {
       "schema": { "$ref": "#/entities/StudyLibraryResource" },

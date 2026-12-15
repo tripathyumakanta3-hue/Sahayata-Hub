@@ -3,9 +3,9 @@ import {
   Sprout,
   GraduationCap,
   HeartPulse,
-  Car,
   Landmark,
   LayoutGrid,
+  MessagesSquare,
 } from 'lucide-react';
 import type { Language, ModuleId } from '../types';
 
@@ -18,11 +18,13 @@ interface AppBottomNavProps {
 }
 
 const SECONDARY_MODULES: ReadonlySet<ModuleId> = new Set([
+  'traffic',
   'vision',
   'weather',
   'sign',
   'calculator',
   'routine',
+  'energy',
 ]);
 
 export function AppBottomNav({
@@ -36,7 +38,7 @@ export function AppBottomNav({
   const isSecondaryActive = SECONDARY_MODULES.has(activeModule);
 
   const tabs: Array<{
-    id: 'home' | 'helpdesk' | 'krishi' | 'learner' | 'swasthya' | 'traffic' | 'more';
+    id: 'home' | 'regional' | 'helpdesk' | 'krishi' | 'learner' | 'swasthya' | 'more';
     label: string;
     icon: typeof Home;
     active: boolean;
@@ -78,11 +80,11 @@ export function AppBottomNav({
       onClick: () => onNavigate('swasthya'),
     },
     {
-      id: 'traffic',
-      label: isOr ? 'ଟ୍ରାଫିକ୍' : 'Traffic AI',
-      icon: Car,
-      active: !moreOpen && activeModule === 'traffic',
-      onClick: () => onNavigate('traffic'),
+      id: 'regional',
+      label: isOr ? 'ସମାଜ ଓ ଚାଟ୍' : 'Samaj Chat',
+      icon: MessagesSquare,
+      active: !moreOpen && activeModule === 'regional',
+      onClick: () => onNavigate('regional'),
     },
     {
       id: 'more',

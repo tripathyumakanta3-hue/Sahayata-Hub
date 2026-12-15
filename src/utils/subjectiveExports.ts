@@ -1,6 +1,13 @@
 import * as XLSX from 'xlsx-js-style';
 
 export type GradingStrictness = 'lenient' | 'balanced' | 'strict';
+export type DetectedScript = 'Odia' | 'Hindi' | 'English';
+export type FeedbackTier =
+  | 'Outstanding'
+  | 'Excellent'
+  | 'Good'
+  | 'Satisfactory'
+  | 'Needs Improvement';
 
 export interface EvaluatedQuestionItem {
   questionNo: string;
@@ -12,12 +19,45 @@ export interface EvaluatedQuestionItem {
   status: string;
   keyPointsCovered: string[];
   missingPoints: string[];
+  mistakesHighlighted?: string;
+  howToGetFullMarks?: string;
   detailedFeedback: string;
+}
+
+export interface StructuredQuestionBreakdownJson {
+  q_no: string;
+  marks_awarded: number;
+  q_max_marks: number;
+  mistakes_highlighted: string;
+  how_to_get_full_marks: string;
+}
+
+export interface StructuredEvaluatedStudentJson {
+  rank: number;
+  student_name: string;
+  roll_no: string;
+  detected_script: DetectedScript;
+  marks_obtained: number;
+  max_marks: number;
+  percentage: number;
+  feedback_tier: FeedbackTier;
+  question_breakdown: StructuredQuestionBreakdownJson[];
+}
+
+export interface StructuredBatchReportJson {
+  exam_metadata: {
+    school_name: string;
+    subject: string;
+    max_marks: number;
+    date: string;
+  };
+  evaluated_students: StructuredEvaluatedStudentJson[];
 }
 
 export interface SubjectiveEvaluationRecord {
   id: string;
   evaluatedAt: string;
+  schoolName?: string;
   examTitle: string;
   subject: string;
   className: string;
@@ -26,6 +66,8 @@ export interface SubjectiveEvaluationRecord {
   strictness: GradingStrictness;
   studentName: string;
   rollNo: string;
+  detectedScript?: DetectedScript;
+  feedbackTier?: FeedbackTier;
   totalMarksAwarded: number;
   totalMaxMarks: number;
   percentage: number;
@@ -34,11 +76,33 @@ export interface SubjectiveEvaluationRecord {
   strengths: string[];
   improvementPlan: string[];
   questions: EvaluatedQuestionItem[];
+  structured_report?: StructuredBatchReportJson;
   answerCopyPurgedAt?: string;
   cleanupJobId?: string;
 }
 
 const STORAGE_SUBJECTIVE_KEY = 'sahayata_hub_subjective_evals_v1';
+const STORAGE_SCHOOL_NAME_KEY = 'sahayata_hub_subjective_school_name_v1';
+
+export const DEFAULT_SCHOOL_NAME = 'Ichhapur High School';
+
+export function loadSavedSchoolName(): string {
+  try {
+    const val = localStorage.getItem(STORAGE_SCHOOL_NAME_KEY);
+    return val && val.trim() ? val.trim().slice(0, 120) : DEFAULT_SCHOOL_NAME;
+  } catch {
+    return DEFAULT_SCHOOL_NAME;
+  }
+}
+
+export function saveSchoolName(name: string): void {
+  try {
+    const clean = name.trim().slice(0, 120) || DEFAULT_SCHOOL_NAME;
+    localStorage.setItem(STORAGE_SCHOOL_NAME_KEY, clean);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function computeLetterGrade(pct: number): string {
   if (pct >= 90) return 'A+';
@@ -46,8 +110,33 @@ export function computeLetterGrade(pct: number): string {
   if (pct >= 70) return 'B+';
   if (pct >= 60) return 'B';
   if (pct >= 50) return 'C';
-  if (pct >= 35) return 'D';
+  if (pct >= 40) return 'D';
   return 'F';
+}
+
+export function computeFeedbackTier(pct: number): FeedbackTier {
+  if (pct >= 90) return 'Outstanding';
+  if (pct >= 75) return 'Excellent';
+  if (pct >= 60) return 'Good';
+  if (pct >= 40) return 'Satisfactory';
+  return 'Needs Improvement';
+}
+
+export function inferDetectedScript(record: Pick<SubjectiveEvaluationRecord, 'detectedScript' | 'overallSummary' | 'questions'>): DetectedScript {
+  if (
+    record.detectedScript === 'Odia' ||
+    record.detectedScript === 'Hindi' ||
+    record.detectedScript === 'English'
+  ) {
+    return record.detectedScript;
+  }
+  const sample = [
+    record.overallSummary || '',
+    ...(record.questions || []).slice(0, 4).map((q) => `${q.mistakesHighlighted || ''} ${q.howToGetFullMarks || ''} ${q.detailedFeedback || ''}`),
+  ].join(' ');
+  if (/[\u0B00-\u0B7F]/.test(sample)) return 'Odia';
+  if (/[\u0900-\u097F]/.test(sample)) return 'Hindi';
+  return 'English';
 }
 
 export function recalculateEvaluationTotals(
@@ -67,7 +156,354 @@ export function recalculateEvaluationTotals(
     totalMaxMarks,
     percentage,
     grade: computeLetterGrade(percentage),
+    feedbackTier: computeFeedbackTier(percentage),
   };
+}
+
+/**
+ * Sorts selected evaluated students in descending order of Total Marks Obtained
+ * (breaking ties by Percentage desc, then Roll Number asc), assigns Rank 1..N,
+ * and returns the exact structured JSON report required for preview & A4 PDF export.
+ */
+export function buildMeritSortedBatchReport(params: {
+  records: SubjectiveEvaluationRecord[];
+  schoolName?: string;
+  subject?: string;
+  maxMarksOverride?: number;
+  dateIso?: string;
+}): StructuredBatchReportJson {
+  const sorted = [...params.records].sort((a, b) => {
+    if (b.totalMarksAwarded !== a.totalMarksAwarded) {
+      return b.totalMarksAwarded - a.totalMarksAwarded;
+    }
+    if (b.percentage !== a.percentage) {
+      return b.percentage - a.percentage;
+    }
+    return a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true });
+  });
+
+  const first = sorted[0];
+  const resolvedSchool =
+    params.schoolName?.trim() || first?.schoolName?.trim() || DEFAULT_SCHOOL_NAME;
+  const resolvedSubject = params.subject?.trim() || first?.subject?.trim() || 'Science';
+  const resolvedMaxMarks =
+    params.maxMarksOverride && params.maxMarksOverride > 0
+      ? params.maxMarksOverride
+      : first?.totalMaxMarks || 40;
+  const resolvedDate =
+    params.dateIso && /^\d{4}-\d{2}-\d{2}$/.test(params.dateIso)
+      ? params.dateIso
+      : new Date().toISOString().slice(0, 10);
+
+  const evaluated_students: StructuredEvaluatedStudentJson[] = sorted.map((rec, index) => {
+    const pct =
+      rec.totalMaxMarks > 0
+        ? Math.round((rec.totalMarksAwarded / rec.totalMaxMarks) * 1000) / 10
+        : rec.percentage;
+    const detectedScript = inferDetectedScript(rec);
+    const tier = computeFeedbackTier(pct);
+
+    return {
+      rank: index + 1,
+      student_name: rec.studentName,
+      roll_no: rec.rollNo,
+      detected_script: detectedScript,
+      marks_obtained: rec.totalMarksAwarded,
+      max_marks: rec.totalMaxMarks,
+      percentage: pct,
+      feedback_tier: tier,
+      question_breakdown: rec.questions.map((q) => {
+        const mistakes =
+          (q.mistakesHighlighted || '').trim() ||
+          (q.missingPoints && q.missingPoints.length > 0
+            ? q.missingPoints.join('; ')
+            : q.marksAwarded >= q.maxMarks
+              ? detectedScript === 'Odia'
+                ? 'କୌଣସି ତ୍ରୁଟି ନାହିଁ — ସମ୍ପୂର୍ଣ୍ଣ ସଠିକ୍ ଉତ୍ତର।'
+                : detectedScript === 'Hindi'
+                  ? 'कोई त्रुटि नहीं — पूर्ण एवं सटीक उत्तर।'
+                  : 'No mistakes — complete answer.'
+              : q.detailedFeedback || 'Incomplete steps.');
+        const idealGuide =
+          (q.howToGetFullMarks || '').trim() ||
+          (q.detailedFeedback || '').trim() ||
+          (q.keyPointsCovered.length > 0 ? q.keyPointsCovered.join('; ') : 'Include all key steps and formulas.');
+
+        return {
+          q_no: q.questionNo,
+          marks_awarded: q.marksAwarded,
+          q_max_marks: q.maxMarks,
+          mistakes_highlighted: mistakes,
+          how_to_get_full_marks: idealGuide,
+        };
+      }),
+    };
+  });
+
+  return {
+    exam_metadata: {
+      school_name: resolvedSchool,
+      subject: resolvedSubject,
+      max_marks: resolvedMaxMarks,
+      date: resolvedDate,
+    },
+    evaluated_students,
+  };
+}
+
+export function exportBatchStructuredJson(report: StructuredBatchReportJson): void {
+  const jsonText = JSON.stringify(report, null, 2);
+  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8;' });
+  triggerBlobDownload(
+    blob,
+    `${slugifyFileName(report.exam_metadata.school_name)}-${slugifyFileName(report.exam_metadata.subject)}-merit-report.json`
+  );
+}
+
+/**
+ * Generates a realistic 4-student multilingual (Odia, Hindi, English) evaluated demo batch
+ * so teachers can immediately test batch selection, merit ranking, and A4 PDF export.
+ */
+export function buildMultilingualDemoBatch(
+  className: string,
+  schoolName = DEFAULT_SCHOOL_NAME
+): SubjectiveEvaluationRecord[] {
+  const now = new Date().toISOString();
+  const baseMeta = {
+    evaluatedAt: now,
+    schoolName,
+    examTitle: 'Mid-Term Subjective Evaluation',
+    subject: 'Science (ବିଜ୍ଞାନ / विज्ञान)',
+    className: className || 'Class 10 - Sec A',
+    strictness: 'balanced' as GradingStrictness,
+  };
+
+  return [
+    {
+      ...baseMeta,
+      id: `demo-subj-odia-1`,
+      studentName: 'ସୁଭଶ୍ରୀ ମହାନ୍ତି (Subhashree Mohanty)',
+      rollNo: '01',
+      detectedScript: 'Odia',
+      totalMarksAwarded: 37,
+      totalMaxMarks: 40,
+      percentage: 92.5,
+      grade: 'A+',
+      feedbackTier: 'Outstanding',
+      overallSummary: 'ଅତ୍ୟନ୍ତ ଉତ୍ତମ ଉପସ୍ଥାପନା; ରାସାୟନିକ ସମୀକରଣ ଓ ଗାଣିତିକ ସୋପାନ ସ୍ପଷ୍ଟ ଭାବରେ ଲେଖାଯାଇଛି।',
+      strengths: ['ସନ୍ତୁଳିତ ରାସାୟନିକ ସମୀକରଣ ସଠିକ୍ ଅଛି', 'ସୂତ୍ର ଓ ଏକକ ସ୍ପଷ୍ଟ ଭାବେ ଲେଖାଯାଇଛି'],
+      improvementPlan: ['ଚିତ୍ରରେ ଅଂଶଗୁଡ଼ିକର ନାମକରଣ ଆଉ ଟିକେ ସ୍ପଷ୍ଟ କରନ୍ତୁ'],
+      questions: [
+        {
+          questionNo: 'Q1',
+          questionTopic: 'ଆଲୋକ ସଂଶ୍ଳେଷଣ',
+          studentResponseSummary: 'ସଂଜ୍ଞା ଓ ସନ୍ତୁଳିତ ସମୀକରଣ 6CO2 + 6H2O → C6H12O6 + 6O2 ସଠିକ୍ ଲେଖିଛନ୍ତି।',
+          marksAwarded: 10,
+          maxMarks: 10,
+          status: 'Full Marks',
+          keyPointsCovered: ['ସୂର୍ଯ୍ୟାଲୋକ ଓ କ୍ଲୋରୋଫିଲ୍ ଉଲ୍ଲେଖ', 'ସନ୍ତୁଳିତ ସମୀକରଣ'],
+          missingPoints: [],
+          mistakesHighlighted: 'କୌଣସି ତ୍ରୁଟି ନାହିଁ — ସଂଜ୍ଞା ଓ ସନ୍ତୁଳିତ ସମୀକରଣ ସମ୍ପୂର୍ଣ୍ଣ ସଠିକ୍ ଅଛି।',
+          howToGetFullMarks: 'ପୂର୍ଣ୍ଣ ମାର୍କ ମିଳିଛି। ଏହିପରି ସୂର୍ଯ୍ୟାଲୋକ/କ୍ଲୋରୋଫିଲ୍ ତୀର ଉପରେ ଲେଖି ଉପସ୍ଥାପନ କରନ୍ତୁ।',
+          detailedFeedback: 'ଉତ୍ତମ ଓ ସଠିକ୍ ଉତ୍ତର।',
+        },
+        {
+          questionNo: 'Q2',
+          questionTopic: 'ଓମ୍‌ଙ୍କ ନିୟମ ଓ ଗଣିତ',
+          studentResponseSummary: 'V = IR ଲେଖି I = 12/4 = 3 A ବାହାର କରିଛନ୍ତି, କିନ୍ତୁ ସ୍ଥିର ତାପମାତ୍ରା ଉଲ୍ଲେଖ ନାହିଁ।',
+          marksAwarded: 13.5,
+          maxMarks: 15,
+          status: 'Partial Marks',
+          keyPointsCovered: ['ସୂତ୍ର V = IR', 'ସଠିକ୍ ଉତ୍ତର 3 A'],
+          missingPoints: ['ସ୍ଥିର ତାପମାତ୍ରା (Constant Temperature) ସର୍ତ୍ତ'],
+          mistakesHighlighted: 'ଓମ୍‌ଙ୍କ ନିୟମର ସଂଜ୍ଞାରେ "ସ୍ଥିର ତାପମାତ୍ରା ଓ ଭୌତିକ ଅବସ୍ଥାରେ" ସର୍ତ୍ତଟି ଲେଖିନାହାନ୍ତି।',
+          howToGetFullMarks: 'ପ୍ରଥମେ "ସ୍ଥିର ତାପମାତ୍ରାରେ ପରିବାହୀ ମଧ୍ୟ ଦେଇ ପ୍ରବାହିତ ବିଦ୍ୟୁତ୍ ସ୍ରୋତ (I) ବିଭବାନ୍ତର (V) ସହ ସମାନୁପାତୀ" ଲେଖି ତାପରେ V = IR ଓ I = 3 A ଗଣନା କରନ୍ତୁ।',
+          detailedFeedback: 'ସଂଜ୍ଞାରେ ସ୍ଥିର ତାପମାତ୍ରା ଯୋଡ଼ିଲେ ପୂର୍ଣ୍ଣ ମାର୍କ ମିଳିବ।',
+        },
+        {
+          questionNo: 'Q3',
+          questionTopic: 'ନବୀକରଣଯୋଗ୍ୟ ଶକ୍ତି',
+          studentResponseSummary: '୩ଟି ପାର୍ଥକ୍ୟ ଓ ଉଦାହରଣ ସଠିକ୍ ସାରଣୀରେ ଲେଖିଛନ୍ତି।',
+          marksAwarded: 13.5,
+          maxMarks: 15,
+          status: 'Partial Marks',
+          keyPointsCovered: ['ସାରଣୀ ଉପସ୍ଥାପନା', 'ସୌର ଓ ବାୟୁ ଶକ୍ତି ଉଦାହରଣ'],
+          missingPoints: ['ପରିବେଶ ପ୍ରଦୂଷଣ ତୁଳନା'],
+          mistakesHighlighted: 'ଜୀବାଶ୍ମ ଇନ୍ଧନ ଦ୍ୱାରା ସବୁଜଗୃହ ଗ୍ୟାସ୍ (CO2) ନିର୍ଗମନ ବିନ୍ଦୁଟି ସଂକ୍ଷିପ୍ତ ଥିଲା।',
+          howToGetFullMarks: 'ସାରଣୀରେ ୩ଟି ସ୍ପଷ୍ଟ ସ୍ତମ୍ଭ (ଉପଲବ୍ଧତା, ପରିବେଶ ପ୍ରଭାବ/CO2, ଉଦାହରଣ) ଲେଖି ଶେଷରେ ଉଦାହରଣ ଦିଅନ୍ତୁ।',
+          detailedFeedback: 'ପରିବେଶ ପ୍ରଭାବ ବିନ୍ଦୁ ବିସ୍ତାର କରନ୍ତୁ।',
+        },
+      ],
+    },
+    {
+      ...baseMeta,
+      id: `demo-subj-english-2`,
+      studentName: 'Ananya Mohanty',
+      rollNo: '04',
+      detectedScript: 'English',
+      totalMarksAwarded: 33,
+      totalMaxMarks: 40,
+      percentage: 82.5,
+      grade: 'A',
+      feedbackTier: 'Excellent',
+      overallSummary: 'Strong conceptual understanding with minor omissions in balancing and SI units.',
+      strengths: ['Clear structure and definitions', 'Correct numerical method'],
+      improvementPlan: ['Always balance chemical equations', 'Write final SI units (Ampere)'],
+      questions: [
+        {
+          questionNo: 'Q1',
+          questionTopic: 'Photosynthesis',
+          studentResponseSummary: 'Defined photosynthesis accurately but wrote unbalanced equation CO2 + H2O -> C6H12O6 + O2.',
+          marksAwarded: 8,
+          maxMarks: 10,
+          status: 'Partial Marks',
+          keyPointsCovered: ['Sunlight and chlorophyll', 'Correct reactants & products'],
+          missingPoints: ['Stoichiometric coefficients (6CO2, 6H2O, 6O2)'],
+          mistakesHighlighted: 'Chemical equation is unbalanced (missing coefficients 6 before CO2, H2O, and O2).',
+          howToGetFullMarks: 'Write the balanced equation: 6CO2 + 6H2O —(Sunlight / Chlorophyll)→ C6H12O6 + 6O2 and state glucose as the stored food product.',
+          detailedFeedback: 'Balance the chemical equation for full marks.',
+        },
+        {
+          questionNo: 'Q2',
+          questionTopic: "Ohm's Law & Numerical",
+          studentResponseSummary: 'Stated V = IR and computed I = 12/4 = 3 without writing Ampere unit.',
+          marksAwarded: 12,
+          maxMarks: 15,
+          status: 'Partial Marks',
+          keyPointsCovered: ['Formula I = V/R', 'Correct numerical value 3'],
+          missingPoints: ['Constant temperature condition', 'SI unit Ampere (A)'],
+          mistakesHighlighted: 'Omitted "at constant temperature" in Ohm’s Law statement and missed the SI unit "A" (Ampere) in the final answer.',
+          howToGetFullMarks: 'State "At constant temperature, I ∝ V (V = I × R)", write Given data clearly, show I = 12 / 4 = 3 A, and box the answer with unit.',
+          detailedFeedback: 'Include constant temperature clause and SI unit.',
+        },
+        {
+          questionNo: 'Q3',
+          questionTopic: 'Renewable vs Non-Renewable Energy',
+          studentResponseSummary: 'Wrote 3 valid differences in paragraph form with examples.',
+          marksAwarded: 13,
+          maxMarks: 15,
+          status: 'Partial Marks',
+          keyPointsCovered: ['Replenishability', 'Examples given'],
+          missingPoints: ['Tabular comparison format'],
+          mistakesHighlighted: 'Written as a dense paragraph; third comparison point on long-term sustainability is brief.',
+          howToGetFullMarks: 'Present 3 distinct points in a clean 2-column comparison table covering Availability, Environmental Impact, and 2 examples each.',
+          detailedFeedback: 'Use a clean 2-column table for Board full marks.',
+        },
+      ],
+    },
+    {
+      ...baseMeta,
+      id: `demo-subj-hindi-3`,
+      studentName: 'रोहित कुमार साहू (Rohit Kumar Sahu)',
+      rollNo: '09',
+      detectedScript: 'Hindi',
+      totalMarksAwarded: 27,
+      totalMaxMarks: 40,
+      percentage: 67.5,
+      grade: 'B',
+      feedbackTier: 'Good',
+      overallSummary: 'मूल अवधारणाएँ समझी हैं, लेकिन सूत्र, संतुलित समीकरण और बिंदुवार प्रस्तुति में सुधार आवश्यक है।',
+      strengths: ['प्रकाश संश्लेषण की सामान्य परिभाषा सही है', 'ऊर्जा के उदाहरण सही लिखे हैं'],
+      improvementPlan: ['रासायनिक समीकरण संतुलित करें', 'आंकिक प्रश्नों में सूत्र व मात्रक लिखें'],
+      questions: [
+        {
+          questionNo: 'Q1',
+          questionTopic: 'प्रकाश संश्लेषण',
+          studentResponseSummary: 'परिभाषा सही है लेकिन क्लोरोफिल और रासायनिक समीकरण नहीं लिखा।',
+          marksAwarded: 6,
+          maxMarks: 10,
+          status: 'Partial Marks',
+          keyPointsCovered: ['सूर्य का प्रकाश और जल का उल्लेख'],
+          missingPoints: ['क्लोरोफिल वर्णक', 'संतुलित रासायनिक समीकरण'],
+          mistakesHighlighted: 'उत्तर में "क्लोरोफिल" शब्द और संतुलित रासायनिक समीकरण (6CO2 + 6H2O → C6H12O6 + 6O2) छूट गया है।',
+          howToGetFullMarks: 'परिभाषा में सूर्य का प्रकाश, क्लोरोफिल, CO2 व H2O लिखें और नीचे संतुलित समीकरण 6CO2 + 6H2O → C6H12O6 + 6O2 स्पष्ट रूप से दर्शाएँ।',
+          detailedFeedback: 'क्लोरोफिल और समीकरण जोड़ें।',
+        },
+        {
+          questionNo: 'Q2',
+          questionTopic: 'ओम का नियम एवं आंकिक प्रश्न',
+          studentResponseSummary: 'V = IR लिखा, पर I = V × R करके गलत गणना (48) लिख दी।',
+          marksAwarded: 9,
+          maxMarks: 15,
+          status: 'Partial Marks',
+          keyPointsCovered: ['V = IR का उल्लेख'],
+          missingPoints: ['सही रूपांतरण I = V/R', 'सही उत्तर 3 एम्पियर (A)'],
+          mistakesHighlighted: 'सूत्र रूपांतरण में त्रुटि: I = V/R के स्थान पर I = V × R (12 × 4 = 48) गणना कर दी गई।',
+          howToGetFullMarks: 'दिया गया है: V = 12V, R = 4Ω लिखें; फिर सही सूत्र I = V / R = 12 / 4 = 3 A (एम्पियर) चरणबद्ध हल करें।',
+          detailedFeedback: 'सूत्र रूपांतरण का अभ्यास करें।',
+        },
+        {
+          questionNo: 'Q3',
+          questionTopic: 'नवीकरणीय एवं अनवीकरणीय ऊर्जा',
+          studentResponseSummary: 'दो अंतर और उदाहरण सही लिखे हैं।',
+          marksAwarded: 12,
+          maxMarks: 15,
+          status: 'Partial Marks',
+          keyPointsCovered: ['सौर/पवन ऊर्जा व कोयला/पेट्रोल उदाहरण'],
+          missingPoints: ['प्रदूषण और पुनः पूर्ति का तीसरा अंतर'],
+          mistakesHighlighted: 'केवल 2 अंतर लिखे गए हैं जबकि प्रश्न में 3 स्पष्ट अंतर पूछे गए थे।',
+          howToGetFullMarks: 'दो कॉलम की तालिका बनाकर 3 पूर्ण बिंदु लिखें: (1) पुनः पूर्ति, (2) पर्यावरण प्रदूषण, (3) प्रत्येक के 2 उदाहरण।',
+          detailedFeedback: 'तालिका में तीसरा अंतर जोड़ें।',
+        },
+      ],
+    },
+    {
+      ...baseMeta,
+      id: `demo-subj-odia-4`,
+      studentName: 'ଦୀପକ ବେହେରା (Deepak Behera)',
+      rollNo: '15',
+      detectedScript: 'Odia',
+      totalMarksAwarded: 15,
+      totalMaxMarks: 40,
+      percentage: 37.5,
+      grade: 'F',
+      feedbackTier: 'Needs Improvement',
+      overallSummary: 'ମୌଳିକ ଧାରଣା ଓ ସୂତ୍ର ଅଭ୍ୟାସ ଆବଶ୍ୟକ; ପ୍ରଶ୍ନ ୩ ଅସମ୍ପୂର୍ଣ୍ଣ ରହିଛି।',
+      strengths: ['ପ୍ରଶ୍ନ ୧ ର ଆଂଶିକ ଧାରଣା ଠିକ୍ ଅଛି'],
+      improvementPlan: ['ସମସ୍ତ ପ୍ରଶ୍ନ ଉତ୍ତର ଦେବାକୁ ଚେଷ୍ଟା କରନ୍ତୁ', 'ମୁଖ୍ୟ ସୂତ୍ର ଓ ସଂଜ୍ଞା ଅଭ୍ୟାସ କରନ୍ତୁ'],
+      questions: [
+        {
+          questionNo: 'Q1',
+          questionTopic: 'ଆଲୋକ ସଂଶ୍ଳେଷଣ',
+          studentResponseSummary: 'ଗଛ ଖାଦ୍ୟ ତିଆରି କରେ ବୋଲି ଗୋଟିଏ ଧାଡ଼ି ଲେଖିଛନ୍ତି; ସମୀକରଣ ନାହିଁ।',
+          marksAwarded: 4,
+          maxMarks: 10,
+          status: 'Needs Improvement',
+          keyPointsCovered: ['ସବୁଜ ଉଦ୍ଭିଦ ଖାଦ୍ୟ ପ୍ରସ୍ତୁତି'],
+          missingPoints: ['CO2, H2O, ସୂର୍ଯ୍ୟାଲୋକ, କ୍ଲୋରୋଫିଲ୍ ଓ ସମୀକରଣ'],
+          mistakesHighlighted: 'କେବଳ ଏକ ଧାଡ଼ି ସଂକ୍ଷିପ୍ତ ଉତ୍ତର ଲେଖାଯାଇଛି; କଞ୍ଚାମାଲ (CO2, H2O) ଓ ରାସାୟନିକ ସମୀକରଣ ସମ୍ପୂର୍ଣ୍ଣ ଅନୁପସ୍ଥିତ।',
+          howToGetFullMarks: 'ସଂଜ୍ଞାରେ CO2, ଜଳ, ସୂର୍ଯ୍ୟାଲୋକ ଓ କ୍ଲୋରୋଫିଲ୍ ଉଲ୍ଲେଖ କରି ସନ୍ତୁଳିତ ସମୀକରଣ 6CO2 + 6H2O → C6H12O6 + 6O2 ଲେଖନ୍ତୁ।',
+          detailedFeedback: 'ସମ୍ପୂର୍ଣ୍ଣ ସଂଜ୍ଞା ଓ ସମୀକରଣ ଲେଖନ୍ତୁ।',
+        },
+        {
+          questionNo: 'Q2',
+          questionTopic: 'ଓମ୍‌ଙ୍କ ନିୟମ ଓ ଗଣିତ',
+          studentResponseSummary: 'କେବଳ V = 12V, R = 4Ω ଲେଖିଛନ୍ତି, ସୂତ୍ର ଓ ଗଣନା ନାହିଁ।',
+          marksAwarded: 5,
+          maxMarks: 15,
+          status: 'Needs Improvement',
+          keyPointsCovered: ['ଦତ୍ତ ତଥ୍ୟ ଲେଖିଛନ୍ତି'],
+          missingPoints: ['ଓମ୍‌ଙ୍କ ନିୟମ ସଂଜ୍ଞା', 'ସୂତ୍ର I = V/R ଓ ଗଣନା'],
+          mistakesHighlighted: 'ଓମ୍‌ଙ୍କ ନିୟମର ସଂଜ୍ଞା ଲେଖାଯାଇନାହିଁ ଏବଂ ବିଦ୍ୟୁତ୍ ସ୍ରୋତ I = V/R ଗଣନା କରାଯାଇନାହିଁ।',
+          howToGetFullMarks: 'ସ୍ଥିର ତାପମାତ୍ରାରେ V = I × R ନିୟମ ଲେଖି, I = 12 / 4 = 3 A ସୋପାନ କ୍ରମେ ସମାଧାନ କରନ୍ତୁ।',
+          detailedFeedback: 'ସୂତ୍ର ଓ ଗଣନା ଅଭ୍ୟାସ କରନ୍ତୁ।',
+        },
+        {
+          questionNo: 'Q3',
+          questionTopic: 'ନବୀକରଣଯୋଗ୍ୟ ଶକ୍ତି',
+          studentResponseSummary: 'କେବଳ ସୌର ଶକ୍ତି ଓ କୋଇଲା ନାମ ଲେଖିଛନ୍ତି।',
+          marksAwarded: 6,
+          maxMarks: 15,
+          status: 'Needs Improvement',
+          keyPointsCovered: ['ଦୁଇଟି ଉଦାହରଣ'],
+          missingPoints: ['ପାର୍ଥକ୍ୟ ବିନ୍ଦୁଗୁଡ଼ିକ'],
+          mistakesHighlighted: 'କେବଳ ଉଦାହରଣ ଦିଆଯାଇଛି; ନବୀକରଣଯୋଗ୍ୟ ଓ ଅନବୀକରଣଯୋଗ୍ୟ ଶକ୍ତି ମଧ୍ୟରେ ପାର୍ଥକ୍ୟ ଲେଖାଯାଇନାହିଁ।',
+          howToGetFullMarks: 'ଦୁଇ ସ୍ତମ୍ଭ ବିଶିଷ୍ଟ ସାରଣୀରେ (୧) ସରିଯିବା/ନସରିବା, (୨) ପ୍ରଦୂଷଣ ସ୍ତର, (୩) ଉଦାହରଣ ଲେଖନ୍ତୁ।',
+          detailedFeedback: '୩ଟି ପାର୍ଥକ୍ୟ ସାରଣୀରେ ଲେଖନ୍ତୁ।',
+        },
+      ],
+    },
+  ];
 }
 
 export function loadSavedSubjectiveEvaluations(): SubjectiveEvaluationRecord[] {

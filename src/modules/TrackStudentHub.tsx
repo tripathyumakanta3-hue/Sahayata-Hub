@@ -1,15 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   BarChart3,
   ClipboardCheck,
   Database,
+  ScanFace,
   Send,
   UserCheck,
   Users,
 } from 'lucide-react';
 import type { Language } from '../types';
 import { useSharedClassRosters } from '../contexts/SharedClassRosterContext';
-import { SmartAttendance, type SmartAttendanceWorkspaceMode } from './SmartAttendance';
+import type { UnifiedAttendanceMode } from './SmartGateAttendance';
 import { AiProgressAnalyticsHub } from './AiProgressAnalyticsHub';
 import { DailyHomeworkHub } from './DailyHomeworkHub';
 import { ParentAlertMessagingHub } from './ParentAlertMessagingHub';
@@ -17,7 +18,6 @@ import { ClassRosterManager } from '../components/omr/ClassRosterManager';
 import { SubTabGrid } from '../components/SubTabGrid';
 
 export type TrackStudentSectionId =
-  | 'attendance'
   | 'analytics'
   | 'homework'
   | 'alerts'
@@ -25,18 +25,27 @@ export type TrackStudentSectionId =
 
 interface TrackStudentHubProps {
   lang: Language;
+  initialSection?: TrackStudentSectionId;
   onJumpToOmr?: () => void;
+  onOpenSmartAttendance?: (mode?: UnifiedAttendanceMode) => void;
 }
 
-export function TrackStudentHub({ lang, onJumpToOmr }: TrackStudentHubProps) {
+export function TrackStudentHub({
+  lang,
+  initialSection = 'analytics',
+  onJumpToOmr,
+  onOpenSmartAttendance,
+}: TrackStudentHubProps) {
   const isOr = lang === 'or';
   const { rosters, activeClassId, setActiveClassId, updateRosters, totalStudentsCount } =
     useSharedClassRosters();
 
-  const [activeSection, setActiveSection] = useState<TrackStudentSectionId>('attendance');
-  const [attendanceSubMode, setAttendanceSubMode] =
-    useState<SmartAttendanceWorkspaceMode>('live');
+  const [activeSection, setActiveSection] = useState<TrackStudentSectionId>(initialSection);
   const [alertTargetStudentId, setAlertTargetStudentId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveSection(initialSection);
+  }, [initialSection]);
 
   const sections: Array<{
     id: TrackStudentSectionId;
@@ -46,14 +55,6 @@ export function TrackStudentHub({ lang, onJumpToOmr }: TrackStudentHubProps) {
     iconBg: string;
     activeCardClass: string;
   }> = [
-    {
-      id: 'attendance',
-      label: isOr ? 'ଉପସ୍ଥାନ' : 'Attendance',
-      subtitle: isOr ? 'ଅନଲାଇନ୍ ଓ AI ସ୍କାନର୍' : 'Online & AI Vision',
-      icon: UserCheck,
-      iconBg: 'bg-emerald-600 text-white',
-      activeCardClass: 'bg-emerald-900 text-white border-emerald-950 shadow-md shadow-emerald-950/15',
-    },
     {
       id: 'analytics',
       label: isOr ? 'AI ପ୍ରଗତି ଓ ମାର୍କ' : 'AI Analytics & Marks',
@@ -90,7 +91,7 @@ export function TrackStudentHub({ lang, onJumpToOmr }: TrackStudentHubProps) {
 
   return (
     <div className="space-y-5">
-      {/* TRACK STUDENT UNIFIED COMMAND BAR & STRUCTURED 5-SECTION GRID */}
+      {/* TRACK STUDENT UNIFIED COMMAND BAR & STRUCTURED 4-SECTION GRID */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
@@ -100,21 +101,27 @@ export function TrackStudentHub({ lang, onJumpToOmr }: TrackStudentHubProps) {
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
               {isOr
-                ? 'ଗୋଟିଏ ମାଷ୍ଟର୍ ଛାତ୍ର ରୋଷ୍ଟର୍ ସହ ସଂଯୁକ୍ତ ଉପସ୍ଥାନ, OMR + Subjective ମାର୍କ ବିଶ୍ଳେଷଣ, ଗୃହକାର୍ଯ୍ୟ ଏବଂ WhatsApp/SMS ଅଭିଭାବକ ସତର୍କତା।'
-                : 'Attendance, OMR + Subjective marks analytics, homework tracking, and direct WhatsApp/SMS parent alerts powered by one shared Master Student Roster.'}
+                ? 'ଗୋଟିଏ ମାଷ୍ଟର୍ ଛାତ୍ର ରୋଷ୍ଟର୍ ସହ ସଂଯୁକ୍ତ OMR + Subjective ମାର୍କ ବିଶ୍ଳେଷଣ, ଗୃହକାର୍ଯ୍ୟ ଏବଂ WhatsApp/SMS ଅଭିଭାବକ ସତର୍କତା।'
+                : 'OMR + Subjective marks analytics, homework tracking, and direct WhatsApp/SMS parent alerts powered by one shared Master Student Roster.'}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-600">
             <span className="inline-flex items-center gap-1.5 font-mono-tabular font-semibold text-slate-800">
               <Database className="w-4 h-4 text-emerald-700 shrink-0" />
               {rosters.length} {isOr ? 'ଶ୍ରେଣୀ' : 'Classes'} · {totalStudentsCount}{' '}
               {isOr ? 'ଛାତ୍ର' : 'Students'}
             </span>
-            <span className="text-slate-300 hidden sm:inline">·</span>
-            <span className="hidden sm:inline text-slate-500">
-              {isOr ? 'OMR ଓ Subjective ସହ ସିଙ୍କ୍' : 'Synced with OMR & Subjective'}
-            </span>
+            {onOpenSmartAttendance && (
+              <button
+                type="button"
+                onClick={() => onOpenSmartAttendance('gate')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-3 py-1.5 text-xs font-bold cursor-pointer min-h-[36px]"
+              >
+                <ScanFace className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span>{isOr ? 'ସ୍ମାର୍ଟ ଉପସ୍ଥାନ ଖୋଲନ୍ତୁ' : 'Open Smart Attendance'}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -131,24 +138,13 @@ export function TrackStudentHub({ lang, onJumpToOmr }: TrackStudentHubProps) {
       </section>
 
       {/* ACTIVE TRACK STUDENT SECTION */}
-      {activeSection === 'attendance' && (
-        <SmartAttendance
-          lang={lang}
-          initialMode={attendanceSubMode}
-          onOpenParentAlerts={(stuId) => {
-            if (stuId) setAlertTargetStudentId(stuId);
-            setActiveSection('alerts');
-          }}
-          onOpenAnalytics={() => setActiveSection('analytics')}
-        />
-      )}
-
       {activeSection === 'analytics' && (
         <AiProgressAnalyticsHub
           lang={lang}
           onJumpToAttendanceScanner={() => {
-            setAttendanceSubMode('scanner');
-            setActiveSection('attendance');
+            if (onOpenSmartAttendance) {
+              onOpenSmartAttendance('ocr');
+            }
           }}
           onJumpToHomeworkHub={() => setActiveSection('homework')}
           onSendParentAlert={(studentId) => {
@@ -171,8 +167,8 @@ export function TrackStudentHub({ lang, onJumpToOmr }: TrackStudentHubProps) {
         <div className="space-y-4">
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 px-4 py-3 text-xs sm:text-sm text-emerald-950 font-medium">
             {isOr
-              ? 'ଏକକ ସତ୍ୟ ଉତ୍ସ (Single Source of Truth): ଏଠାରେ ଶ୍ରେଣୀ, ରୋଲ୍ ନମ୍ବର, ଛାତ୍ରଙ୍କ ନାମ କିମ୍ବା ଅଭିଭାବକ ଫୋନ୍ ନମ୍ବର ଯୋଗ ବା ପରିବର୍ତ୍ତନ କଲେ ତାହା ସ୍ୱୟଂଚାଳିତ ଭାବେ ଉପସ୍ଥାନ, ମାର୍କ ବିଶ୍ଳେଷଣ, ଗୃହକାର୍ଯ୍ୟ, ସତର୍କତା, OMR ସ୍କାନ୍ ଏବଂ ସବଜେକ୍ଟିଭ୍ ମୂଲ୍ୟାଙ୍କନରେ ପ୍ରତିଫଳିତ ହେବ।'
-              : 'Single Source of Truth: Any Class, Roll Number, Student Name, or Parent Contact added or updated here automatically reflects across Attendance, Marks & AI Analytics, Homework, SMS/WhatsApp Alerts, OMR Scan, and Subjective Evaluation.'}
+              ? 'ଏକକ ସତ୍ୟ ଉତ୍ସ (Single Source of Truth): ଏଠାରେ ଶ୍ରେଣୀ, ରୋଲ୍ ନମ୍ବର, ଛାତ୍ରଙ୍କ ନାମ କିମ୍ବା ଅଭିଭାବକ ଫୋନ୍ ନମ୍ବର ଯୋଗ ବା ପରିବର୍ତ୍ତନ କଲେ ତାହା ସ୍ୱୟଂଚାଳିତ ଭାବେ ସ୍ମାର୍ଟ ଉପସ୍ଥାନ, ମାର୍କ ବିଶ୍ଳେଷଣ, ଗୃହକାର୍ଯ୍ୟ, ସତର୍କତା, OMR ସ୍କାନ୍ ଏବଂ ସବଜେକ୍ଟିଭ୍ ମୂଲ୍ୟାଙ୍କନରେ ପ୍ରତିଫଳିତ ହେବ।'
+              : 'Single Source of Truth: Any Class, Roll Number, Student Name, or Parent Contact added or updated here automatically reflects across Smart Attendance, Marks & AI Analytics, Homework, SMS/WhatsApp Alerts, OMR Scan, and Subjective Evaluation.'}
           </div>
           <ClassRosterManager
             lang={lang}

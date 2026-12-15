@@ -1,6 +1,6 @@
 export type Language = 'en' | 'or';
 
-export type ModuleId = 'home' | 'helpdesk' | 'krishi' | 'learner' | 'vision' | 'weather' | 'sign' | 'rojgar' | 'calculator' | 'swasthya' | 'routine' | 'traffic' | 'kaushal' | 'schemes' | 'career' | 'civic';
+export type ModuleId = 'home' | 'regional' | 'helpdesk' | 'krishi' | 'learner' | 'vision' | 'weather' | 'sign' | 'rojgar' | 'calculator' | 'swasthya' | 'routine' | 'traffic' | 'kaushal' | 'schemes' | 'career' | 'civic' | 'energy';
 
 export type UserRoleId = 'farmer' | 'teacher' | 'student' | 'citizen';
 

@@ -956,6 +956,31 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidJoyfulLearningProgress(data, teacherId) {
+      return data.keys().hasAll([
+          'teacherId', 'playerName', 'xp', 'completedLevels', 'completedStageIds',
+          'solvedExpressionIds', 'earnedBadgeIds', 'formulaSprintBest',
+          'mirrorLevelsCleared', 'helpfulMessagesCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teacherId', 'playerName', 'xp', 'completedLevels', 'completedStageIds',
+          'solvedExpressionIds', 'earnedBadgeIds', 'formulaSprintBest',
+          'mirrorLevelsCleared', 'helpfulMessagesCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teacherId is string && data.teacherId == teacherId && data.teacherId == request.auth.uid && isValidId(data.teacherId) &&
+        data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 60 &&
+        data.xp is int && data.xp >= 0 && data.xp <= 1000000 &&
+        data.completedLevels is list && data.completedLevels.size() <= 10 && (data.completedLevels.size() == 0 || data.completedLevels[0] is int) &&
+        data.completedStageIds is list && data.completedStageIds.size() <= 30 && (data.completedStageIds.size() == 0 || data.completedStageIds[0] is string) &&
+        data.solvedExpressionIds is list && data.solvedExpressionIds.size() <= 20 && (data.solvedExpressionIds.size() == 0 || data.solvedExpressionIds[0] is string) &&
+        data.earnedBadgeIds is list && data.earnedBadgeIds.size() <= 20 && (data.earnedBadgeIds.size() == 0 || data.earnedBadgeIds[0] is string) &&
+        data.formulaSprintBest is int && data.formulaSprintBest >= 0 && data.formulaSprintBest <= 100000 &&
+        data.mirrorLevelsCleared is int && data.mirrorLevelsCleared >= 0 && data.mirrorLevelsCleared <= 20 &&
+        data.helpfulMessagesCount is int && data.helpfulMessagesCount >= 0 && data.helpfulMessagesCount <= 10000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection 1: Teacher Profile (PII Isolated, Owner-Only, No Listing)
     // -------------------------------------------------------------------------
@@ -1858,6 +1883,35 @@ service cloud.firestore {
           ]) &&
           teacherExists(teacherId);
         allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(reportId) && teacherExists(teacherId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Collection 17M: Joyful & Social Learning Student Progress & Badges
+      // -----------------------------------------------------------------------
+      match /joyfulProgress/{progressId} {
+        allow get: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(progressId) && teacherExists(teacherId);
+        allow list: if isVerifiedOwner(teacherId) && existing().teacherId == request.auth.uid;
+        allow create: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(progressId) &&
+          isValidJoyfulLearningProgress(incoming(), teacherId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          teacherExistsAfter(teacherId);
+        allow update: if isVerifiedOwner(teacherId) &&
+          isValidId(teacherId) &&
+          isValidId(progressId) &&
+          isValidJoyfulLearningProgress(incoming(), teacherId) &&
+          incoming().teacherId == existing().teacherId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'playerName', 'xp', 'completedLevels', 'completedStageIds',
+            'solvedExpressionIds', 'earnedBadgeIds', 'formulaSprintBest',
+            'mirrorLevelsCleared', 'helpfulMessagesCount', 'updatedAt'
+          ]) &&
+          teacherExists(teacherId);
+        allow delete: if isVerifiedOwner(teacherId) && isValidId(teacherId) && isValidId(progressId) && teacherExists(teacherId);
       }
     }
 

@@ -24,6 +24,10 @@ import {
   Compass,
   ClipboardCheck,
   BellRing,
+  ScanFace,
+  Zap,
+  Megaphone,
+  Gamepad2,
 } from 'lucide-react';
 import type { Language, QuizQuestion, StudyKitResult } from '../types';
 import { TRANSLATIONS } from '../i18n/translations';
@@ -41,11 +45,20 @@ import { StudentPlanner } from './StudentPlanner';
 import { QuestionPaperGenerator } from './QuestionPaperGenerator';
 import { OmrEvaluator } from './OmrEvaluator';
 import { ReportCardAnalysis } from './ReportCardAnalysis';
-import { TrackStudentHub } from './TrackStudentHub';
-import { MdmCalculator } from './MdmCalculator';
+import { TrackStudentHub, type TrackStudentSectionId } from './TrackStudentHub';
+import { MdmCalculator, type MdmMainView } from './MdmCalculator';
+import { SmartGateAttendance, type UnifiedAttendanceMode } from './SmartGateAttendance';
+import { EnergyConservationHub } from './EnergyConservationHub';
 import { SubjectiveEvaluator } from '../components/learner/SubjectiveEvaluator';
-import { SmartBellScheduler } from '../components/timetable/SmartBellScheduler';
+import {
+  SmartBellScheduler,
+  type SmartBellOperatingMode,
+} from '../components/timetable/SmartBellScheduler';
+import type { QuickStudyKitPrefill } from '../components/timetable/ClassroomSmartPanelMode';
+import { StudyKitSchedulerCard } from '../components/learner/StudyKitSchedulerCard';
 import { TeacherPortalErrorBoundary } from '../components/learner/TeacherPortalErrorBoundary';
+import { SchoolCircularBoard } from '../components/learner/SchoolCircularBoard';
+import { JoyfulSocialLearningHub } from '../components/learner/JoyfulSocialLearningHub';
 import { SubTabGrid, type SubTabGridItem } from '../components/SubTabGrid';
 
 interface LearnerHubProps {
@@ -56,12 +69,15 @@ interface LearnerHubProps {
 type LearnerRoleTab = 'students' | 'teachers';
 type StudentToolId =
   | 'doubt'
+  | 'joyful'
   | 'studio'
   | 'library'
   | 'career'
   | 'english'
-  | 'planner';
+  | 'planner'
+  | 'circulars';
 type TeacherToolId =
+  | 'smartgate'
   | 'track'
   | 'omr'
   | 'subjective'
@@ -71,7 +87,9 @@ type TeacherToolId =
   | 'studykit'
   | 'reportcard'
   | 'timetable'
-  | 'smartbell';
+  | 'smartbell'
+  | 'energy'
+  | 'circulars';
 
 const STORAGE_KEY_LEARNER_ROLE = 'sahayata_hub_learner_role_v1';
 
@@ -313,7 +331,12 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
 
   // Independent active tool selection per role
   const [studentTool, setStudentTool] = useState<StudentToolId>('doubt');
-  const [teacherTool, setTeacherTool] = useState<TeacherToolId>('track');
+  const [teacherTool, setTeacherTool] = useState<TeacherToolId>('smartgate');
+  const [attendanceInitialMode, setAttendanceInitialMode] = useState<UnifiedAttendanceMode>('gate');
+  const [trackInitialSection, setTrackInitialSection] = useState<TrackStudentSectionId>('analytics');
+  const [mdmInitialView, setMdmInitialView] = useState<MdmMainView | undefined>(undefined);
+  const [smartBellMode, setSmartBellMode] = useState<SmartBellOperatingMode | undefined>(undefined);
+  const [studyKitPrefill, setStudyKitPrefill] = useState<QuickStudyKitPrefill | null>(null);
 
   // Student shared Class & Subject browser state (syncs Quiz, Flashcards/Exam Prep & AI Tutor prompts)
   const [grade, setGrade] = useState('Class 10');
@@ -468,6 +491,14 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
       icon: MessageSquareText,
     },
     {
+      id: 'joyful',
+      label: isOr ? 'ଆନନ୍ଦଦାୟକ ଓ ସାମାଜିକ ଶିକ୍ଷା' : 'Joyful & Social Learning',
+      desc: isOr
+        ? 'ଦଳଗତ ବିଜ୍ଞାନ ଅଭିଯାନ, ବିଜ୍ଞାନ ସୂତ୍ର କୁଏଷ୍ଟ୍, ପ୍ରଶ୍ନ-ସଂଯୁକ୍ତ ଚାଟ୍ ରୁମ୍, ବ୍ୟାଜ୍ ଓ ଭର୍ଚୁଆଲ୍ ଲ୍ୟାବ୍'
+        : 'Team Science Quest, Science Expressions, Quest-linked Chat Rooms, Badges & Virtual Labs',
+      icon: Gamepad2,
+    },
+    {
       id: 'studio',
       label: isOr ? 'ମଲ୍ଟିମିଡ଼ିଆ ଅଧ୍ୟୟନ ଜେନେରେଟର' : 'Multimedia Study Generator',
       desc: isOr
@@ -494,11 +525,19 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
   ];
 
   const studentUtilityTools: Array<{
-    id: Extract<StudentToolId, 'english' | 'planner'>;
+    id: Extract<StudentToolId, 'english' | 'planner' | 'circulars'>;
     label: string;
     desc: string;
     icon: typeof Languages;
   }> = [
+    {
+      id: 'circulars',
+      label: isOr ? 'ବିଦ୍ୟାଳୟ ସୂଚନା ପଟ୍ଟ' : 'School Circulars & Alerts',
+      desc: isOr
+        ? 'ବିଦ୍ୟାଳୟର ସମସ୍ତ ସର୍କୁଲାର୍, ଛୁଟି, ପରୀକ୍ଷା ସୂଚନା ଓ ୧୦:୩୦ AM ଅଭିଭାବକ ଉପସ୍ଥାନ ଆଲର୍ଟ'
+        : 'All official school circulars, notices & 10:30 AM parent attendance alerts',
+      icon: Megaphone,
+    },
     {
       id: 'english',
       label: isOr ? 'ଇଂରାଜୀ କଥୋପକଥନ' : 'English Speaking',
@@ -524,11 +563,19 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
     icon: typeof ScanLine;
   }> = [
     {
+      id: 'smartgate',
+      label: isOr ? 'ସ୍ମାର୍ଟ ଉପସ୍ଥାନ (MDM ସିଙ୍କ୍)' : 'Smart Attendance & MDM Sync',
+      desc: isOr
+        ? 'ମୁଖ୍ୟ: ଲାଇଭ୍ ସ୍ମାର୍ଟ ଗେଟ୍ ଫଟୋ ସ୍କାନ୍ · ବିକଳ୍ପ: ମାନୁଆଲ୍ ଉପସ୍ଥାନ ଓ ଖାତା OCR ସ୍କାନ୍ — ସିଧାସଳଖ PM POSHAN (MDM) ବିଲ୍ ସିଙ୍କ୍'
+        : 'Default Smart Gate Photo Scan + Backup Modes (Manual Roll Call & Register OCR) synced to PM POSHAN (MDM) Bill',
+      icon: ScanFace,
+    },
+    {
       id: 'track',
       label: isOr ? 'ଛାତ୍ର ଟ୍ରାକିଂ (Track Student)' : 'Track Student',
       desc: isOr
-        ? 'ଏକକ ମାଷ୍ଟର୍ ଛାତ୍ର ତାଲିକା ସହ ଉପସ୍ଥାନ (Online & AI Vision Offline), OMR + Subjective ମାର୍କ ବିଶ୍ଳେଷଣ, ଗୃହକାର୍ଯ୍ୟ ଏବଂ ସିମୁଲେଟେଡ୍ SMS/WhatsApp ସତର୍କତା'
-        : 'Unified Master Roster, Online & AI Vision Offline Attendance, OMR + Subjective Marks Analytics, Homework & Simulated SMS/WhatsApp Alerts',
+        ? 'ଏକକ ମାଷ୍ଟର୍ ଛାତ୍ର ତାଲିକା ସହ OMR + Subjective ମାର୍କ ବିଶ୍ଳେଷଣ, ଗୃହକାର୍ଯ୍ୟ ଏବଂ WhatsApp/SMS ଅଭିଭାବକ ସତର୍କତା'
+        : 'Master Student Roster, OMR + Subjective Marks Analytics, Homework & WhatsApp/SMS Parent Alerts',
       icon: UserCheck,
     },
     {
@@ -603,6 +650,22 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
         : 'Automated timetable-synced school bell, sequential chimes & bilingual PA announcements (Bluetooth / Aux)',
       icon: BellRing,
     },
+    {
+      id: 'energy',
+      label: isOr ? 'ଶକ୍ତି ସଞ୍ଚୟ ସତର୍କତା' : 'Energy Conservation Alert',
+      desc: isOr
+        ? 'ଶ୍ରେଣୀଗୃହ ଓ ଘର ପାଇଁ ୱେବ୍‌କ୍ୟାମ୍ ବ୍ୟକ୍ତି ଚିହ୍ନଟ, ବିଦ୍ୟାଳୟ ବେଲ୍ ସିଙ୍କ୍, ଓଡ଼ିଆ ଭଏସ୍ ଓ WhatsApp/SMS ସତର୍କତା'
+        : 'Webcam person detection, school bell sync, Odia/English voice alerts, WhatsApp/SMS & live Watts/₹ savings tracker',
+      icon: Zap,
+    },
+    {
+      id: 'circulars',
+      label: isOr ? 'ବିଦ୍ୟାଳୟ ସୂଚନା ପଟ୍ଟ' : 'School Circular Board',
+      desc: isOr
+        ? 'ଅଭିଭାବକ ଓ ଛାତ୍ର ପୋର୍ଟାଲ୍ ପାଇଁ ସରକାରୀ ବିଦ୍ୟାଳୟ ସର୍କୁଲାର୍ ଓ ଜରୁରୀ ସୂଚନା ପ୍ରକାଶ କରନ୍ତୁ'
+        : 'Publish official school circulars & urgent notices directly to the Student/Parent Portal',
+      icon: Megaphone,
+    },
   ];
 
   const effectiveRoleTab: LearnerRoleTab = roleTab;
@@ -611,14 +674,17 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
 
   const STUDENT_ICON_COLORS: Record<StudentToolId, string> = {
     doubt: 'bg-emerald-600 text-white',
+    joyful: 'bg-teal-700 text-white',
     studio: 'bg-violet-600 text-white',
     library: 'bg-sky-600 text-white',
     career: 'bg-amber-600 text-white',
     english: 'bg-teal-600 text-white',
     planner: 'bg-indigo-600 text-white',
+    circulars: 'bg-rose-600 text-white',
   };
 
   const TEACHER_ICON_COLORS: Record<TeacherToolId, string> = {
+    smartgate: 'bg-teal-700 text-white',
     track: 'bg-emerald-600 text-white',
     omr: 'bg-indigo-600 text-white',
     subjective: 'bg-violet-600 text-white',
@@ -629,6 +695,8 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
     reportcard: 'bg-rose-600 text-white',
     timetable: 'bg-cyan-700 text-white',
     smartbell: 'bg-slate-800 text-white',
+    energy: 'bg-amber-600 text-white',
+    circulars: 'bg-blue-700 text-white',
   };
 
   const allStudentGridItems: SubTabGridItem<StudentToolId>[] = [
@@ -758,7 +826,14 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
           <SubTabGrid
             items={allTeacherGridItems}
             activeId={teacherTool}
-            onSelect={(nextTool) => startRoleTransition(() => setTeacherTool(nextTool))}
+            onSelect={(nextTool) =>
+              startRoleTransition(() => {
+                if (nextTool === 'smartgate') {
+                  setAttendanceInitialMode('gate');
+                }
+                setTeacherTool(nextTool);
+              })
+            }
             ariaLabel={t.learner.roleTeachers}
             compact
           />
@@ -825,6 +900,9 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
               />
             )}
 
+            {/* JOYFUL & SOCIAL LEARNING (TEAM SCIENCE QUEST, EXPRESSIONS, CHAT & VIRTUAL LABS) */}
+            {studentTool === 'joyful' && <JoyfulSocialLearningHub lang={lang} />}
+
             {/* PILLAR 2: MULTIMEDIA STUDY GENERATOR (ON-DEMAND SLIDES, NOTES, FLASHCARDS, QUIZ, TEST PAPER) */}
             {studentTool === 'studio' && (
               <MultimediaStudyGenerator
@@ -857,6 +935,11 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
 
             {/* QUICK UTILITY 2: DAILY STUDY PLANNER & POMODORO */}
             {studentTool === 'planner' && <StudentPlanner lang={lang} />}
+
+            {/* SCHOOL CIRCULARS & PARENT ATTENDANCE ALERTS */}
+            {studentTool === 'circulars' && (
+              <SchoolCircularBoard lang={lang} mode="student-parent" studentClass={grade} />
+            )}
           </>
         )}
 
@@ -1080,20 +1163,65 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
                     )}
                   </div>
                 )}
+
+                {/* SCHEDULE STUDY KIT / PPT / PDF FOR CLASS & PERIOD (AUTO-LAUNCH ON SMART PANEL) */}
+                <StudyKitSchedulerCard
+                  lang={lang}
+                  kitResult={kitResult}
+                  prefill={studyKitPrefill}
+                  onOpenSmartPanel={() => {
+                    setSmartBellMode('panel');
+                    setTeacherTool('smartbell');
+                  }}
+                />
               </div>
             )}
 
             {/* TEACHER TOOL 0: AUTOMATED MORNING ASSEMBLY GENERATOR (DAILY 6:00 AM IST) */}
             {teacherTool === 'assembly' && <MorningAssemblyGenerator lang={lang} />}
 
-            {/* TEACHER TOOL 4: MDM CALCULATOR (SHARED LIVE STORAGE WITH CALCULATOR HUB) */}
-            {teacherTool === 'mdm' && <MdmCalculator lang={lang} />}
+            {/* UNIFIED SMART ATTENDANCE & MDM SYNC (DEFAULT: SMART GATE PHOTO SCAN + BACKUP MODES: MANUAL & OCR) */}
+            {teacherTool === 'smartgate' && (
+              <SmartGateAttendance
+                lang={lang}
+                initialMode={attendanceInitialMode}
+                onOpenMdmToday={() => {
+                  setMdmInitialView('today');
+                  setTeacherTool('mdm');
+                }}
+                onOpenAnalytics={() => {
+                  setTrackInitialSection('analytics');
+                  setTeacherTool('track');
+                }}
+                onOpenParentAlerts={() => {
+                  setTrackInitialSection('alerts');
+                  setTeacherTool('track');
+                }}
+              />
+            )}
 
-            {/* CONSOLIDATED TRACK STUDENT SUB-TAB: MASTER ROSTER + ATTENDANCE + AI ANALYTICS + HOMEWORK + SIMULATED ALERTS */}
+            {/* TEACHER TOOL 4: MDM CALCULATOR (SHARED LIVE STORAGE WITH CALCULATOR HUB) */}
+            {teacherTool === 'mdm' && (
+              <MdmCalculator
+                lang={lang}
+                initialView={mdmInitialView}
+                onOpenSmartGate={() => {
+                  setAttendanceInitialMode('gate');
+                  setTeacherTool('smartgate');
+                }}
+              />
+            )}
+
+            {/* CONSOLIDATED TRACK STUDENT SUB-TAB: AI ANALYTICS + HOMEWORK + PARENT ALERTS + MASTER ROSTER */}
             {teacherTool === 'track' && (
               <TrackStudentHub
                 lang={lang}
+                initialSection={trackInitialSection}
                 onJumpToOmr={() => setTeacherTool('omr')}
+                onOpenSmartAttendance={(mode = 'gate') => {
+                  setAttendanceInitialMode(mode);
+                  setTeacherTool('smartgate');
+                }}
               />
             )}
 
@@ -1103,8 +1231,32 @@ export function LearnerHub({ lang, preferredRoleTab }: LearnerHubProps) {
             {/* TEACHER TOOL 7: SCHOOL TIMETABLE & DAILY ADJUSTMENT */}
             {teacherTool === 'timetable' && <TimetableManager lang={lang} />}
 
-            {/* TEACHER TOOL 8: AUTOMATED SMART BELL & BILINGUAL PA ANNOUNCEMENT SCHEDULER */}
-            {teacherTool === 'smartbell' && <SmartBellScheduler lang={lang} />}
+            {/* TEACHER TOOL 8: AUTOMATED SMART BELL, CLASSROOM SMART PANEL & TEACHER COMPANION */}
+            {teacherTool === 'smartbell' && (
+              <SmartBellScheduler
+                lang={lang}
+                initialMode={smartBellMode}
+                onQuickAiLessonKit={(prefill) => {
+                  setStudyKitPrefill(prefill);
+                  setKitNotes(
+                    isOr
+                      ? `${prefill.className} — ${prefill.subject} (ପିରିୟଡ୍ ${prefill.periodNumber}) ପାଇଁ ସଂକ୍ଷିପ୍ତ ଶ୍ରେଣୀଗୃହ ପାଠ୍ୟ ଯୋଜନା, ମୁଖ୍ୟ ସୂତ୍ର ଓ ଅଭ୍ୟାସ ପ୍ରଶ୍ନ ତିଆରି କରନ୍ତୁ।`
+                      : `Create a classroom lesson deck, speaker notes, and 4 practice quiz questions for ${prefill.className} ${prefill.subject} (Period ${prefill.periodNumber}).`
+                  );
+                  setTeacherTool('studykit');
+                }}
+              />
+            )}
+
+            {/* TEACHER TOOL 9: ENERGY CONSERVATION ALERT SYSTEM (CLASSROOM & HOME DEMO) */}
+            {teacherTool === 'energy' && (
+              <EnergyConservationHub lang={lang} initialMode="classroom" />
+            )}
+
+            {/* TEACHER TOOL 10: SCHOOL CIRCULAR / NOTICE BOARD PUBLISHER */}
+            {teacherTool === 'circulars' && (
+              <SchoolCircularBoard lang={lang} mode="teacher" />
+            )}
           </TeacherPortalErrorBoundary>
         )}
       </div>

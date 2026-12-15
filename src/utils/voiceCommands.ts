@@ -1,4 +1,8 @@
 import type { Language, ModuleId } from '../types';
+import {
+  isMediaRecorderAsrSupported,
+  MediaRecorderGeminiRecognizer,
+} from './geminiMediaRecorderAsr';
 
 export type VoiceActionType =
   | 'start_camera'
@@ -86,28 +90,18 @@ export interface WebSpeechRecognition {
 }
 
 export function isVoiceRecognitionSupported(): boolean {
-  if (typeof window === 'undefined') return false;
-  const win = window as unknown as {
-    SpeechRecognition?: new () => WebSpeechRecognition;
-    webkitSpeechRecognition?: new () => WebSpeechRecognition;
-  };
-  return Boolean(win.SpeechRecognition || win.webkitSpeechRecognition);
+  return isMediaRecorderAsrSupported();
 }
 
 export function createGlobalSpeechRecognition(lang: Language): WebSpeechRecognition | null {
-  if (typeof window === 'undefined') return null;
-  const win = window as unknown as {
-    SpeechRecognition?: new () => WebSpeechRecognition;
-    webkitSpeechRecognition?: new () => WebSpeechRecognition;
-  };
-  const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
-  if (!Ctor) return null;
+  if (!isMediaRecorderAsrSupported()) return null;
 
-  const recognition = new Ctor();
-  recognition.lang = lang === 'or' ? 'or-IN' : 'en-IN';
-  recognition.continuous = true;
-  recognition.interimResults = true;
-  recognition.maxAlternatives = 2;
+  const recognition = new MediaRecorderGeminiRecognizer(
+    lang === 'or' ? 'odia-sambalpuri' : 'en-IN'
+  );
+  recognition.continuous = false;
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
   return recognition;
 }
 

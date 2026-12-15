@@ -36,6 +36,8 @@ export interface Translations {
     schemes: string;
     career: string;
     civic: string;
+    energy: string;
+    regional: string;
   };
   hero: {
     heading: string;
@@ -61,6 +63,8 @@ export interface Translations {
     schemes: { title: string; subtitle: string; desc: string };
     career: { title: string; subtitle: string; desc: string };
     civic: { title: string; subtitle: string; desc: string };
+    energy: { title: string; subtitle: string; desc: string };
+    regional: { title: string; subtitle: string; desc: string };
   };
   krishi: {
     tabDisease: string;
@@ -303,14 +307,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       schemes: 'Scheme Helpdesk',
       career: 'Career & Job',
       civic: 'Civic Report',
+      energy: 'Energy Alert',
+      regional: 'Regional Society & Chat',
     },
     hero: {
       heading: 'Practical AI assistance for every village home, farm, and classroom',
       subtitle:
-        'Bilingual English and Odia support across HELPDESK (Kaushal Hub, Rojgar Seba, Civic Report, Career & Job, Scheme Helpdesk), Krishi Mitra, Learner Hub, Smart Vision, Weather Alert, Sign Bridge, Finance & Calculators, Swasthya, Smart Routine, and Traffic AI.',
+        'Bilingual English and Odia support across HELPDESK (Kaushal Hub, Rojgar Seba, Civic Report, Career & Job, Scheme Helpdesk), Krishi Mitra, Learner Hub, Smart Vision, Weather Alert, Sign Bridge, Finance & Calculators, Swasthya, Smart Routine, Traffic AI, and Energy Conservation Alert.',
       primaryCta: 'Open Krishi Mitra',
       secondaryCta: 'Smart Vision Assist',
-      selectService: 'Ten Community Welfare Services',
+      selectService: 'Community Welfare Services',
       openModule: 'Open Service',
     },
     modules: {
@@ -388,6 +394,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         title: 'Civic Issues Reporter',
         subtitle: 'Geo-Tagged Grievance Photos, Authority Routing & Live Tracking',
         desc: 'Capture geo-tagged photos for sanitation, roads, streetlights, or water issues, route directly to Municipal Corporations, Panchayats, or Utility Boards, and track live status updates.',
+      },
+      energy: {
+        title: 'Energy Conservation Alert',
+        subtitle: 'Classroom & Home Power Saver (Demo)',
+        desc: '100% software alert-only energy monitor with webcam person detection, school bell sync, Odia & English voice alerts, one-tap WhatsApp/SMS, and live electricity & ₹ savings tracker.',
+      },
+      regional: {
+        title: 'Regional Society & Chat',
+        subtitle: 'Sambalpuri–Odia Heritage, Dictionary & Voice-Translate Chat',
+        desc: 'Celebrate Sambalpuri pride with a Cultural Calendar, Sambalpuri–Odia Dictionary, and WhatsApp-style Group Chat with Photo/Video sharing and Voice-First Auto-Translation.',
       },
     },
     krishi: {
@@ -629,14 +645,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       schemes: 'ଯୋଜନା ହେଲ୍ପଡେସ୍କ',
       career: 'କ୍ୟାରିଅର ଓ ଚାକିରି',
       civic: 'ନାଗରିକ ରିପୋର୍ଟ',
+      energy: 'ଶକ୍ତି ସଞ୍ଚୟ',
+      regional: 'ଆଞ୍ଚଳିକ ସମାଜ ଓ ଚାଟିଂ',
     },
     hero: {
       heading: 'ପ୍ରତ୍ୟେକ ଗ୍ରାମୀଣ ଘର, ଚାଷଜମି ଓ ଶ୍ରେଣୀଗୃହ ପାଇଁ ସହଜ AI ସହାୟତା',
       subtitle:
-        'ହେଲ୍ପଡେସ୍କ (କୌଶଳ ହବ୍, ରୋଜଗାର ସେବା, ନାଗରିକ ରିପୋର୍ଟ, କ୍ୟାରିଅର ଓ ଯୋଜନା), କୃଷି ମିତ୍ର, ଶିକ୍ଷାର୍ଥୀ କେନ୍ଦ୍ର, ଦିବ୍ୟ ଦୃଷ୍ଟି, ପାଣିପାଗ ସତର୍କତା, ସଙ୍କେତ ସେତୁ, ଅର୍ଥ ଓ କାଲକୁଲେଟର୍, ସ୍ୱାସ୍ଥ୍ୟ, ସ୍ମାର୍ଟ ରୁଟିନ୍ ଏବଂ ଟ୍ରାଫିକ୍ AI।',
+        'ହେଲ୍ପଡେସ୍କ (କୌଶଳ ହବ୍, ରୋଜଗାର ସେବା, ନାଗରିକ ରିପୋର୍ଟ, କ୍ୟାରିଅର ଓ ଯୋଜନା), କୃଷି ମିତ୍ର, ଶିକ୍ଷାର୍ଥୀ କେନ୍ଦ୍ର, ଦିବ୍ୟ ଦୃଷ୍ଟି, ପାଣିପାଗ ସତର୍କତା, ସଙ୍କେତ ସେତୁ, ଅର୍ଥ ଓ କାଲକୁଲେଟର୍, ସ୍ୱାସ୍ଥ୍ୟ, ସ୍ମାର୍ଟ ରୁଟିନ୍, ଟ୍ରାଫିକ୍ AI ଏବଂ ଶକ୍ତି ସଞ୍ଚୟ ସତର୍କତା।',
       primaryCta: 'କୃଷି ମିତ୍ର ଖୋଲନ୍ତୁ',
       secondaryCta: 'ଦିବ୍ୟ ଦୃଷ୍ଟି ସହାୟତା',
-      selectService: 'ଦଶଟି ଜନକଲ୍ୟାଣ ସେବା',
+      selectService: 'ଜନକଲ୍ୟାଣ ସେବା ସମୂହ',
       openModule: 'ସେବା ଖୋଲନ୍ତୁ',
     },
     modules: {
@@ -714,6 +732,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         title: 'ନାଗରିକ ସମସ୍ୟା ରିପୋର୍ଟର',
         subtitle: 'ଜିଓ-ଟ୍ୟାଗ୍ ଫଟୋ, କର୍ତ୍ତୃପକ୍ଷ ରାଉଟିଂ ଓ ଲାଇଭ୍ ଟ୍ରାକିଂ',
         desc: 'ପରିମଳ, ରାସ୍ତା, ଷ୍ଟ୍ରିଟ୍‌ଲାଇଟ୍ ଓ ଜଳ ସମସ୍ୟାର ଜିଓ-ଟ୍ୟାଗ୍ ଫଟୋ ପଠାନ୍ତୁ, ମହାନଗର ନିଗମ, ପଞ୍ଚାୟତ ବା ୟୁଟିଲିଟି ବୋର୍ଡକୁ ପ୍ରେରଣ କରନ୍ତୁ ଏବଂ ଲାଇଭ୍ ସ୍ଥିତି ଦେଖନ୍ତୁ।',
+      },
+      energy: {
+        title: 'ଶକ୍ତି ସଞ୍ଚୟ ସତର୍କତା',
+        subtitle: 'ଶ୍ରେଣୀଗୃହ ଓ ଘର ବିଦ୍ୟୁତ୍ ସଞ୍ଚୟ (ଡେମୋ)',
+        desc: 'ୱେବ୍‌କ୍ୟାମ୍ ବ୍ୟକ୍ତି ଚିହ୍ନଟ, ବିଦ୍ୟାଳୟ ବେଲ୍ ସିଙ୍କ୍, ଓଡ଼ିଆ-ଇଂରାଜୀ ଭଏସ୍, ୱାନ୍-ଟ୍ୟାପ୍ WhatsApp/SMS ଓ ଲାଇଭ୍ ବିଦ୍ୟୁତ୍-ଟଙ୍କା ସଞ୍ଚୟ ଟ୍ରାକର୍ ସହ ୧୦୦% ସଫ୍ଟୱେର୍ ଶକ୍ତି ସଞ୍ଚୟ ପ୍ରଣାଳୀ।',
+      },
+      regional: {
+        title: 'ଆଞ୍ଚଳିକ ସମାଜ ଓ ଚାଟିଂ',
+        subtitle: 'ସମ୍ବଲପୁରୀ-ଓଡ଼ିଆ ସଂସ୍କୃତି, ଅଭିଧାନ ଓ ଭଏସ୍ ଅଟୋ-ଟ୍ରାନ୍ସଲେଟ୍ ଚାଟ୍',
+        desc: 'ସମ୍ବଲପୁରୀ ସ୍ୱାଭିମାନ ସହ ସାଂସ୍କୃତିକ କ୍ୟାଲେଣ୍ଡର, ସମ୍ବଲପୁରୀ-ଓଡ଼ିଆ ଅଭିଧାନ ଏବଂ ଫଟୋ-ଭିଡିଓ ଓ ଭଏସ୍-ଫାଷ୍ଟ୍ ଅଟୋ-ଟ୍ରାନ୍ସଲେସନ୍ ସହ WhatsApp ଭଳି ଗ୍ରୁପ୍ ଚାଟିଂ।',
       },
     },
     krishi: {

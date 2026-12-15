@@ -12,10 +12,12 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import type {
-  EvaluatedQuestionItem,
-  GradingStrictness,
-  SubjectiveEvaluationRecord,
+import {
+  computeFeedbackTier,
+  inferDetectedScript,
+  type EvaluatedQuestionItem,
+  type GradingStrictness,
+  type SubjectiveEvaluationRecord,
 } from './subjectiveExports';
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -57,6 +59,8 @@ function sanitizeQuestions(questions: EvaluatedQuestionItem[]): Array<Record<str
     missingPoints: Array.isArray(q.missingPoints)
       ? q.missingPoints.slice(0, 12).map((s) => truncateStr(s, 220)).filter(Boolean)
       : [],
+    mistakesHighlighted: truncateStr(q.mistakesHighlighted, 700),
+    howToGetFullMarks: truncateStr(q.howToGetFullMarks, 700),
     detailedFeedback: truncateStr(q.detailedFeedback, 700),
   }));
 }
@@ -88,6 +92,8 @@ export function subscribeTeacherSubjectiveEvaluations(
             ? (d.questions as EvaluatedQuestionItem[])
             : [];
 
+          const pct = Number(d.percentage) || 0;
+          const overallSummary = truncateStr(d.overallSummary, 1200);
           return {
             id: docSnap.id,
             evaluatedAt:
@@ -100,11 +106,13 @@ export function subscribeTeacherSubjectiveEvaluations(
             strictness,
             studentName: truncateStr(d.studentName, 120) || 'Student',
             rollNo: truncateStr(d.rollNo, 20) || '-',
+            detectedScript: inferDetectedScript({ overallSummary, questions }),
+            feedbackTier: computeFeedbackTier(pct),
             totalMarksAwarded: Number(d.totalMarksAwarded) || 0,
             totalMaxMarks: Number(d.totalMaxMarks) || 1,
-            percentage: Number(d.percentage) || 0,
+            percentage: pct,
             grade: truncateStr(d.grade, 10) || 'F',
-            overallSummary: truncateStr(d.overallSummary, 1200),
+            overallSummary,
             strengths: Array.isArray(d.strengths) ? d.strengths.filter(Boolean).slice(0, 10) : [],
             improvementPlan: Array.isArray(d.improvementPlan)
               ? d.improvementPlan.filter(Boolean).slice(0, 10)

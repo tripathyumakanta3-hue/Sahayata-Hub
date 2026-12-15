@@ -20,6 +20,7 @@ import {
   Trash2,
   UserCheck,
   Users,
+  UtensilsCrossed,
 } from 'lucide-react';
 import type {
   AttendanceDailyRecord,
@@ -102,13 +103,19 @@ import {
   normalizeIndianPhone,
 } from '../utils/alertMessagingService';
 
+import {
+  syncClassRecordsAttendanceToMdm,
+} from '../utils/smartGateEngine';
+
 export type SmartAttendanceWorkspaceMode = 'live' | 'scanner';
 
 interface SmartAttendanceProps {
   lang: Language;
   initialMode?: SmartAttendanceWorkspaceMode;
+  embeddedMode?: SmartAttendanceWorkspaceMode;
   onOpenParentAlerts?: (studentId?: string) => void;
   onOpenAnalytics?: () => void;
+  onOpenMdmToday?: () => void;
 }
 
 const STATUS_OPTIONS: Array<{
@@ -148,19 +155,25 @@ const STATUS_OPTIONS: Array<{
 export function SmartAttendance({
   lang,
   initialMode = 'live',
+  embeddedMode,
   onOpenParentAlerts,
   onOpenAnalytics,
+  onOpenMdmToday,
 }: SmartAttendanceProps) {
   const isOr = lang === 'or';
   const { user, authReady, profileReady, isOnline, signingIn, signIn, signOut } = useFirebaseAuth();
   const { rosters } = useSharedClassRosters();
 
   // Dedicated Attendance Tab Modes: Online Roll Call vs. Offline Handwritten Register AI Vision Scanner
-  const [workspaceMode, setWorkspaceMode] = useState<SmartAttendanceWorkspaceMode>(initialMode);
+  const [workspaceMode, setWorkspaceMode] = useState<SmartAttendanceWorkspaceMode>(
+    embeddedMode ?? initialMode
+  );
 
   useEffect(() => {
-    setWorkspaceMode(initialMode);
-  }, [initialMode]);
+    setWorkspaceMode(embeddedMode ?? initialMode);
+  }, [embeddedMode, initialMode]);
+
+  const activeWorkspaceMode: SmartAttendanceWorkspaceMode = embeddedMode ?? workspaceMode;
 
   // Attendance records & notifications synced with Shared Master Student Roster (Single Source of Truth)
   const [records, setRecords] = useState<AttendanceDailyRecord[]>(() =>
@@ -409,6 +422,7 @@ export function SmartAttendance({
           const filtered = prev.filter((rec) => rec.id !== dailyRecord.id);
           const next = [dailyRecord, ...filtered];
           saveLocalAttendanceRecords(next);
+          syncClassRecordsAttendanceToMdm(next, scan.date, 'register-ocr');
           return next;
         });
         if (user) {
@@ -449,8 +463,8 @@ export function SmartAttendance({
 
       showToast(
         isOr
-          ? `${scan.context.classLabel} (${scan.context.subject}) ର ସ୍କାନ୍ ତଥ୍ୟ ମାଷ୍ଟର୍ ପ୍ରୋଫାଇଲ୍‌ରେ ସିଙ୍କ୍ ହେଲା`
-          : `Mapped ${scan.rows.length} student profiles for ${scan.context.classLabel} (${scan.context.subject})`
+          ? `${scan.context.classLabel} (${scan.context.subject}) ର ଖାତା ସ୍କାନ୍ ତଥ୍ୟ ଉପସ୍ଥାନ ଓ MDM ବିଲ୍‌ରେ ସିଙ୍କ୍ ହେଲା`
+          : `Synced ${scan.rows.length} students for ${scan.context.classLabel} to daily attendance & MDM Bill`
       );
     },
     [rosters, user, showToast, isOr]
@@ -472,9 +486,15 @@ export function SmartAttendance({
       });
 
       const builtIds = new Set(builtRecords.map((r) => r.id));
+      const todayIso = getTodayIsoDate();
+      const mdmSyncDate = scan.dates.includes(todayIso)
+        ? todayIso
+        : scan.dates[scan.dates.length - 1] || todayIso;
+
       setRecords((prev) => {
         const next = [...builtRecords, ...prev.filter((rec) => !builtIds.has(rec.id))];
         saveLocalAttendanceRecords(next);
+        syncClassRecordsAttendanceToMdm(next, mdmSyncDate, 'register-ocr');
         return next;
       });
 
@@ -486,8 +506,8 @@ export function SmartAttendance({
 
       showToast(
         isOr
-          ? `${scan.classLabel} ର ${scan.templateDays} ଦିନର ଉପସ୍ଥାନ ମାଷ୍ଟର୍ ତାଲିକାରେ ସିଙ୍କ୍ ହେଲା (0 ଡୁପ୍ଲିକେଟ୍)`
-          : `Synced ${scan.templateDays} days of attendance for ${scan.classLabel} onto Master Class List (0 duplicates)`
+          ? `${scan.classLabel} ର ${scan.templateDays} ଦିନର ଉପସ୍ଥାନ ଓ MDM ବିଲ୍ ସିଙ୍କ୍ ହେଲା (0 ଡୁପ୍ଲିକେଟ୍)`
+          : `Synced ${scan.templateDays} days for ${scan.classLabel} to Attendance & MDM Bill (0 duplicates)`
       );
     },
     [rosters, user, showToast, isOr]
@@ -681,7 +701,7 @@ export function SmartAttendance({
     cloudHasRecords,
   ]);
 
-  // Helper: persist a single updated daily class record locally & to Firestore
+  // Helper: persist a single updated daily class record locally, sync to MDM Tab 2, & save to Firestore
   const commitClassRecord = useCallback(
     (nextRecord: AttendanceDailyRecord) => {
       setRecords((prev) => {
@@ -691,6 +711,7 @@ export function SmartAttendance({
             ? prev.map((r, i) => (i === idx ? nextRecord : r))
             : [...prev, nextRecord];
         saveLocalAttendanceRecords(updated);
+        syncClassRecordsAttendanceToMdm(updated, nextRecord.date, 'manual');
         return updated;
       });
 
@@ -702,6 +723,15 @@ export function SmartAttendance({
     },
     [user, profileReady]
   );
+
+  const handleManualPushToMdm = useCallback(() => {
+    const meta = syncClassRecordsAttendanceToMdm(records, selectedDate, 'manual');
+    showToast(
+      isOr
+        ? `${selectedDate} ପାଇଁ ${meta.totalPresent} ଜଣ ଉପସ୍ଥିତ ଛାତ୍ର MDM ବିଲ୍ (ଟ୍ୟାବ୍ ୨) ରେ ସିଙ୍କ୍ ହେଲେ!`
+        : `Synced ${meta.totalPresent} Present students for ${selectedDate} directly to MDM Bill (Tab 2)!`
+    );
+  }, [isOr, records, selectedDate, showToast]);
 
   // Get or build editable entries for a class on the selected date
   const getEntriesForClassDate = useCallback(
@@ -913,27 +943,52 @@ export function SmartAttendance({
 
   return (
     <div className="space-y-5">
-      {/* TOP HEADER & TEACHER CLOUD SYNC STRIP */}
+      {/* TOP HEADER & FILTERS (Streamlined when embedded inside Unified Smart Attendance Backup Modes) */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
-            <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2.5">
-              <UserCheck className="w-6 h-6 text-emerald-700 shrink-0" />
+            <h3 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
+              {activeWorkspaceMode === 'scanner' ? (
+                <ScanLine className="w-5 h-5 text-emerald-700 shrink-0" />
+              ) : (
+                <UserCheck className="w-5 h-5 text-emerald-700 shrink-0" />
+              )}
               <span>
-                {isOr
-                  ? 'ଉପସ୍ଥାନ ଟ୍ୟାବ୍ — ଲାଇଭ୍ ମାର୍କିଂ ଓ 7/30-ଦିନ OCR ସ୍କାନର୍'
-                  : 'Attendance — Live Marking & Offline 7/30-Day OCR Scanner'}
+                {activeWorkspaceMode === 'scanner'
+                  ? isOr
+                    ? 'ଖାତା ସ୍କାନ୍ (Register OCR) — ଅଫଲାଇନ୍ 7/30-ଦିନ ରେଜିଷ୍ଟର୍'
+                    : 'Register OCR Scan — Offline Handwritten Register'
+                  : isOr
+                  ? 'ମାନୁଆଲ୍ ଉପସ୍ଥାନ (Manual Roll Call)'
+                  : 'Manual Roll Call (Backup Mode)'}
               </span>
-            </h2>
+            </h3>
             <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-              {isOr
-                ? 'ଅନଲାଇନ୍ ଦୈନିକ ରୋଲ୍ କଲ୍, ରିଅଲ୍-ଟାଇମ୍ D3 ଧାରା ଏବଂ ଡୁପ୍ଲିକେଟ୍-ମୁକ୍ତ 7-ଦିନ / 30-ଦିନ ଅଫଲାଇନ୍ ରେଜିଷ୍ଟର୍ OCR ସ୍କାନର୍।'
-                : 'Live online roll call with real-time D3 trends and an offline 7-day / 30-day register scanner & OCR mapped strictly to Master Class Lists.'}
+              {activeWorkspaceMode === 'scanner'
+                ? isOr
+                  ? 'ହସ୍ତଲିଖିତ ଉପସ୍ଥାନ ଖାତା ଫଟୋରୁ ସ୍କାନ୍ କରି ସିଧାସଳଖ ଦୈନିକ ଉପସ୍ଥାନ ଓ PM POSHAN (MDM) ବିଲ୍ ଅପଡେଟ୍ କରନ୍ତୁ।'
+                  : 'Scan handwritten attendance registers to auto-update the shared daily attendance count and PM POSHAN (MDM) bill.'
+                : isOr
+                ? 'ଶ୍ରେଣୀ-ଭିତ୍ତିକ ଉପସ୍ଥିତ / ଅନୁପସ୍ଥିତ / ଛୁଟି ଚିହ୍ନଟ କରନ୍ତୁ — ପ୍ରତ୍ୟେକ ପରିବର୍ତ୍ତନ ସ୍ୱୟଂଚାଳିତ ଭାବେ MDM ବିଲ୍ (ଟ୍ୟାବ୍ ୨) ରେ ସିଙ୍କ୍ ହେବ।'
+                : 'Mark class-wise Present / Absent / Leave manually — every change automatically syncs to the shared daily count and MDM Bill.'}
             </p>
           </div>
 
-          {/* Auth & Sync Actions */}
+          {/* Auth, MDM Sync & Export Actions */}
           <div className="flex flex-wrap items-center gap-2">
+            {activeWorkspaceMode === 'live' && (
+              <button
+                type="button"
+                onClick={handleManualPushToMdm}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+              >
+                <UtensilsCrossed className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isOr ? 'MDM ବିଲ୍‌ରେ ସିଙ୍କ୍ କରନ୍ତୁ' : 'Sync Count to MDM Bill'}
+                </span>
+              </button>
+            )}
+
             {user ? (
               <>
                 <div className="text-xs text-slate-600 mr-1 flex items-center gap-1.5 font-medium">
@@ -942,22 +997,22 @@ export function SmartAttendance({
                   ) : (
                     <CloudOff className="w-4 h-4 text-amber-600 shrink-0" />
                   )}
-                  <span className="truncate max-w-[160px] font-semibold text-slate-800">
+                  <span className="truncate max-w-[140px] font-semibold text-slate-800">
                     {user.displayName || user.email}
                   </span>
                   <span className="text-slate-400">·</span>
                   <span>
                     {!isOnline
                       ? isOr
-                        ? 'ଅଫଲାଇନ୍ କ୍ୟାଶ୍'
-                        : 'Offline Cache'
+                        ? 'ଅଫଲାଇନ୍'
+                        : 'Offline'
                       : cloudSynced && cloudHasRecords
                       ? isOr
                         ? 'କ୍ଲାଉଡ୍ ସିଙ୍କ୍'
                         : 'Cloud Synced'
                       : isOr
-                      ? 'ସ୍ଥାନୀୟ ତଥ୍ୟ'
-                      : 'Local Ready'}
+                      ? 'ସ୍ଥାନୀୟ'
+                      : 'Local'}
                   </span>
                 </div>
 
@@ -966,7 +1021,7 @@ export function SmartAttendance({
                     type="button"
                     disabled={syncingStarter}
                     onClick={() => void handleSyncStarterToCloud()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white px-3 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
                   >
                     <Cloud className="w-3.5 h-3.5 shrink-0" />
                     <span>
@@ -975,8 +1030,8 @@ export function SmartAttendance({
                           ? 'ସିଙ୍କ୍ ହେଉଛି...'
                           : 'Syncing...'
                         : isOr
-                        ? 'କ୍ଲାଉଡ୍‌ରେ ସିଙ୍କ୍ କରନ୍ତୁ'
-                        : 'Sync to Cloud'}
+                        ? 'କ୍ଲାଉଡ୍ ସିଙ୍କ୍'
+                        : 'Sync Cloud'}
                     </span>
                   </button>
                 )}
@@ -995,17 +1050,17 @@ export function SmartAttendance({
                 type="button"
                 disabled={signingIn}
                 onClick={() => void signIn()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
               >
                 <LogIn className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                 <span>
                   {signingIn
                     ? isOr
-                      ? 'ସାଇନ୍ ଇନ୍ ହେଉଛି...'
+                      ? 'ସାଇନ୍ ଇନ୍...'
                       : 'Signing in...'
                     : isOr
-                    ? 'Google କ୍ଲାଉଡ୍ ସିଙ୍କ୍'
-                    : 'Sign In for Cloud Sync'}
+                    ? 'କ୍ଲାଉଡ୍ ସିଙ୍କ୍'
+                    : 'Cloud Sync'}
                 </span>
               </button>
             )}
@@ -1025,7 +1080,7 @@ export function SmartAttendance({
               className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
             >
               <Download className="w-3.5 h-3.5 shrink-0" />
-              <span>{isOr ? 'ଏକ୍ସେଲ୍ ରିପୋର୍ଟ' : 'Export Excel'}</span>
+              <span>{isOr ? 'ଏକ୍ସେଲ୍' : 'Export Excel'}</span>
             </button>
           </div>
         </div>
@@ -1147,82 +1202,98 @@ export function SmartAttendance({
 
         {(syncNotice || actionToast) && (
           <div
-            className={`rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 ${
+            className={`rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold flex flex-wrap items-center justify-between gap-3 ${
               syncNotice
                 ? 'bg-amber-50 border border-amber-200 text-amber-900'
                 : 'bg-emerald-50 border border-emerald-200 text-emerald-900'
             }`}
           >
             <span>{syncNotice || actionToast}</span>
-            {syncNotice && (
+            <div className="flex items-center gap-2">
+              {!syncNotice && onOpenMdmToday && (
+                <button
+                  type="button"
+                  onClick={onOpenMdmToday}
+                  className="text-xs font-extrabold underline cursor-pointer"
+                >
+                  {isOr ? 'MDM ଟ୍ୟାବ୍ ୨ ଦେଖନ୍ତୁ' : 'View MDM Tab 2'}
+                </button>
+              )}
+              {syncNotice && (
+                <button
+                  type="button"
+                  onClick={() => setSyncNotice(null)}
+                  className="text-xs font-bold underline cursor-pointer"
+                >
+                  {isOr ? 'ବନ୍ଦ' : 'Dismiss'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* STANDALONE 2-MODE SWITCHER (Only shown if SmartAttendance is rendered standalone outside Unified Hub) */}
+        {!embeddedMode && (
+          <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+              {(
+                [
+                  {
+                    id: 'live' as SmartAttendanceWorkspaceMode,
+                    icon: Users,
+                    label: isOr
+                      ? 'ମାନୁଆଲ୍ ଉପସ୍ଥାନ (Present / Absent / Leave)'
+                      : 'Manual Roll Call (Present / Absent / Leave)',
+                  },
+                  {
+                    id: 'scanner' as SmartAttendanceWorkspaceMode,
+                    icon: ScanLine,
+                    label: isOr
+                      ? 'ଖାତା ସ୍କାନ୍ (Register OCR)'
+                      : 'Register OCR Scan (AI Vision)',
+                  },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = activeWorkspaceMode === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setWorkspaceMode(tab.id)}
+                    className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer min-h-[44px] border transition-colors ${
+                      active
+                        ? 'bg-slate-950 text-white border-slate-950'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-950'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {onOpenParentAlerts && flaggedStudents.length > 0 && (
               <button
                 type="button"
-                onClick={() => setSyncNotice(null)}
-                className="text-xs font-bold underline cursor-pointer"
+                onClick={() => onOpenParentAlerts()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px] whitespace-nowrap"
               >
-                {isOr ? 'ବନ୍ଦ' : 'Dismiss'}
+                <Send className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isOr
+                    ? `SMS/WhatsApp ଅଭିଭାବକ ସତର୍କତା (${flaggedStudents.length})`
+                    : `Send Parent Alerts (${flaggedStudents.length} <75%)`}
+                </span>
               </button>
             )}
           </div>
         )}
-        {/* DEDICATED 2-MODE ATTENDANCE WORKSPACE SWITCHER */}
-        <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-            {(
-              [
-                {
-                  id: 'live' as SmartAttendanceWorkspaceMode,
-                  icon: Users,
-                  label: isOr ? 'ଅନଲାଇନ୍ ରୋଲ୍ କଲ୍ (Present / Absent / Leave)' : 'Online Roll-Call (Present / Absent / Leave)',
-                },
-                {
-                  id: 'scanner' as SmartAttendanceWorkspaceMode,
-                  icon: ScanLine,
-                  label: isOr
-                    ? 'ଅଫଲାଇନ୍ ହସ୍ତଲିଖିତ ରେଜିଷ୍ଟର୍ (AI Vision)'
-                    : 'Offline Register Photo Scanner (AI Vision)',
-                },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = workspaceMode === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setWorkspaceMode(tab.id)}
-                  className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer min-h-[44px] border transition-colors ${
-                    active
-                      ? 'bg-slate-950 text-white border-slate-950'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-950'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {onOpenParentAlerts && flaggedStudents.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onOpenParentAlerts()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px] whitespace-nowrap"
-            >
-              <Send className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {isOr
-                  ? `SMS/WhatsApp ଅଭିଭାବକ ସତର୍କତା (${flaggedStudents.length})`
-                  : `Send Parent Alerts (${flaggedStudents.length} <75%)`}
-              </span>
-            </button>
-          )}
-        </div>
       </section>
 
       {/* MODE 2: OFFLINE 7-DAY / 30-DAY / 1-DAY REGISTER SCANNER & OCR */}
-      {workspaceMode === 'scanner' && (
+      {activeWorkspaceMode === 'scanner' && (
         <OfflineRegisterScannerPanel
           lang={lang}
           selectedDate={selectedDate}
@@ -1239,7 +1310,7 @@ export function SmartAttendance({
       )}
 
       {/* MODE 1: LIVE ONLINE MARKING, D3 ATTENDANCE TRENDS & <75% FLAGS */}
-      {workspaceMode === 'live' && (
+      {activeWorkspaceMode === 'live' && (
         <>
       {/* 4-COLUMN KPI SUMMARY STRIP */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

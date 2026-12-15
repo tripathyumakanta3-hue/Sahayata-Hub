@@ -40,12 +40,15 @@ import {
   type MdmSectionId,
   type MdmStoreState,
 } from '../utils/mdmEngine';
+import { MDM_UPDATED_EVENT } from '../utils/smartGateEngine';
+
+export type MdmMainView = 'setup' | 'today' | 'daily' | 'laddooStock' | 'mdcfBill';
 
 interface MdmCalculatorProps {
   lang: Language;
+  initialView?: MdmMainView;
+  onOpenSmartGate?: () => void;
 }
-
-type MdmMainView = 'setup' | 'today' | 'daily' | 'laddooStock' | 'mdcfBill';
 type SectionTab = MdmSectionId | 'combined';
 
 function getTodayIsoString(): string {
@@ -55,10 +58,10 @@ function getTodayIsoString(): string {
   ).padStart(2, '0')}`;
 }
 
-export function MdmCalculator({ lang }: MdmCalculatorProps) {
+export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalculatorProps) {
   const isOr = lang === 'or';
   const [state, setState] = useState<MdmStoreState>(() => loadMdmState());
-  const [mainView, setMainView] = useState<MdmMainView>('setup');
+  const [mainView, setMainView] = useState<MdmMainView>(initialView ?? 'setup');
   const [sectionTab, setSectionTab] = useState<SectionTab>('primary');
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIsoString());
   const [showRatesDrawer, setShowRatesDrawer] = useState(false);
@@ -68,6 +71,30 @@ export function MdmCalculator({ lang }: MdmCalculatorProps) {
   } | null>(null);
   const [billGenerateTrigger, setBillGenerateTrigger] = useState<number>(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const skipNextSaveRef = useRef(false);
+
+  useEffect(() => {
+    if (initialView) {
+      setMainView(initialView);
+      if (initialView === 'today') {
+        setSelectedDate(getTodayIsoString());
+      }
+    }
+  }, [initialView]);
+
+  // Listen for live Smart Gate Photo Attendance updates pushed to MDM storage
+  useEffect(() => {
+    const handleExternalMdmUpdate = (ev: Event) => {
+      skipNextSaveRef.current = true;
+      setState(loadMdmState());
+      const customEv = ev as CustomEvent<{ dateIso?: string }>;
+      if (customEv.detail?.dateIso) {
+        setSelectedDate(customEv.detail.dateIso);
+      }
+    };
+    window.addEventListener(MDM_UPDATED_EVENT, handleExternalMdmUpdate);
+    return () => window.removeEventListener(MDM_UPDATED_EVENT, handleExternalMdmUpdate);
+  }, []);
 
   const handleGenerateMdmBillAction = () => {
     setMainView('mdcfBill');
@@ -75,6 +102,10 @@ export function MdmCalculator({ lang }: MdmCalculatorProps) {
   };
 
   useEffect(() => {
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
     saveMdmState(state);
   }, [state]);
 
@@ -523,6 +554,7 @@ export function MdmCalculator({ lang }: MdmCalculatorProps) {
           onSelectDate={handleSelectDate}
           onAttendanceChange={handleAttendanceChange}
           onToggleHoliday={handleToggleHoliday}
+          onOpenSmartGate={onOpenSmartGate}
           onNavigateView={(v) => {
             if (v === 'mdcfBill') {
               handleGenerateMdmBillAction();

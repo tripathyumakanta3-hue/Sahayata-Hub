@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   TrendingUp,
   TrendingDown,
@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   Scale,
   ArrowUpDown,
+  Handshake,
 } from 'lucide-react';
 import type { Language } from '../../types';
 import {
@@ -18,6 +19,7 @@ import {
   type MandiCropRate,
 } from '../../data/odishaMandiPrices';
 import { ReadAloudButton } from '../ReadAloudButton';
+import { MandiBuyerConnectorPanel } from './MandiBuyerConnectorPanel';
 
 interface MandiPriceBoardProps {
   lang: Language;
@@ -72,6 +74,14 @@ export function MandiPriceBoard({ lang }: MandiPriceBoardProps) {
   const [sortMode, setSortMode] = useState<SortMode>('default');
   const [lotQuintals, setLotQuintals] = useState<string>('10');
   const [selectedCalcCropId, setSelectedCalcCropId] = useState<string>('paddy-common');
+  const buyerSectionRef = useRef<HTMLElement | null>(null);
+
+  const handleJumpToBuyers = (cropId: string) => {
+    setSelectedCalcCropId(cropId);
+    window.setTimeout(() => {
+      buyerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
 
   const selectedState = useMemo(
     () => MANDI_STATES.find((s) => s.id === stateId) ?? MANDI_STATES[0],
@@ -601,6 +611,17 @@ export function MandiPriceBoard({ lang }: MandiPriceBoardProps) {
                       {isOr ? item.updatedLabelOr : item.updatedLabelEn}
                     </span>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToBuyers(item.cropId)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-bold text-indigo-900 hover:bg-indigo-100 transition-colors cursor-pointer min-h-[40px]"
+                  >
+                    <Handshake className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isOr ? 'ଯାଞ୍ଚିତ କ୍ରେତା ସହ ଯୋଗାଯୋଗ କରନ୍ତୁ' : 'Connect Verified Buyers'}
+                    </span>
+                  </button>
                 </div>
               </article>
             );
@@ -690,6 +711,19 @@ export function MandiPriceBoard({ lang }: MandiPriceBoardProps) {
             </div>
           </div>
         </section>
+      )}
+
+      {/* INTEGRATED VERIFIED BUYER CONNECTOR */}
+      {calcCrop && (
+        <MandiBuyerConnectorPanel
+          lang={lang}
+          districtId={selectedDistrict.id}
+          districtName={isOr ? selectedDistrict.nameOr : selectedDistrict.nameEn}
+          mandiName={activeMarketLabel}
+          selectedCrop={calcCrop}
+          quantityQuintals={parsedQuintals}
+          sectionRef={buyerSectionRef}
+        />
       )}
     </div>
   );

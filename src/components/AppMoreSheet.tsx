@@ -17,6 +17,8 @@ import {
   LogOut,
   Mail,
   Phone,
+  Zap,
+  MessagesSquare,
 } from 'lucide-react';
 import type { Language, ModuleId, UserOnboardingProfile, UserRoleId } from '../types';
 import { TRANSLATIONS } from '../i18n/translations';
@@ -43,6 +45,7 @@ export interface AppLauncherItem {
 }
 
 export const APP_LAUNCHER_META: AppLauncherItem[] = [
+  { id: 'regional', labelKey: 'regional', icon: MessagesSquare, iconBg: 'bg-[#8B1E24] text-white' },
   { id: 'helpdesk', labelKey: 'helpdesk', icon: Landmark, iconBg: 'bg-teal-800 text-white' },
   { id: 'krishi', labelKey: 'krishi', icon: Sprout, iconBg: 'bg-emerald-800 text-white' },
   { id: 'learner', labelKey: 'learner', icon: GraduationCap, iconBg: 'bg-indigo-700 text-white' },
@@ -53,6 +56,7 @@ export const APP_LAUNCHER_META: AppLauncherItem[] = [
   { id: 'calculator', labelKey: 'calculator', icon: Wallet, iconBg: 'bg-blue-700 text-white' },
   { id: 'sign', labelKey: 'sign', icon: Hand, iconBg: 'bg-teal-700 text-white' },
   { id: 'routine', labelKey: 'routine', icon: AlarmClock, iconBg: 'bg-violet-700 text-white' },
+  { id: 'energy', labelKey: 'energy', icon: Zap, iconBg: 'bg-amber-600 text-white' },
 ];
 
 export function AppMoreSheet({

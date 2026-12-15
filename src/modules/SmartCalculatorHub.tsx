@@ -11,6 +11,7 @@ import {
 import type { Language } from '../types';
 import { ReadAloudButton } from '../components/ReadAloudButton';
 import { MdmCalculator } from './MdmCalculator';
+import { AiFinancialAdvisorPanel } from '../components/finance/AiFinancialAdvisorPanel';
 import {
   calculateAge,
   calculateBmi,
@@ -35,7 +36,7 @@ type CalcTab = 'construction' | 'finance' | 'health' | 'mdm';
 
 export function SmartCalculatorHub({ lang }: SmartCalculatorHubProps) {
   const isOr = lang === 'or';
-  const [activeTab, setActiveTab] = useState<CalcTab>('construction');
+  const [activeTab, setActiveTab] = useState<CalcTab>('finance');
 
   /* ------------------------------------------------------------------------ */
   /* TAB 1: CONSTRUCTION ESTIMATOR STATE                                      */
@@ -192,8 +193,8 @@ export function SmartCalculatorHub({ lang }: SmartCalculatorHubProps) {
   );
 
   const tabs: Array<{ id: CalcTab; labelEn: string; labelOr: string; icon: typeof BrickWall }> = [
+    { id: 'finance', labelEn: 'Investment, AI & Tax', labelOr: 'ନିବେଶ, AI ଓ ଆୟକର', icon: Landmark },
     { id: 'construction', labelEn: 'Construction Estimator', labelOr: 'ନିର୍ମାଣ ହିସାବ', icon: BrickWall },
-    { id: 'finance', labelEn: 'Finance & Tax', labelOr: 'ବ୍ୟାଙ୍କ ଓ ଆୟକର', icon: Landmark },
     { id: 'health', labelEn: 'Health & Converters', labelOr: 'ସ୍ୱାସ୍ଥ୍ୟ ଓ ଏକକ', icon: HeartPulse },
     { id: 'mdm', labelEn: 'MDM & Ration Bill', labelOr: 'MDM ଓ ରାସନ୍ ବିଲ୍', icon: UtensilsCrossed },
   ];
@@ -747,6 +748,23 @@ export function SmartCalculatorHub({ lang }: SmartCalculatorHubProps) {
               </div>
             </div>
           </section>
+
+          {/* 2A-II. Embedded AI Financial & Investment Advisor synced with FD/RD + Tax Calculator */}
+          <AiFinancialAdvisorPanel
+            lang={lang}
+            depositType={depositType}
+            depositAmount={depositAmount}
+            depositRate={depositRate}
+            depositYears={depositYears}
+            depositMonths={depositMonths}
+            totalInvested={depositResult.totalInvested}
+            totalInterest={depositResult.totalInterest}
+            maturityValue={depositResult.maturityValue}
+            seniorCitizenBonus={seniorCitizenBonus}
+            annualIncome={annualIncome}
+            taxRegimeRecommended={taxComparison.recommended}
+            taxSavings={taxComparison.savingsAmount}
+          />
 
           {/* 2B. India Income Tax Calculator (FY 2025-26 New vs Old Regime) */}
           <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-6">

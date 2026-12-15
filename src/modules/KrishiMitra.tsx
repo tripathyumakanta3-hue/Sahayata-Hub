@@ -41,6 +41,9 @@ import {
 import { CropHealthMonitor } from './CropHealthMonitor';
 import { RojgarBazar } from './RojgarBazar';
 import { MandiPriceBoard } from '../components/krishi/MandiPriceBoard';
+import { AiCropRecommendationPanel } from '../components/krishi/AiCropRecommendationPanel';
+import { AiDiseasePredictorPanel } from '../components/krishi/AiDiseasePredictorPanel';
+import { OfflineDemoModeBar } from '../components/OfflineDemoModeBar';
 import { SubTabGrid } from '../components/SubTabGrid';
 
 interface KrishiMitraProps {
@@ -460,7 +463,10 @@ export function KrishiMitra({ lang, initialTab = 'disease' }: KrishiMitraProps) 
             {
               id: 'disease',
               label: t.krishi.tabDisease,
-              subtitle: lang === 'or' ? 'ଫଟୋରୁ ରୋଗ ଚିହ୍ନଟ' : 'Leaf AI diagnosis',
+              subtitle:
+                lang === 'or'
+                  ? 'ଫଟୋ ରୋଗ ଓ AI ପୂର୍ବାନୁମାନ'
+                  : 'Leaf AI & Outbreak Predictor',
               icon: Sprout,
               iconBg: 'bg-emerald-600 text-white',
               activeCardClass:
@@ -469,7 +475,10 @@ export function KrishiMitra({ lang, initialTab = 'disease' }: KrishiMitraProps) 
             {
               id: 'soil',
               label: t.krishi.tabSoil,
-              subtitle: lang === 'or' ? 'ସାର ଓ ମାଟି ପରାମର୍ଶ' : 'NPK & fertilizer plan',
+              subtitle:
+                lang === 'or'
+                  ? 'ମାଟି ରିପୋର୍ଟ ଓ AI ଫସଲ ପରାମର୍ଶ'
+                  : 'Soil Report & Crop AI',
               icon: FlaskConical,
               iconBg: 'bg-amber-600 text-white',
               activeCardClass:
@@ -487,7 +496,10 @@ export function KrishiMitra({ lang, initialTab = 'disease' }: KrishiMitraProps) 
             {
               id: 'mandi',
               label: t.krishi.tabMandi,
-              subtitle: lang === 'or' ? 'ଓଡ଼ିଶା ମଣ୍ଡି ଓ MSP' : 'Odisha rates & MSP',
+              subtitle:
+                lang === 'or'
+                  ? 'ମଣ୍ଡି ଦର, MSP ଓ କ୍ରେତା ସଂଯୋଗ'
+                  : 'Rates, MSP & Buyer Connect',
               icon: Store,
               iconBg: 'bg-indigo-600 text-white',
               activeCardClass:
@@ -504,12 +516,15 @@ export function KrishiMitra({ lang, initialTab = 'disease' }: KrishiMitraProps) 
             },
           ]}
         />
+
+        <OfflineDemoModeBar lang={lang} compact />
       </div>
 
       <div key={activeTab} className="app-view-enter">
 
-      {/* SUB-TAB A: RICE & CROP DISEASE DOCTOR */}
+      {/* SUB-TAB A: RICE & CROP DISEASE DOCTOR + CONTINUOUS AI DISEASE PREDICTOR */}
       {activeTab === 'disease' && (
+        <div className="space-y-8">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           <section className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-6 space-y-5">
             <div>
@@ -766,6 +781,25 @@ export function KrishiMitra({ lang, initialTab = 'disease' }: KrishiMitraProps) 
               </div>
             )}
           </section>
+        </div>
+
+        {/* Embedded AI Crop Disease Predictor continuously fusing Weather + Soil + Uploaded Crop Image */}
+        <AiDiseasePredictorPanel
+          lang={lang}
+          cropLabel={
+            CROP_OPTIONS.find((c) => c.id === cropHint)?.[lang === 'or' ? 'labelOr' : 'labelEn'] ||
+            'Paddy / Rice'
+          }
+          soil={{
+            nitrogen: Number(nitrogen) || 210,
+            phosphorus: Number(phosphorus) || 16,
+            potassium: Number(potassium) || 145,
+            ph: Number(ph) || 5.8,
+            organicCarbon: Number(organicCarbon) || 0.42,
+          }}
+          leafImage={leafImage}
+          onLoadDemoLeaf={handleLoadDemoDisease}
+        />
         </div>
       )}
 
@@ -1121,6 +1155,18 @@ export function KrishiMitra({ lang, initialTab = 'disease' }: KrishiMitraProps) 
                 )}
               </article>
             )}
+
+            {/* Embedded AI Crop Recommendation Engine seamlessly after Soil Test Report */}
+            <AiCropRecommendationPanel
+              lang={lang}
+              nitrogen={Number(nitrogen) || 210}
+              phosphorus={Number(phosphorus) || 16}
+              potassium={Number(potassium) || 145}
+              ph={Number(ph) || 5.8}
+              organicCarbon={Number(organicCarbon) || 0.42}
+              landArea={Number(landArea) || 2}
+              areaUnit={areaUnit}
+            />
           </section>
         </div>
       )}

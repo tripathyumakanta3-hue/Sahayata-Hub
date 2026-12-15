@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import {
   Bell,
   BellRing,
@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   Edit3,
+  Link2,
   Megaphone,
   Minus,
   Pause,
@@ -19,6 +20,9 @@ import {
   Trash2,
   Upload,
   Volume2,
+  X,
+  Monitor,
+  Smartphone,
 } from 'lucide-react';
 import type { Language } from '../../types';
 import { useSmartBell } from '../../context/SmartBellContext';
@@ -38,9 +42,20 @@ import {
   type BellChimeStyle,
   type SmartBellTrigger,
 } from '../../utils/smartBellEngine';
+import { TimetableImportPanel } from './TimetableImportPanel';
+import { loadTimetableSource, type TimetableSourceInfo } from '../../utils/timetableImport';
+import {
+  ClassroomSmartPanelMode,
+  type QuickStudyKitPrefill,
+} from './ClassroomSmartPanelMode';
+import { TeacherCompanionMode } from './TeacherCompanionMode';
+
+export type SmartBellOperatingMode = 'panel' | 'phone' | 'bell';
 
 interface SmartBellSchedulerProps {
   lang: Language;
+  initialMode?: SmartBellOperatingMode;
+  onQuickAiLessonKit?: (prefill: QuickStudyKitPrefill) => void;
 }
 
 const PA_PRESETS = [
@@ -82,8 +97,21 @@ const PA_PRESETS = [
   },
 ] as const;
 
-export function SmartBellScheduler({ lang }: SmartBellSchedulerProps) {
+export function SmartBellScheduler({
+  lang,
+  initialMode,
+  onQuickAiLessonKit,
+}: SmartBellSchedulerProps) {
   const isOr = lang === 'or';
+  const [operatingMode, setOperatingMode] = useState<SmartBellOperatingMode>(
+    initialMode ?? 'panel'
+  );
+
+  useEffect(() => {
+    if (initialMode) {
+      setOperatingMode(initialMode);
+    }
+  }, [initialMode]);
   const {
     timetableConfig,
     settings,
@@ -117,7 +145,21 @@ export function SmartBellScheduler({ lang }: SmartBellSchedulerProps) {
   const [selectedDay, setSelectedDay] = useState<DayId>(todayDayId ?? 'mon');
   const [editingTriggerId, setEditingTriggerId] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [showImportPanel, setShowImportPanel] = useState(false);
+  const [sourceInfo, setSourceInfo] = useState<TimetableSourceInfo | null>(() =>
+    loadTimetableSource()
+  );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const refreshSource = () => setSourceInfo(loadTimetableSource());
+    window.addEventListener('sahayata-timetable-imported', refreshSource);
+    window.addEventListener('sahayata-timetable-updated', refreshSource);
+    return () => {
+      window.removeEventListener('sahayata-timetable-imported', refreshSource);
+      window.removeEventListener('sahayata-timetable-updated', refreshSource);
+    };
+  }, []);
 
   // Add custom bell form state
   const [newTime, setNewTime] = useState('12:00');
@@ -319,6 +361,85 @@ export function SmartBellScheduler({ lang }: SmartBellSchedulerProps) {
 
   return (
     <div className="space-y-6">
+      {/* DUAL-DEVICE OPERATING MODE SWITCHER (CLASSROOM SMART PANEL + TEACHER SMARTPHONE + BELL PA CONSOLE) */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-100 p-1.5 rounded-2xl border border-slate-200">
+        {[
+          {
+            id: 'panel' as const,
+            icon: Monitor,
+            label: isOr ? 'କ୍ଲାସରୁମ୍ ସ୍ମାର୍ଟ ପ୍ୟାନେଲ୍ (IFP)' : 'Classroom Smart Panel (IFP)',
+            sub: isOr ? 'ଅଣ-ବାଧାକାରୀ ଗ୍ରେସ୍ ଓ 5-Sec ଡେମୋ' : 'Grace Banner, Auto Slides & 5-Sec Demo',
+          },
+          {
+            id: 'phone' as const,
+            icon: Smartphone,
+            label: isOr ? 'ଶିକ୍ଷକ ସ୍ମାର୍ଟଫୋନ୍ ଆଲର୍ଟ' : 'Teacher Smartphone Companion',
+            sub: isOr ? '୨ ମିନିଟ୍ ପୂର୍ବ ଆଲର୍ଟ ଓ ବଦଳି ସୂଚନା' : '2-Min Alerts, Substitute & On My Way',
+          },
+          {
+            id: 'bell' as const,
+            icon: BellRing,
+            label: isOr ? 'ସ୍ମାର୍ଟ ବେଲ୍ ଓ PA ସୂଚୀ' : 'Bell Schedule & PA Console',
+            sub: isOr ? 'ଅଟୋ ବେଲ୍, ବ୍ଲୁଟୁଥ୍ / Aux ଓ ଅପଲୋଡ୍' : 'Master Bell Timings, Bluetooth & PA',
+          },
+        ].map((mode) => {
+          const Icon = mode.icon;
+          const active = operatingMode === mode.id;
+          return (
+            <button
+              key={mode.id}
+              type="button"
+              onClick={() => setOperatingMode(mode.id)}
+              className={`flex items-center gap-3 rounded-xl px-4 py-3 text-left transition-all cursor-pointer ${
+                active
+                  ? 'bg-emerald-900 text-white shadow-sm'
+                  : 'bg-white text-slate-800 hover:bg-slate-50 border border-slate-200/80'
+              }`}
+            >
+              <div
+                className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                  active ? 'bg-white/15 text-emerald-300' : 'bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold truncate">{mode.label}</p>
+                <p
+                  className={`text-[11px] truncate ${
+                    active ? 'text-emerald-200' : 'text-slate-500'
+                  }`}
+                >
+                  {mode.sub}
+                </p>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* MODE 1: CLASSROOM SMART PANEL (IFP FULL-SCREEN VIEW + GRACE BANNER + 5-SEC DEMO) */}
+      {operatingMode === 'panel' && (
+        <ClassroomSmartPanelMode
+          lang={lang}
+          chimeStyle={settings.chimeStyle}
+          onQuickAiLessonKit={onQuickAiLessonKit}
+          onSwitchToPhoneCompanion={() => setOperatingMode('phone')}
+        />
+      )}
+
+      {/* MODE 2: TEACHER SMARTPHONE COMPANION MODE (2-MIN ALERTS + SUBSTITUTE SYNC) */}
+      {operatingMode === 'phone' && (
+        <TeacherCompanionMode
+          lang={lang}
+          onSwitchToSmartPanel={() => setOperatingMode('panel')}
+          onQuickAiLessonKit={onQuickAiLessonKit}
+        />
+      )}
+
+      {/* MODE 3: MASTER BELL SCHEDULE & PA ANNOUNCEMENT CONSOLE */}
+      {operatingMode === 'bell' && (
+        <div className="space-y-6">
       {/* 1. COMMAND DECK: MASTER SERVICE CONTROL, LIVE CLOCK & NEXT SCHEDULED BELL */}
       <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
         <div
@@ -354,10 +475,37 @@ export function SmartBellScheduler({ lang }: SmartBellSchedulerProps) {
             </h2>
             <p className="text-xs sm:text-sm text-slate-300">
               {timetableConfig.schoolName} · {selectedDayProfile.name}
+              {sourceInfo && sourceInfo.kind !== 'generated' && (
+                <span className="ml-2 inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                  <Link2 className="w-3.5 h-3.5 inline shrink-0" />
+                  <span>{sourceInfo.label}</span>
+                </span>
+              )}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowImportPanel((prev) => !prev)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs sm:text-sm font-bold whitespace-nowrap cursor-pointer min-h-[46px] transition-colors"
+            >
+              {showImportPanel ? (
+                <X className="w-4 h-4 shrink-0" />
+              ) : (
+                <Upload className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {showImportPanel
+                  ? isOr
+                    ? 'ଅପଲୋଡ୍ ପ୍ୟାନେଲ୍ ବନ୍ଦ'
+                    : 'Close Import'
+                  : isOr
+                  ? 'ସମୟସାରଣୀ ଅପଲୋଡ୍ / ଲିଙ୍କ୍'
+                  : 'Upload / Link Timetable'}
+              </span>
+            </button>
+
             {isRinging && (
               <button
                 type="button"
@@ -392,6 +540,25 @@ export function SmartBellScheduler({ lang }: SmartBellSchedulerProps) {
             </button>
           </div>
         </div>
+
+        {showImportPanel && (
+          <div className="p-5 sm:p-6 bg-slate-50 border-b border-slate-200">
+            <TimetableImportPanel
+              lang={lang}
+              currentConfig={timetableConfig}
+              compact
+              onSynced={({ source }) => {
+                setSourceInfo(source);
+                syncFromTimetable();
+                setStatusMessage(
+                  isOr
+                    ? `ସ୍ମାର୍ଟ ବେଲ୍ ଓ ଦୈନିକ ବ୍ୟବସ୍ଥା "${source.label}" ସହିତ ସଫଳତାର ସହ ସିଙ୍କ୍ ହେଲା।`
+                    : `Smart Bell & Adjustment Class synced with "${source.label}".`
+                );
+              }}
+            />
+          </div>
+        )}
 
         {/* 3-Column Live Telemetry Strip */}
         <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200">
@@ -1352,6 +1519,8 @@ export function SmartBellScheduler({ lang }: SmartBellSchedulerProps) {
           </div>
         </div>
       </section>
+        </div>
+      )}
     </div>
   );
 }

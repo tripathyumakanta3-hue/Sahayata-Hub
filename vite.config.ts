@@ -20,6 +20,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
           'splash-screen.png',
           'sounds/*.wav',
+          'models/*',
         ],
         manifest: {
           id: '/',
@@ -109,6 +110,20 @@ export default defineConfig(() => {
                 cacheName: 'sahayata-alarm-assets-v1',
                 expiration: {
                   maxEntries: 15,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/models\/.*$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'sahayata-smart-gate-models-v1',
+                expiration: {
+                  maxEntries: 20,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
                 },
                 cacheableResponse: {

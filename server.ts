@@ -37,6 +37,13 @@ import {
   startCareerIngestionScheduler,
 } from './server/careerPipeline.ts';
 import { registerCivicRouterRoutes } from './server/civicRouter.ts';
+import { registerTimetableImportRoutes } from './server/timetableImport.ts';
+import { registerClassroomSyncRoutes } from './server/classroomSync.ts';
+import { registerAbsenteeEcosystemRoutes } from './server/absenteeEcosystem.ts';
+import { registerJoyfulLearningRoutes } from './server/joyfulLearning.ts';
+import { registerRegionalCommunityRoutes } from './server/regionalCommunity.ts';
+import { registerIntegratedAiModuleRoutes } from './server/integratedAiModules.ts';
+import { registerVoiceAssistantRoutes } from './server/voiceAssistant.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -3560,6 +3567,13 @@ registerSubjectiveEvaluatorRoutes(app);
 registerStudentCopyCleanupRoutes(app);
 registerCareerPipelineRoutes(app);
 registerCivicRouterRoutes(app);
+registerTimetableImportRoutes(app);
+registerClassroomSyncRoutes(app);
+registerAbsenteeEcosystemRoutes(app);
+registerJoyfulLearningRoutes(app);
+registerRegionalCommunityRoutes(app);
+registerIntegratedAiModuleRoutes(app);
+registerVoiceAssistantRoutes(app);
 
 // ============================================================================
 // VITE DEV MIDDLEWARE / PRODUCTION STATIC SERVING

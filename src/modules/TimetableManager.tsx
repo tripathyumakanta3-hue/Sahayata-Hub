@@ -26,6 +26,8 @@ import {
   LayoutGrid,
   Search,
   BellRing,
+  Upload,
+  Link2,
 } from 'lucide-react';
 import type { Language } from '../types';
 import {
@@ -86,6 +88,17 @@ import {
 import { ReadAloudButton } from '../components/ReadAloudButton';
 import { BellScheduleSettings } from '../components/timetable/BellScheduleSettings';
 import { SmartBellScheduler } from '../components/timetable/SmartBellScheduler';
+import { TimetableImportPanel } from '../components/timetable/TimetableImportPanel';
+import {
+  clearTimetableSource,
+  loadTimetableSource,
+  type TimetableSourceInfo,
+} from '../utils/timetableImport';
+import {
+  getTodayLocalIso,
+  loadSavedDailyAdjustments,
+  saveDailyAdjustmentsState,
+} from '../utils/classroomHubEngine';
 
 interface TimetableManagerProps {
   lang: Language;
@@ -121,12 +134,16 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
     | 'classGrid'
     | 'teacherGrid'
     | 'masterGrid'
+    | 'import'
     | 'timings'
     | 'smartBell'
     | 'rules'
     | 'setup'
     | 'adjustment'
   >('classGrid');
+  const [sourceInfo, setSourceInfo] = useState<TimetableSourceInfo | null>(() =>
+    loadTimetableSource()
+  );
 
   // Class, Teacher & Master Common Room grid filters
   const [selectedClass, setSelectedClass] = useState<string>(
@@ -189,10 +206,22 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
   const [quickLockTeacherId, setQuickLockTeacherId] = useState('');
   const [showAllConflicts, setShowAllConflicts] = useState(false);
 
-  // Daily Adjustment (Substitution) state
-  const [adjustmentDay, setAdjustmentDay] = useState<DayId>(() => getDefaultDayId(config.days));
-  const [absentIds, setAbsentIds] = useState<string[]>([]);
-  const [manualOverrides, setManualOverrides] = useState<Record<string, string | null>>({});
+  // Daily Adjustment (Substitution) state (persisted & synced with Smart Classroom Bell & Teacher Companion)
+  const [adjustmentDay, setAdjustmentDay] = useState<DayId>(() => {
+    const saved = loadSavedDailyAdjustments();
+    if (saved && saved.dateIso === getTodayLocalIso() && config.days.includes(saved.day)) {
+      return saved.day;
+    }
+    return getDefaultDayId(config.days);
+  });
+  const [absentIds, setAbsentIds] = useState<string[]>(() => {
+    const saved = loadSavedDailyAdjustments();
+    return saved && saved.dateIso === getTodayLocalIso() ? saved.absentIds : [];
+  });
+  const [manualOverrides, setManualOverrides] = useState<Record<string, string | null>>(() => {
+    const saved = loadSavedDailyAdjustments();
+    return saved && saved.dateIso === getTodayLocalIso() ? saved.manualOverrides : {};
+  });
 
   // Download / Export Timetable toolbar state
   const [exportMode, setExportMode] = useState<'classWise' | 'teacherWise' | 'masterConsolidated'>(
@@ -207,6 +236,30 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
   useEffect(() => {
     saveTimetableConfig(config);
   }, [config]);
+
+  // Keep TimetableManager & Daily Adjustment synced whenever a school timetable is uploaded/linked anywhere in the app
+  useEffect(() => {
+    const handleExternalImport = () => {
+      const nextCfg = loadSavedTimetableConfig();
+      const nextResult = loadSavedTimetableResult();
+      setConfig(nextCfg);
+      if (nextResult) {
+        setTimetable(nextResult);
+      }
+      setSourceInfo(loadTimetableSource());
+      setAbsentIds([]);
+      setManualOverrides({});
+      if (nextCfg.classes[0]) {
+        setSelectedClass(nextCfg.classes[0]);
+        setSetupClassTab(nextCfg.classes[0]);
+      }
+      if (nextCfg.teachers[0]) {
+        setSelectedTeacherId(nextCfg.teachers[0].id);
+      }
+    };
+    window.addEventListener('sahayata-timetable-imported', handleExternalImport);
+    return () => window.removeEventListener('sahayata-timetable-imported', handleExternalImport);
+  }, []);
 
   useEffect(() => {
     if (!config.classes.includes(selectedClass) && config.classes.length > 0) {
@@ -325,6 +378,8 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
   };
 
   const handleResetDemo = () => {
+    clearTimetableSource();
+    setSourceInfo(null);
     setConfig(DEFAULT_TIMETABLE_CONFIG);
     const generated = generateClashFreeTimetable(DEFAULT_TIMETABLE_CONFIG, 0);
     setSeed(0);
@@ -993,6 +1048,18 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
     [timetable, config.teachers, adjustmentDay, absentIds, manualOverrides]
   );
 
+  // Sync live Daily Adjustments (Substitutes) to Classroom Smart Panel & Teacher Smartphone Companion
+  useEffect(() => {
+    saveDailyAdjustmentsState({
+      dateIso: getTodayLocalIso(),
+      day: adjustmentDay,
+      absentIds,
+      manualOverrides,
+      adjustments,
+      updatedAt: new Date().toISOString(),
+    });
+  }, [adjustmentDay, absentIds, manualOverrides, adjustments]);
+
   const dayLabel = (id: DayId, full = false) => {
     const meta = ALL_DAYS.find((d) => d.id === id);
     if (!meta) return id;
@@ -1204,6 +1271,18 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setSubView('import')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer min-h-[44px] ${
+                subView === 'import'
+                  ? 'bg-indigo-800 text-white'
+                  : 'border border-indigo-300 bg-indigo-50 text-indigo-950 hover:bg-indigo-100'
+              }`}
+            >
+              <Upload className="w-4 h-4 shrink-0" />
+              <span>{isOr ? 'ସମୟସାରଣୀ ଅପଲୋଡ୍ / ଲିଙ୍କ୍' : 'Upload / Link Timetable'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => handleVerifyAndGenerate(seed + 1)}
               className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition-colors whitespace-nowrap cursor-pointer min-h-[44px] ${
                 liveValidation.isValid
@@ -1399,6 +1478,11 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
               id: 'masterGrid',
               label: isOr ? 'ମାଷ୍ଟର୍ ସମୟସାରଣୀ (କମନ୍ ରୁମ୍)' : 'Master Timetable',
               icon: LayoutGrid,
+            },
+            {
+              id: 'import',
+              label: isOr ? 'ଅପଲୋଡ୍ / ଲିଙ୍କ୍' : 'Upload / Link',
+              icon: Upload,
             },
             {
               id: 'timings',
@@ -5341,7 +5425,39 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
 
       {/* VIEW 5: DAILY ADJUSTMENT (SUBSTITUTION) MANAGER */}
       {subView === 'adjustment' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="space-y-4">
+          {/* Active Synced Timetable Source Strip for Adjustment Class */}
+          <div className="rounded-2xl border border-slate-200 bg-white px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Link2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                  {sourceInfo && sourceInfo.kind !== 'generated'
+                    ? isOr
+                      ? `ଆପଣଙ୍କ ସ୍କୁଲ୍ ସମୟସାରଣୀ ସହିତ ସିଙ୍କ୍: ${config.schoolName} (${sourceInfo.label})`
+                      : `Synced to Your School Timetable: ${config.schoolName} (${sourceInfo.label})`
+                    : isOr
+                    ? `ବର୍ତ୍ତମାନ ସକ୍ରିୟ ସମୟସାରଣୀ: ${config.schoolName}`
+                    : `Active Timetable Source: ${config.schoolName}`}
+                </p>
+                <p className="text-xs text-slate-600">
+                  {isOr
+                    ? `${config.teachers.length} ଶିକ୍ଷକ · ${config.classes.length} ଶ୍ରେଣୀ · ଆପଣଙ୍କ ପ୍ରକୃତ ସମୟସାରଣୀ ଅପଲୋଡ୍ କିମ୍ବା ଲିଙ୍କ୍ କଲେ ବିକଳ୍ପ ଶିକ୍ଷକ ତାଲିକା ସଠିକ୍ ଭାବେ କାମ କରିବ।`
+                    : `${config.teachers.length} teachers · ${config.classes.length} classes · Upload or link your school’s actual timetable so substitutions match real free periods.`}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSubView('import')}
+              className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-950 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
+            >
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+              <span>{isOr ? 'ସମୟସାରଣୀ ଅପଲୋଡ୍ / ଲିଙ୍କ୍' : 'Upload / Link Timetable'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Select Day + Absent Teachers Today */}
           <section className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-6 space-y-5">
             <div className="space-y-2">
@@ -5565,7 +5681,35 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
               </div>
             )}
           </section>
+          </div>
         </div>
+      )}
+
+      {/* VIEW 7: UPLOAD OR LINK EXISTING SCHOOL TIMETABLE */}
+      {subView === 'import' && (
+        <TimetableImportPanel
+          lang={lang}
+          currentConfig={config}
+          onSynced={({ config: nextCfg, timetable: nextTable, source, hasGridEntries }) => {
+            setConfig(nextCfg);
+            if (hasGridEntries) {
+              setTimetable(nextTable);
+            }
+            setSourceInfo(source);
+            setAbsentIds([]);
+            setManualOverrides({});
+            if (nextCfg.classes[0]) {
+              setSelectedClass(nextCfg.classes[0]);
+              setSetupClassTab(nextCfg.classes[0]);
+            }
+            if (nextCfg.teachers[0]) {
+              setSelectedTeacherId(nextCfg.teachers[0].id);
+            }
+          }}
+          onOpenTimetable={() => setSubView('classGrid')}
+          onOpenAdjustment={() => setSubView('adjustment')}
+          onOpenSmartBell={() => setSubView('smartBell')}
+        />
       )}
 
       {/* VIEW 8: AUTOMATED SMART BELL & BILINGUAL PA ANNOUNCEMENT SCHEDULER */}

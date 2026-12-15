@@ -16,6 +16,8 @@ import {
   Repeat,
   AlertTriangle,
   RotateCcw,
+  Zap,
+  MessagesSquare,
 } from 'lucide-react';
 import type { Language, ModuleId, UserOnboardingProfile, UserRoleId } from './types';
 import { TRANSLATIONS } from './i18n/translations';
@@ -38,9 +40,11 @@ import { Swasthya } from './modules/Swasthya';
 import { SmartRoutine } from './modules/SmartRoutine';
 import { TrafficAiHub } from './modules/TrafficAiHub';
 import { HelpdeskHub, type HelpdeskSubTab } from './modules/HelpdeskHub';
+import { EnergyConservationHub } from './modules/EnergyConservationHub';
+import { RegionalCommunityHub } from './modules/RegionalCommunityHub';
 import { OfflineBanner } from './components/OfflineBanner';
 import { HomeHeroCarousel } from './components/HomeHeroCarousel';
-import { VoiceCommandBar } from './components/VoiceCommandBar';
+import { VoiceAiAssistant } from './components/assistant/VoiceAiAssistant';
 import { RoleLandingScreen } from './components/RoleLandingScreen';
 import { BrandSplashScreen } from './components/BrandSplashScreen';
 import { AppBottomNav } from './components/AppBottomNav';
@@ -53,6 +57,8 @@ import { CareerOpportunityProvider } from './context/CareerOpportunityContext';
 import { CareerRealtimeToast } from './components/career/CareerRealtimeToast';
 import { CivicIssuesProvider } from './context/CivicIssuesContext';
 import { CivicStatusToast } from './components/civic/CivicStatusToast';
+import { ParentReasonPortal } from './components/attendance/ParentReasonPortal';
+import { PARENT_TOKEN_REGEX } from './utils/absenteeEcosystemClient';
 
 function isHelpdeskSubTab(id: string | null): id is HelpdeskSubTab {
   return (
@@ -69,6 +75,18 @@ function safeReadRequestedModule(): string | null {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
     return params.get('module');
+  } catch {
+    return null;
+  }
+}
+
+function safeReadParentReasonToken(): string | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('parent_reason');
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    return PARENT_TOKEN_REGEX.test(trimmed) ? trimmed : null;
   } catch {
     return null;
   }
@@ -178,6 +196,8 @@ function AppContent({
   const [activeModule, setActiveModule] = useState<ModuleId>(() => {
     const requested = safeReadRequestedModule();
     if (requested === 'routine') return 'routine';
+    if (requested === 'energy') return 'energy';
+    if (requested === 'regional') return 'regional';
     if (requested === 'helpdesk' || isHelpdeskSubTab(requested)) return 'helpdesk';
     return getDefaultModuleForRole(userProfile.role);
   });
@@ -201,8 +221,10 @@ function AppContent({
   }, [startNavTransition]);
 
   const navigateTo = useCallback(
-    (moduleId: ModuleId) => {
-      stopSpeaking();
+    (moduleId: ModuleId, options?: { preserveSpeech?: boolean }) => {
+      if (!options?.preserveSpeech) {
+        stopSpeaking();
+      }
       setMoreSheetOpen(false);
       startNavTransition(() => {
         if (isHelpdeskSubTab(moduleId)) {
@@ -261,6 +283,13 @@ function AppContent({
     icon: typeof Sprout;
     iconBg: string;
   }> = [
+    {
+      id: 'regional',
+      title: t.modules.regional.title,
+      subtitle: t.modules.regional.subtitle,
+      icon: MessagesSquare,
+      iconBg: 'bg-[#8B1E24] text-white shadow-rose-950/25',
+    },
     {
       id: 'helpdesk',
       title: t.modules.helpdesk.title,
@@ -330,6 +359,13 @@ function AppContent({
       subtitle: t.modules.routine.subtitle,
       icon: AlarmClock,
       iconBg: 'bg-violet-700 text-white shadow-violet-950/20',
+    },
+    {
+      id: 'energy',
+      title: t.modules.energy.title,
+      subtitle: t.modules.energy.subtitle,
+      icon: Zap,
+      iconBg: 'bg-amber-600 text-white shadow-amber-950/20',
     },
   ];
 
@@ -564,6 +600,10 @@ function AppContent({
           {activeModule === 'swasthya' && <Swasthya lang={lang} />}
           {activeModule === 'routine' && <SmartRoutine lang={lang} />}
           {activeModule === 'traffic' && <TrafficAiHub lang={lang} />}
+          {activeModule === 'energy' && <EnergyConservationHub lang={lang} />}
+          {activeModule === 'regional' && (
+            <RegionalCommunityHub lang={lang} onNavigateModule={navigateTo} />
+          )}
         </div>
       </main>
 
@@ -589,12 +629,13 @@ function AppContent({
         onResetProfile={onResetProfile}
       />
 
-      {/* Global Web Speech API Voice Command FAB (Positioned cleanly above Bottom Nav) */}
-      <VoiceCommandBar
+      {/* Global Multilingual Visual-Avatar Voice AI Assistant (Positioned cleanly above Bottom Nav) */}
+      <VoiceAiAssistant
         lang={lang}
         activeModule={activeModule}
         onNavigate={navigateTo}
         onChangeLang={setLang}
+        onOpenSmartBell={openSmartBellScheduler}
       />
 
       {/* Real-time Career & Opportunity Match Notification Toast */}
@@ -620,6 +661,9 @@ function AppContent({
 
 export default function App() {
   const [lang, setLang] = useState<Language>('en');
+  const [parentReasonToken, setParentReasonToken] = useState<string | null>(() =>
+    safeReadParentReasonToken()
+  );
   const [userProfile, setUserProfile] = useState<UserOnboardingProfile | null>(() =>
     loadOnboardingProfile()
   );
@@ -655,6 +699,30 @@ export default function App() {
     setEditingProfile(false);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, []);
+
+  const handleExitParentPortal = useCallback(() => {
+    setParentReasonToken(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('parent_reason');
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    } catch {
+      // ignore history errors in sandboxed iframes
+    }
+  }, []);
+
+  if (parentReasonToken) {
+    return (
+      <AppRootErrorBoundary lang={lang} onResetProfile={handleResetProfile}>
+        <ParentReasonPortal
+          token={parentReasonToken}
+          lang={lang}
+          onChangeLang={setLang}
+          onClose={handleExitParentPortal}
+        />
+      </AppRootErrorBoundary>
+    );
+  }
 
   // Mandatory onboarding gate: strictly restrict access until both a valid Role
   // (Farmer, Teacher, Student, or Citizen) and a unique User ID (email/mobile) exist.
