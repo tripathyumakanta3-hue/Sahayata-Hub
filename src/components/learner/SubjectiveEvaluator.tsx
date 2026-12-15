@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Language } from '../../types';
+import { loadExternalScript } from '../../utils/cdnScriptLoader';
 import { useFirebaseAuth } from '../../contexts/FirebaseAuthContext';
 import { useSharedClassRosters } from '../../contexts/SharedClassRosterContext';
 import { ClassRosterManager } from '../omr/ClassRosterManager';
@@ -198,16 +199,22 @@ async function readAndCompressAttachment(
 
   if (isHeic) {
     try {
-      const heic2anyModule = await import('heic2any');
-      const heic2any = heic2anyModule.default;
-      const converted = await heic2any({
-        blob: file,
-        toType: 'image/jpeg',
-        quality: 0.9,
-      });
-      workingBlob = Array.isArray(converted) ? converted[0] : converted;
-      displayName = file.name.replace(/\.(heic|heif)$/i, '.jpg');
-      convertedFromHeic = true;
+      const win = window as unknown as {
+        heic2any?: (opts: { blob: Blob; toType: string; quality: number }) => Promise<Blob | Blob[]>;
+      };
+      if (!win.heic2any) {
+        await loadExternalScript('https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js');
+      }
+      if (win.heic2any) {
+        const converted = await win.heic2any({
+          blob: file,
+          toType: 'image/jpeg',
+          quality: 0.9,
+        });
+        workingBlob = Array.isArray(converted) ? converted[0] : converted;
+        displayName = file.name.replace(/\.(heic|heif)$/i, '.jpg');
+        convertedFromHeic = true;
+      }
     } catch {
       workingBlob = file;
     }

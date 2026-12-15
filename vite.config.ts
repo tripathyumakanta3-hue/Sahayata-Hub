@@ -20,7 +20,6 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
           'splash-screen.png',
           'sounds/*.wav',
-          'models/*',
         ],
         manifest: {
           id: '/',
@@ -118,10 +117,10 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /\/models\/.*$/i,
+              urlPattern: /^https:\/\/cdn\.jsdelivr\.net\/npm\/@vladmandic\/face-api@.*\/model\/.*$/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'sahayata-smart-gate-models-v1',
+                cacheName: 'sahayata-smart-gate-models-v2',
                 expiration: {
                   maxEntries: 20,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
@@ -178,6 +177,9 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+    },
+    build: {
+      sourcemap: false,
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

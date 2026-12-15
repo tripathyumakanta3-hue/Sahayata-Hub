@@ -229,21 +229,77 @@ export async function exportMdmBillToPdf({
   };
 
   try {
-    const html2pdfMod = (await import('html2pdf.js')) as unknown as {
-      default?: unknown;
-    };
-    const first = html2pdfMod.default ?? html2pdfMod;
-    const html2pdfFn = (
-      typeof first === 'function'
-        ? first
-        : (first as { default?: unknown })?.default
-    ) as typeof import('html2pdf.js').default | undefined;
+    const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+      import('html2canvas-pro'),
+      import('jspdf'),
+    ]);
 
-    if (typeof html2pdfFn !== 'function') {
-      throw new Error('html2pdf.js factory function could not be resolved.');
+    const canvas = await html2canvas(element, {
+      scale: 2,
+      useCORS: true,
+      allowTaint: false,
+      backgroundColor: '#ffffff',
+      logging: false,
+      windowWidth: 794,
+      scrollX: 0,
+      scrollY: 0,
+      onclone: options.html2canvas.onclone,
+    });
+
+    const pdf = new jsPDF({
+      unit: 'mm',
+      format: 'a4',
+      orientation: 'portrait',
+      compress: true,
+    });
+
+    const marginMm = 10;
+    const pageWidthMm = 210;
+    const pageHeightMm = 297;
+    const contentWidthMm = pageWidthMm - marginMm * 2; // 190mm
+    const contentHeightMm = pageHeightMm - marginMm * 2; // 277mm
+
+    const imgWidthPx = canvas.width;
+    const imgHeightPx = canvas.height;
+    const pageSliceHeightPx = Math.floor((imgWidthPx * contentHeightMm) / contentWidthMm);
+
+    let offsetY = 0;
+    let pageIndex = 0;
+    while (offsetY < imgHeightPx) {
+      const sliceHeightPx = Math.min(pageSliceHeightPx, imgHeightPx - offsetY);
+      const pageCanvas = document.createElement('canvas');
+      pageCanvas.width = imgWidthPx;
+      pageCanvas.height = sliceHeightPx;
+      const pageCtx = pageCanvas.getContext('2d');
+      if (pageCtx) {
+        pageCtx.fillStyle = '#ffffff';
+        pageCtx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+        pageCtx.drawImage(
+          canvas,
+          0,
+          offsetY,
+          imgWidthPx,
+          sliceHeightPx,
+          0,
+          0,
+          imgWidthPx,
+          sliceHeightPx
+        );
+      }
+
+      const sliceDataUrl = pageCanvas.toDataURL('image/jpeg', 0.95);
+      const renderedHeightMm = (sliceHeightPx * contentWidthMm) / imgWidthPx;
+
+      if (pageIndex > 0) {
+        pdf.addPage('a4', 'portrait');
+      }
+      pdf.addImage(sliceDataUrl, 'JPEG', marginMm, marginMm, contentWidthMm, renderedHeightMm);
+
+      offsetY += sliceHeightPx;
+      pageIndex += 1;
     }
 
-    await html2pdfFn().set(options).from(element).save();
+    pdf.save(safeFilename);
     onStatusChange?.('done');
 
     if (openPrintDialog && typeof window !== 'undefined' && typeof window.print === 'function') {
@@ -253,7 +309,7 @@ export async function exportMdmBillToPdf({
       }, 280);
     }
   } catch (err) {
-    console.error('[MDM PDF Export] Failed to generate PDF via html2pdf.js:', err);
+    console.warn('[MDM PDF Export] Failed to generate PDF via html2canvas-pro + jsPDF:', err);
     onStatusChange?.('error');
     // Still open the print dialog as an immediate fallback so teacher is never blocked
     if (openPrintDialog && typeof window !== 'undefined' && typeof window.print === 'function') {

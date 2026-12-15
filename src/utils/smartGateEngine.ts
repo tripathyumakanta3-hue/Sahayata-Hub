@@ -7,13 +7,17 @@ import {
   type MdmSectionId,
 } from './mdmEngine';
 import type { AttendanceDailyRecord } from '../types';
+import { loadExternalScript } from './cdnScriptLoader';
 
 /* -------------------------------------------------------------------------- */
 /* TYPES & CONSTANTS                                                          */
 /* -------------------------------------------------------------------------- */
 
 export const MAX_DEMO_STUDENTS = 10;
-export const SMART_GATE_MODEL_BASE_URL = '/models';
+export const SMART_GATE_MODEL_BASE_URL =
+  'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model';
+const FACE_API_CDN_URL =
+  'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js';
 export const SMART_GATE_MATCH_THRESHOLD = 0.54;
 export const MDM_UPDATED_EVENT = 'sahayata-mdm-updated';
 export const SMART_GATE_UPDATED_EVENT = 'sahayata-smart-gate-updated';
@@ -657,7 +661,41 @@ export function computeTodaySmartGateMdmPreview(
 /* OFFLINE FACE RECOGNITION ENGINE (@vladmandic/face-api)                     */
 /* -------------------------------------------------------------------------- */
 
-type FaceApiModule = typeof import('@vladmandic/face-api');
+interface FaceApiNet {
+  isLoaded: boolean;
+  loadFromUri: (uri: string) => Promise<void>;
+}
+
+interface FaceApiDetectionItem {
+  detection: { box: { x: number; y: number; width: number; height: number } };
+  descriptor: Float32Array;
+}
+
+interface FaceApiModule {
+  nets: {
+    tinyFaceDetector: FaceApiNet;
+    faceLandmark68TinyNet: FaceApiNet;
+    faceRecognitionNet: FaceApiNet;
+  };
+  TinyFaceDetectorOptions: new (opts?: { inputSize?: number; scoreThreshold?: number }) => unknown;
+  detectSingleFace: (
+    input: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement,
+    options?: unknown
+  ) => {
+    withFaceLandmarks: (useTinyModel?: boolean) => {
+      withFaceDescriptor: () => Promise<FaceApiDetectionItem | undefined>;
+    };
+  };
+  detectAllFaces: (
+    input: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement,
+    options?: unknown
+  ) => {
+    withFaceLandmarks: (useTinyModel?: boolean) => {
+      withFaceDescriptors: () => Promise<FaceApiDetectionItem[]>;
+    };
+  };
+  euclideanDistance: (arr1: Float32Array | number[], arr2: Float32Array | number[]) => number;
+}
 
 let faceApiInstance: FaceApiModule | null = null;
 let modelLoadPromise: Promise<FaceApiModule> | null = null;
@@ -678,7 +716,14 @@ export async function loadSmartGateModels(): Promise<FaceApiModule> {
   if (modelLoadPromise) return modelLoadPromise;
 
   modelLoadPromise = (async () => {
-    const faceapi = await import('@vladmandic/face-api');
+    const win = window as unknown as { faceapi?: FaceApiModule };
+    if (!win.faceapi) {
+      await loadExternalScript(FACE_API_CDN_URL);
+    }
+    const faceapi = win.faceapi;
+    if (!faceapi) {
+      throw new Error('face-api runtime did not initialize from CDN.');
+    }
     await Promise.all([
       faceapi.nets.tinyFaceDetector.loadFromUri(SMART_GATE_MODEL_BASE_URL),
       faceapi.nets.faceLandmark68TinyNet.loadFromUri(SMART_GATE_MODEL_BASE_URL),

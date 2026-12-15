@@ -5,6 +5,7 @@ import {
   type TimetableConfig,
 } from './timetableEngine';
 import { getActiveWorkingDayId } from './classroomHubEngine';
+import { loadExternalScript } from './cdnScriptLoader';
 
 /* -------------------------------------------------------------------------- */
 /* TYPES & CONSTANTS                                                          */
@@ -432,15 +433,34 @@ export function isPersonDetectorLoaded(): boolean {
   return cocoModelInstance !== null;
 }
 
+const TFJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js';
+const COCO_SSD_CDN_URL =
+  'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js';
+
+interface WindowWithTfCoco extends Window {
+  tf?: { ready: () => Promise<void> };
+  cocoSsd?: { load: (config?: { base?: string }) => Promise<CocoSsdModelLike> };
+}
+
 export async function loadPersonDetectorModel(): Promise<CocoSsdModelLike> {
   if (cocoModelInstance) return cocoModelInstance;
   if (cocoLoadPromise) return cocoLoadPromise;
 
   cocoLoadPromise = (async () => {
-    const tf = await import('@tensorflow/tfjs');
-    await tf.ready();
-    const cocoSsd = await import('@tensorflow-models/coco-ssd');
-    const model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+    const win = window as unknown as WindowWithTfCoco;
+    if (!win.tf) {
+      await loadExternalScript(TFJS_CDN_URL);
+    }
+    if (win.tf?.ready) {
+      await win.tf.ready();
+    }
+    if (!win.cocoSsd) {
+      await loadExternalScript(COCO_SSD_CDN_URL);
+    }
+    if (!win.cocoSsd) {
+      throw new Error('coco-ssd runtime did not initialize from CDN.');
+    }
+    const model = await win.cocoSsd.load({ base: 'lite_mobilenet_v2' });
     cocoModelInstance = model;
     return model;
   })().catch((err) => {
