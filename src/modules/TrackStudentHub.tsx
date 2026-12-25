@@ -3,14 +3,12 @@ import {
   BarChart3,
   ClipboardCheck,
   Database,
-  ScanFace,
   Send,
   UserCheck,
   Users,
 } from 'lucide-react';
 import type { Language } from '../types';
 import { useSharedClassRosters } from '../contexts/SharedClassRosterContext';
-import type { UnifiedAttendanceMode } from './SmartGateAttendance';
 import { AiProgressAnalyticsHub } from './AiProgressAnalyticsHub';
 import { DailyHomeworkHub } from './DailyHomeworkHub';
 import { ParentAlertMessagingHub } from './ParentAlertMessagingHub';
@@ -27,14 +25,12 @@ interface TrackStudentHubProps {
   lang: Language;
   initialSection?: TrackStudentSectionId;
   onJumpToOmr?: () => void;
-  onOpenSmartAttendance?: (mode?: UnifiedAttendanceMode) => void;
 }
 
 export function TrackStudentHub({
   lang,
   initialSection = 'analytics',
   onJumpToOmr,
-  onOpenSmartAttendance,
 }: TrackStudentHubProps) {
   const isOr = lang === 'or';
   const { rosters, activeClassId, setActiveClassId, updateRosters, totalStudentsCount } =
@@ -112,16 +108,6 @@ export function TrackStudentHub({
               {rosters.length} {isOr ? 'ଶ୍ରେଣୀ' : 'Classes'} · {totalStudentsCount}{' '}
               {isOr ? 'ଛାତ୍ର' : 'Students'}
             </span>
-            {onOpenSmartAttendance && (
-              <button
-                type="button"
-                onClick={() => onOpenSmartAttendance('gate')}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-3 py-1.5 text-xs font-bold cursor-pointer min-h-[36px]"
-              >
-                <ScanFace className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                <span>{isOr ? 'ସ୍ମାର୍ଟ ଉପସ୍ଥାନ ଖୋଲନ୍ତୁ' : 'Open Smart Attendance'}</span>
-              </button>
-            )}
           </div>
         </div>
 
@@ -141,11 +127,7 @@ export function TrackStudentHub({
       {activeSection === 'analytics' && (
         <AiProgressAnalyticsHub
           lang={lang}
-          onJumpToAttendanceScanner={() => {
-            if (onOpenSmartAttendance) {
-              onOpenSmartAttendance('ocr');
-            }
-          }}
+          onJumpToAttendanceScanner={() => {}}
           onJumpToHomeworkHub={() => setActiveSection('homework')}
           onSendParentAlert={(studentId) => {
             setAlertTargetStudentId(studentId);

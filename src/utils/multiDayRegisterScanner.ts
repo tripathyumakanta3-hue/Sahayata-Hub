@@ -656,12 +656,12 @@ export function openPrintableMultiDayRegisterSheet(params: {
 </head>
 <body>
   <div class="no-print" style="padding:10px 14px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
-    <span>Sahayata Hub ${templateDays}-Day Master Attendance Sheet · Fill box dark for Absent, diagonal slash for Late, leave blank for Present</span>
+    <span>School Sahayak ${templateDays}-Day Master Attendance Sheet · Fill box dark for Absent, diagonal slash for Late, leave blank for Present</span>
     <button onclick="window.print()" style="background:#059669;color:#fff;border:none;padding:7px 14px;border-radius:8px;font-weight:700;cursor:pointer;">Print A4 Landscape</button>
   </div>
   <div class="frame">
     <div class="fid tl"></div><div class="fid tr"></div><div class="fid bl"></div><div class="fid br"></div>
-    <h2 style="margin:0 0 3px 0;font-size:15px;">SAHAYATA HUB · ${templateDays}-DAY MASTER ATTENDANCE REGISTER (${escapeHtml(
+    <h2 style="margin:0 0 3px 0;font-size:15px;">SAHAYATA SMART SCHOOL · ${templateDays}-DAY MASTER ATTENDANCE REGISTER (${escapeHtml(
       formatClassSectionLabel(roster)
     )})</h2>
     <p style="margin:0 0 8px 0;font-size:11px;color:#475569;">Period: ${escapeHtml(

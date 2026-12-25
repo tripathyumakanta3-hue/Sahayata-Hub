@@ -682,14 +682,13 @@ async function readLibraryResources(): Promise<DigitalLibraryResource[]> {
   try {
     const raw = await fs.readFile(LIBRARY_FILE, 'utf8');
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
+    if (Array.isArray(parsed)) {
       return parsed as DigitalLibraryResource[];
     }
   } catch {
-    // Seed initial pre-populated chapters on first access
+    // No resources uploaded yet — return clean empty list
   }
-  await writeLibraryResources(PRELOADED_SAMPLE_RESOURCES);
-  return [...PRELOADED_SAMPLE_RESOURCES];
+  return [];
 }
 
 async function writeLibraryResources(items: DigitalLibraryResource[]): Promise<void> {

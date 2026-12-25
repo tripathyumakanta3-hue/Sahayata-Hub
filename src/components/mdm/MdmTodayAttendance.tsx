@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   ChevronLeft,
@@ -9,18 +9,12 @@ import {
   Wheat,
   FileText,
   AlertCircle,
-  ScanFace,
-  CheckCircle2,
+  X,
+  ClipboardCheck,
+  Save,
+  Settings2,
 } from 'lucide-react';
 import type { Language } from '../../types';
-import {
-  MDM_UPDATED_EVENT,
-  SMART_GATE_UPDATED_EVENT,
-  getAttendanceSyncSourceLabel,
-  loadSmartGateMdmSyncMeta,
-  resetTodaySmartGateDemo,
-  type SmartGateMdmSyncMeta,
-} from '../../utils/smartGateEngine';
 import {
   DAY_NAMES_FULL_EN,
   DAY_NAMES_FULL_OR,
@@ -28,13 +22,26 @@ import {
   LADDOO_INGREDIENT_SPECS,
   MONTH_NAMES_EN,
   MONTH_NAMES_OR,
-  getEnabledSections,
+  getConfiguredMdmSections,
   getMenuForDayOfWeek,
   getTotalEnrolment,
   type MdmFullComputation,
   type MdmSectionId,
   type MdmStoreState,
 } from '../../utils/mdmEngine';
+
+function getSectionHeading(secId: MdmSectionId, isOr: boolean): string {
+  switch (secId) {
+    case 'balVatika':
+      return isOr ? 'ବାଲ୍‌ବାଟିକା (Balvatika)' : 'Balvatika';
+    case 'primary':
+      return isOr ? 'ପ୍ରାଥମିକ (ଶ୍ରେଣୀ ୧–୫)' : 'Primary (Classes 1–5)';
+    case 'upperPrimary':
+      return isOr ? 'ଉଚ୍ଚ ପ୍ରାଥମିକ (ଶ୍ରେଣୀ ୬–୮)' : 'Upper Primary (Classes 6–8)';
+    case 'secondary':
+      return isOr ? 'ମାଧ୍ୟମିକ (ଶ୍ରେଣୀ ୯–୧୦)' : 'Secondary (Classes 9–10)';
+  }
+}
 
 interface MdmTodayAttendanceProps {
   lang: Language;
@@ -43,9 +50,13 @@ interface MdmTodayAttendanceProps {
   selectedDate: string;
   onSelectDate: (isoDate: string) => void;
   onAttendanceChange: (date: string, sec: MdmSectionId, val: number) => void;
+  onBatchAttendanceChange?: (date: string, drafts: Partial<Record<MdmSectionId, number>>) => void;
+  onResetDateAttendance?: (date: string) => void;
   onToggleHoliday: (date: string) => void;
+  onOpenSetup?: () => void;
+  onOpenPrimarySchoolSetup?: () => void;
+  openModalTrigger?: number;
   onNavigateView: (view: 'daily' | 'laddooStock' | 'mdcfBill') => void;
-  onOpenSmartGate?: () => void;
 }
 
 function getTodayLocalIso(): string {
@@ -64,6 +75,13 @@ function shiftIsoDate(isoDate: string, deltaDays: number): string {
   ).padStart(2, '0')}`;
 }
 
+function getGridColsClass(count: number): string {
+  if (count <= 1) return 'grid-cols-1 max-w-md';
+  if (count === 2) return 'grid-cols-1 sm:grid-cols-2';
+  if (count === 3) return 'grid-cols-1 md:grid-cols-3';
+  return 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4';
+}
+
 export function MdmTodayAttendance({
   lang,
   state,
@@ -71,36 +89,28 @@ export function MdmTodayAttendance({
   selectedDate,
   onSelectDate,
   onAttendanceChange,
+  onBatchAttendanceChange,
+  onResetDateAttendance,
   onToggleHoliday,
+  onOpenSetup,
+  onOpenPrimarySchoolSetup,
+  openModalTrigger,
   onNavigateView,
-  onOpenSmartGate,
 }: MdmTodayAttendanceProps) {
   const isOr = lang === 'or';
-  const enabledSections = getEnabledSections(state);
   const todayIso = getTodayLocalIso();
-  const [gateSyncMeta, setGateSyncMeta] = useState<SmartGateMdmSyncMeta | null>(() =>
-    loadSmartGateMdmSyncMeta()
-  );
 
-  useEffect(() => {
-    const refresh = () => setGateSyncMeta(loadSmartGateMdmSyncMeta());
-    window.addEventListener(MDM_UPDATED_EVENT, refresh);
-    window.addEventListener(SMART_GATE_UPDATED_EVENT, refresh);
-    return () => {
-      window.removeEventListener(MDM_UPDATED_EVENT, refresh);
-      window.removeEventListener(SMART_GATE_UPDATED_EVENT, refresh);
-    };
-  }, []);
+  // Strictly display and compute ONLY MDM-eligible sections configured in primary School Setup
+  const activeSections = useMemo(() => getConfiguredMdmSections(state), [state]);
 
-  const isGateSyncedForSelectedDate = Boolean(
-    gateSyncMeta && gateSyncMeta.active && gateSyncMeta.dateIso === (state.days[0] ? selectedDate : todayIso)
-  );
+  const [attendanceModalOpen, setAttendanceModalOpen] = useState(false);
+  const [modalDraftStrings, setModalDraftStrings] = useState<Partial<Record<MdmSectionId, string>>>({});
+  const prevSelectedDateRef = useRef<string>(selectedDate);
+  const lastOpenTriggerRef = useRef<number>(openModalTrigger ?? 0);
 
-  // Locate the selected day row inside active month days; fall back gracefully to day 1
-  const dayIndex = Math.max(
-    0,
-    state.days.findIndex((d) => d.date === selectedDate)
-  );
+  // Locate selected day row inside active month days
+  const foundDayIdx = state.days.findIndex((d) => d.date === selectedDate);
+  const dayIndex = foundDayIdx >= 0 ? foundDayIdx : 0;
   const dayRow = state.days[dayIndex] || state.days[0];
   const activeIso = dayRow?.date || selectedDate;
   const dow = dayRow?.dayOfWeek ?? new Date().getDay();
@@ -115,30 +125,118 @@ export function MdmTodayAttendance({
     : MONTH_NAMES_EN[(mNum || 1) - 1];
   const formattedHeadingDate = isOr
     ? `${fullDayName}, ${dNum} ${fullMonthName} ${yNum}`
-    : `${fullDayName}, ${fullMonthName} ${dNum}, ${yNum}`;
+    : `${fullDayName}, ${MONTH_NAMES_EN[(mNum || 1) - 1]} ${dNum}, ${yNum}`;
 
   const isViewingActualToday = activeIso === todayIso;
 
-  // Per-enabled-section computed breakdown for the selected day
-  const sectionBreakdowns = enabledSections.map((sec) => {
-    const computedDay = computed.bySection[sec.id].dailyRows[dayIndex];
-    const enrolled = getTotalEnrolment(state.enrolment[sec.id]);
-    const norm = state.sectionNorms[sec.id];
-    return {
-      meta: sec,
-      enrolled,
-      norm,
-      day: computedDay,
-    };
-  });
+  // Per-section live computed breakdown derived directly from state & computed (zero stale shadowing flags)
+  const sectionBreakdowns = useMemo(
+    () =>
+      activeSections.map((sec) => {
+        const computedDay = computed.bySection[sec.id].dailyRows[dayIndex];
+        const enrolled = getTotalEnrolment(state.enrolment[sec.id]);
+        const rawPresent = isHoliday ? 0 : Math.max(0, Math.floor(dayRow?.attendance?.[sec.id] ?? 0));
+        return {
+          meta: sec,
+          enrolled,
+          present: rawPresent,
+          day: computedDay,
+        };
+      }),
+    [activeSections, computed, dayIndex, state.enrolment, dayRow, isHoliday]
+  );
 
-  // Live grand totals for today across enabled sections
+  // When the selected date changes, automatically reset attendance to 0 for the newly selected date
+  useEffect(() => {
+    if (prevSelectedDateRef.current === activeIso) return;
+    prevSelectedDateRef.current = activeIso;
+    const zeroDrafts: Partial<Record<MdmSectionId, string>> = {};
+    for (const sec of activeSections) {
+      zeroDrafts[sec.id] = '0';
+    }
+    setModalDraftStrings(zeroDrafts);
+    onResetDateAttendance?.(activeIso);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeIso]);
+
+  // Keep modal draft inputs initialized directly from authoritative state whenever modal opens
+  useEffect(() => {
+    if (!attendanceModalOpen) return;
+    const nextDrafts: Partial<Record<MdmSectionId, string>> = {};
+    for (const sec of activeSections) {
+      const currentVal = isHoliday ? 0 : Math.max(0, Math.floor(dayRow?.attendance?.[sec.id] ?? 0));
+      nextDrafts[sec.id] = String(currentVal);
+    }
+    setModalDraftStrings(nextDrafts);
+  }, [attendanceModalOpen, activeIso, isHoliday, activeSections, dayRow]);
+
+  const handleToggleHolidaySwitch = () => {
+    if (isSunday) return;
+    const turningOn = !isHoliday;
+    if (turningOn) {
+      const zeroDrafts: Partial<Record<MdmSectionId, string>> = {};
+      for (const sec of activeSections) {
+        zeroDrafts[sec.id] = '0';
+      }
+      setModalDraftStrings(zeroDrafts);
+    }
+    onToggleHoliday(activeIso);
+  };
+
+  const openAttendanceModal = () => {
+    const nextDrafts: Partial<Record<MdmSectionId, string>> = {};
+    for (const sec of activeSections) {
+      const currentVal = isHoliday ? 0 : Math.max(0, Math.floor(dayRow?.attendance?.[sec.id] ?? 0));
+      nextDrafts[sec.id] = String(currentVal);
+    }
+    setModalDraftStrings(nextDrafts);
+    setAttendanceModalOpen(true);
+  };
+
+  // Directly open the sub-total entry pop-up when the user clicks the "Today's Attendance" sub-tab
+  useEffect(() => {
+    if (!openModalTrigger || openModalTrigger === lastOpenTriggerRef.current) return;
+    lastOpenTriggerRef.current = openModalTrigger;
+    openAttendanceModal();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openModalTrigger]);
+
+  const handleSaveModalAttendance = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isHoliday || activeSections.length === 0) return;
+
+    const numericDrafts: Partial<Record<MdmSectionId, number>> = {};
+    for (const sec of activeSections) {
+      const raw = modalDraftStrings[sec.id] ?? '';
+      const parsed = parseInt(raw, 10);
+      numericDrafts[sec.id] = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+    }
+
+    if (onBatchAttendanceChange) {
+      onBatchAttendanceChange(activeIso, numericDrafts);
+    } else {
+      for (const sec of activeSections) {
+        onAttendanceChange(activeIso, sec.id, numericDrafts[sec.id] ?? 0);
+      }
+    }
+    setAttendanceModalOpen(false);
+  };
+
+  // Live grand totals strictly summed across active MDM sections (no percentage indicators)
+  const grandTotalPresent = sectionBreakdowns.reduce((sum, item) => sum + item.present, 0);
+  const grandTotalEnrolled = sectionBreakdowns.reduce((sum, item) => sum + item.enrolled, 0);
+
+  const modalLiveTotal = isHoliday
+    ? 0
+    : activeSections.reduce((sum, sec) => {
+        const parsed = parseInt(modalDraftStrings[sec.id] ?? '', 10);
+        return sum + (Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0);
+      }, 0);
+
   const totals = sectionBreakdowns.reduce(
     (acc, item) => {
       const d = item.day;
-      if (!d) return acc;
-      acc.present += d.present;
-      acc.enrolled += item.enrolled;
+      if (!d || isHoliday) return acc;
       acc.riceKg += d.riceKg;
       acc.dalKg += d.dalKg;
       acc.dalCost += d.dalCost;
@@ -159,8 +257,6 @@ export function MdmTodayAttendance({
       return acc;
     },
     {
-      present: 0,
-      enrolled: 0,
       riceKg: 0,
       dalKg: 0,
       dalCost: 0,
@@ -187,106 +283,49 @@ export function MdmTodayAttendance({
       ? state.rates.laddooIngredientPerPiece / DEFAULT_UNIT_RATES.laddooIngredientPerPiece
       : 1;
 
-  return (
-    <div className="space-y-6">
-      {/* SMART GATE PHOTO ATTENDANCE LIVE SYNC BAR */}
-      {isViewingActualToday && (isGateSyncedForSelectedDate || onOpenSmartGate) && (
-        <section
-          className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-            isGateSyncedForSelectedDate
-              ? 'border-emerald-300 bg-emerald-50/90 text-emerald-950'
-              : 'border-slate-200 bg-slate-50 text-slate-900'
-          }`}
-        >
-          <div className="flex items-start gap-3">
-            <div
-              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                isGateSyncedForSelectedDate
-                  ? 'bg-emerald-700 text-white'
-                  : 'bg-teal-700 text-white'
-              }`}
+  // Empty state if school only has Higher Secondary (Classes 11-12) configured in School Setup
+  if (activeSections.length === 0) {
+    return (
+      <section className="rounded-2xl border border-slate-200 bg-white p-8 text-center space-y-4">
+        <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center">
+          <AlertCircle className="w-6 h-6" />
+        </div>
+        <div className="space-y-1 max-w-md mx-auto">
+          <h3 className="text-base sm:text-lg font-extrabold text-slate-950">
+            {isOr
+              ? 'MDM ପାଇଁ କୌଣସି ସକ୍ରିୟ ବିଭାଗ ନାହିଁ'
+              : 'No MDM-Eligible Sections Active'}
+          </h3>
+          <p className="text-xs sm:text-sm text-slate-600">
+            {isOr
+              ? 'ମଧ୍ୟାହ୍ନ ଭୋଜନ (PM POSHAN) କେବଳ ବାଲ୍‌ବାଟିକା ରୁ ଶ୍ରେଣୀ ୧୦ ପର୍ଯ୍ୟନ୍ତ ପ୍ରଯୁଜ୍ୟ। ମୁଖ୍ୟ "ସ୍କୁଲ୍ ସେଟଅପ୍" ରେ ବିଭାଗ ଯୋଡ଼ନ୍ତୁ।'
+              : 'PM POSHAN / MDM applies to Balvatika through Class 10 only. Configure applicable sections in primary School Setup to begin attendance and meal calculations.'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {onOpenPrimarySchoolSetup && (
+            <button
+              type="button"
+              onClick={onOpenPrimarySchoolSetup}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-5 py-2.5 text-sm font-bold cursor-pointer"
             >
-              <ScanFace className="w-5 h-5" />
-            </div>
-            <div className="space-y-0.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <h4 className="text-sm font-extrabold">
-                  {isGateSyncedForSelectedDate && gateSyncMeta
-                    ? isOr
-                      ? `ସ୍ମାର୍ଟ ଉପସ୍ଥାନ (${getAttendanceSyncSourceLabel(gateSyncMeta.source, true)}) ରୁ ସିଙ୍କ୍ ହୋଇଛି`
-                      : `Live Synced via ${getAttendanceSyncSourceLabel(gateSyncMeta.source, false)}`
-                    : isOr
-                    ? 'ସ୍ମାର୍ଟ ଉପସ୍ଥାନ ଓ MDM ସିଙ୍କ୍ (ଅଫଲାଇନ୍)'
-                    : 'Smart Attendance & MDM Sync (Offline Auto-Sync)'}
-                </h4>
-                {isGateSyncedForSelectedDate && gateSyncMeta && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-700 text-white px-2.5 py-0.5 text-[11px] font-bold">
-                    <CheckCircle2 className="w-3 h-3" />
-                    {gateSyncMeta.totalPresent} {isOr ? 'ଉପସ୍ଥିତ' : 'Verified'} ·{' '}
-                    {gateSyncMeta.lastSyncedAt}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-700">
-                {isGateSyncedForSelectedDate && gateSyncMeta
-                  ? isOr
-                    ? `ପ୍ରାଥମିକ (BV + I–V): ${
-                        gateSyncMeta.bySection.balVatika + gateSyncMeta.bySection.primary
-                      } | ଉଚ୍ଚ ପ୍ରାଥମିକ (VI–X): ${
-                        gateSyncMeta.bySection.upperPrimary + gateSyncMeta.bySection.secondary
-                      } — ଚାଉଳ, ଡାଲି ଓ ରୋଷେଇ ଖର୍ଚ୍ଚ ସ୍ୱୟଂ-ଅପଡେଟ୍ ହୋଇଛି।`
-                    : `Primary (BV + I–V): ${
-                        gateSyncMeta.bySection.balVatika + gateSyncMeta.bySection.primary
-                      } · Upper Primary (VI–X): ${
-                        gateSyncMeta.bySection.upperPrimary + gateSyncMeta.bySection.secondary
-                      } — daily rice, pulses, and cooking cost updated automatically.`
-                  : isOr
-                  ? 'ସ୍ମାର୍ଟ ଗେଟ୍ ଫଟୋ ସ୍କାନ୍, ମାନୁଆଲ୍ ଉପସ୍ଥାନ କିମ୍ବା ଖାତା OCR ସ୍କାନ୍ ବ୍ୟବହାର କରି ଆଜିର ଉପସ୍ଥାନ ସ୍ୱୟଂଚାଳିତ ଭରନ୍ତୁ।'
-                  : 'Use Smart Gate Photo Scan, Manual Roll Call, or Register OCR Scan to auto-populate today’s Primary & Upper Primary attendance.'}
-              </p>
-            </div>
-          </div>
+              <Settings2 className="w-4 h-4" />
+              <span>{isOr ? 'ସ୍କୁଲ୍ ସେଟଅପ୍ ଖୋଲନ୍ତୁ' : 'Open School Setup'}</span>
+            </button>
+          )}
+        </div>
+      </section>
+    );
+  }
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {isGateSyncedForSelectedDate && (
-              <button
-                type="button"
-                onClick={() => {
-                  resetTodaySmartGateDemo(todayIso);
-                  setGateSyncMeta(loadSmartGateMdmSyncMeta());
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 px-3 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>{isOr ? 'ଡେମୋ ରିସେଟ୍' : 'Reset Demo'}</span>
-              </button>
-            )}
-            {onOpenSmartGate && (
-              <button
-                type="button"
-                onClick={onOpenSmartGate}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
-              >
-                <ScanFace className="w-4 h-4" />
-                <span>
-                  {isOr ? 'ସ୍ମାର୍ଟ ଉପସ୍ଥାନ ଖୋଲନ୍ତୁ' : 'Open Smart Attendance'}
-                </span>
-              </button>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* Date Banner, Day Name, Date Picker & Holiday Toggle */}
+  return (
+    <div className="space-y-5">
+      {/* Date Banner, Holiday Toggle & Streamlined Attendance Pop-Up Trigger */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 pb-4">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-bold uppercase tracking-wider text-emerald-800">
-              <span>
-                {isOr
-                  ? 'ସୋପାନ ୨ · ଆଜିର ଉପସ୍ଥାନ ଓ ସ୍ୱୟଂ-ହିସାବ'
-                  : "Step 2 of 2 · Today's Attendance & Auto-Calculation"}
-              </span>
+              <span>{isOr ? 'ଆଜିର ଉପସ୍ଥାନ ଓ ସ୍ୱୟଂ-ହିସାବ' : "Today's Attendance & Auto-Calculation"}</span>
               {isViewingActualToday && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -305,7 +344,7 @@ export function MdmTodayAttendance({
             </p>
           </div>
 
-          {/* Date Picker & Prev / Today / Next Controls */}
+          {/* Date Controls, Holiday Switch & Entry Pop-Up Button */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -349,121 +388,165 @@ export function MdmTodayAttendance({
               </button>
             )}
 
-            {!isSunday && (
-              <label className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-800 cursor-pointer min-h-[44px] whitespace-nowrap">
-                <input
-                  type="checkbox"
-                  checked={isHoliday}
-                  onChange={() => onToggleHoliday(activeIso)}
-                  className="w-4 h-4 accent-slate-800 cursor-pointer"
+            {/* Holiday Toggle Switch */}
+            <div
+              className={`inline-flex items-center gap-2.5 rounded-xl border px-3.5 py-2 min-h-[44px] whitespace-nowrap transition-colors ${
+                isHoliday
+                  ? 'border-amber-400 bg-amber-50 text-amber-950'
+                  : 'border-slate-300 bg-slate-50 text-slate-800'
+              }`}
+            >
+              <span className="text-xs sm:text-sm font-bold">
+                {isSunday ? (isOr ? 'ରବିବାର (ଛୁଟି)' : 'Sunday (Holiday)') : isOr ? 'ଛୁଟି ଦିନ' : 'Holiday'}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isHoliday}
+                aria-label={isOr ? 'ଛୁଟି ଦିନ ଟୋଗଲ୍' : 'Toggle Holiday mode'}
+                disabled={isSunday}
+                onClick={handleToggleHolidaySwitch}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-1 ${
+                  isSunday ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+                } ${isHoliday ? 'bg-amber-600' : 'bg-slate-300'}`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                    isHoliday ? 'translate-x-6' : 'translate-x-1'
+                  }`}
                 />
-                <span>{isOr ? 'ଛୁଟି ଦିନ' : 'Holiday'}</span>
-              </label>
-            )}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={openAttendanceModal}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-5 py-2.5 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer whitespace-nowrap min-h-[44px] shadow-xs"
+            >
+              <ClipboardCheck className="w-4 h-4 shrink-0" />
+              <span>{isOr ? 'ଉପସ୍ଥାନ ଭରନ୍ତୁ' : "Enter Today's Attendance"}</span>
+            </button>
           </div>
         </div>
 
-        {/* Attendance Input Cards (Enabled Sections Only) + Live Total Attendance Counter */}
-        {isHoliday ? (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 flex items-start gap-3 text-sm text-slate-700">
-            <AlertCircle className="w-5 h-5 text-slate-500 shrink-0 mt-0.5" />
+        {/* Holiday Notice Banner */}
+        {isHoliday && (
+          <div
+            role="status"
+            className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 flex items-start gap-3 text-sm text-amber-950"
+          >
+            <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
             <div>
-              <p className="font-bold text-slate-900">
+              <p className="font-bold">
                 {isSunday
                   ? isOr
                     ? 'ରବିବାର — ମଧ୍ୟାହ୍ନ ଭୋଜନ ବନ୍ଦ'
                     : 'Sunday — No Mid-Day Meal Served'
                   : isOr
-                  ? 'ଏହି ତାରିଖ ଛୁଟି ଦିନ ଭାବେ ଚିହ୍ନିତ ହୋଇଛି'
-                  : 'This date is marked as a Holiday'}
+                  ? 'ଛୁଟି ଦିନ ସକ୍ରିୟ — ସମସ୍ତ ଉପସ୍ଥାନ ଫିଲ୍ଡ ବନ୍ଦ ଓ 0 ଅଛି'
+                  : 'Holiday Active — All attendance inputs are cleared to 0 and disabled'}
               </p>
-              <p className="text-xs text-slate-600 mt-0.5">
+              <p className="text-xs text-amber-900 mt-0.5">
                 {isSunday
                   ? isOr
-                    ? 'ଅନ୍ୟ କୌଣସି କାର୍ଯ୍ୟଦିବସ ଦେଖିବା କିମ୍ବା ଭରିବା ପାଇଁ ଉପର ତାରିଖ ପିକର୍ ବ୍ୟବହାର କରନ୍ତୁ।'
-                    : 'Pick any Monday–Saturday date using the date picker above to record attendance and compute daily rations.'
+                    ? 'ଅନ୍ୟ କୌଣସି କାର୍ଯ୍ୟଦିବସ ବାଛନ୍ତୁ।'
+                    : 'Select any Monday–Saturday date using the date picker above to record attendance.'
                   : isOr
-                  ? 'ଉପସ୍ଥାନ ଭରିବା ପାଇଁ "ଛୁଟି ଦିନ" ଚେକ୍‌ବକ୍ସ ଅନ୍‌ଚେକ୍ କରନ୍ତୁ।'
-                  : 'Uncheck the Holiday toggle above if MDM was served on this date.'}
+                  ? 'ଏହି ତାରିଖରେ ଉପସ୍ଥାନ ଭରିବାକୁ "ଛୁଟି ଦିନ" ସୁଇଚ୍ ବନ୍ଦ କରନ୍ତୁ।'
+                  : 'Turn off the Holiday switch above to re-enable attendance entry for this date.'}
               </p>
             </div>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            {sectionBreakdowns.map(({ meta, enrolled, norm, day }) => {
-              const presentVal = day?.present ?? 0;
+        )}
+
+        {/* Active Section Summary Tiles (Streamlined: Section Name, Enrollment, Present Sub-Total ONLY — click to edit in pop-up) */}
+        <div className="space-y-4">
+          <div className={`grid ${getGridColsClass(sectionBreakdowns.length)} gap-3.5`}>
+            {sectionBreakdowns.map(({ meta, enrolled, present }) => {
+              const title = getSectionHeading(meta.id, isOr);
               return (
-                <div
+                <button
                   key={meta.id}
-                  className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3"
+                  type="button"
+                  onClick={openAttendanceModal}
+                  className={`text-left rounded-xl border p-4 flex flex-col justify-between gap-2.5 transition-colors cursor-pointer ${
+                    isHoliday
+                      ? 'border-slate-200 bg-slate-50 text-slate-400'
+                      : 'border-slate-200 bg-slate-50/70 hover:border-emerald-600 hover:bg-emerald-50/40'
+                  }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-bold text-slate-950">
-                        {isOr ? meta.labelOr : meta.shortEn}
-                      </p>
-                      <p className="text-xs font-mono-tabular text-slate-500">
-                        {isOr ? 'ନାମଲେଖା' : 'Enrolled'}: {enrolled} · ₹
-                        {norm.cookingCostPerStudentRs.toFixed(2)}
-                      </p>
-                    </div>
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-extrabold text-slate-950 leading-tight">{title}</p>
+                    <p className="text-xs font-mono-tabular text-slate-600">
+                      {isOr ? 'ନାମଲେଖା' : 'Enrolled'}: {enrolled}
+                    </p>
                   </div>
-
-                  <input
-                    type="number"
-                    min={0}
-                    aria-label={`${meta.labelEn} attendance for ${activeIso}`}
-                    value={presentVal}
-                    onChange={(e) =>
-                      onAttendanceChange(activeIso, meta.id, Number(e.target.value) || 0)
-                    }
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xl font-bold font-mono-tabular text-slate-950 text-right min-h-[48px]"
-                  />
-
-                  <div className="flex items-center justify-between gap-1.5 text-xs">
-                    {[
-                      { label: '85%', val: Math.round(enrolled * 0.85) },
-                      { label: '100%', val: enrolled },
-                      { label: '0', val: 0 },
-                    ].map((btn) => (
-                      <button
-                        key={btn.label}
-                        type="button"
-                        onClick={() => onAttendanceChange(activeIso, meta.id, btn.val)}
-                        className="flex-1 rounded-lg border border-slate-200 bg-white py-1.5 font-mono-tabular font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
-                      >
-                        {btn.label}
-                      </button>
-                    ))}
+                  <div className="flex items-baseline justify-between pt-2 border-t border-slate-200/80">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                      {isOr ? 'ଉପସ୍ଥିତ' : 'Present Sub-Total'}
+                    </span>
+                    <span className="text-2xl font-extrabold font-mono-tabular text-slate-950">
+                      {present}
+                    </span>
                   </div>
-                </div>
+                </button>
               );
             })}
+          </div>
 
-            {/* Live Total Attendance Counter Card */}
-            <div className="rounded-xl border border-emerald-800 bg-emerald-900 text-white p-4 flex flex-col justify-between space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-emerald-100">
-                  {isOr ? 'ଆଜିର ମୋଟ ଉପସ୍ଥାନ' : 'Total Attendance'}
-                </span>
-                <Users className="w-4 h-4 text-emerald-200 shrink-0" />
-              </div>
-
+          {/* Live Grand Total Summary Bar (Zero percentage indicators, zero stale data) */}
+          <div className="rounded-xl border border-emerald-800 bg-emerald-900 text-white px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <span className="w-10 h-10 rounded-xl bg-white/15 inline-flex items-center justify-center shrink-0">
+                <Users className="w-5 h-5 text-emerald-200" />
+              </span>
               <div>
-                <p className="text-3xl font-extrabold font-mono-tabular">
-                  {totals.present.toLocaleString('en-IN')}
-                </p>
-                <p className="text-xs font-mono-tabular text-emerald-100 mt-0.5">
-                  / {totals.enrolled.toLocaleString('en-IN')} {isOr ? 'ନାମଲେଖା' : 'enrolled'} (
-                  {totals.enrolled > 0 ? Math.round((totals.present / totals.enrolled) * 100) : 0}%)
-                </p>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-200 block">
+                  {isOr
+                    ? `ଆଜିର ସର୍ବମୋଟ ଉପସ୍ଥାନ (${activeSections.length} ବିଭାଗ)`
+                    : `Today's Total Present (${activeSections.length} Active ${
+                        activeSections.length === 1 ? 'Section' : 'Sections'
+                      })`}
+                </span>
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="text-2xl sm:text-3xl font-extrabold font-mono-tabular">
+                    {grandTotalPresent.toLocaleString('en-IN')}
+                  </span>
+                  <span className="text-xs font-mono-tabular text-emerald-100">
+                    / {grandTotalEnrolled.toLocaleString('en-IN')} {isOr ? 'ନାମଲେଖା' : 'enrolled'}
+                  </span>
+                </div>
               </div>
+            </div>
 
-              <div className="border-t border-emerald-700/80 pt-2.5 text-xs font-mono-tabular">
-                <span className="text-emerald-200 block font-sans">
+            <div className="flex flex-wrap items-center gap-4 text-xs font-mono-tabular">
+              <div className="text-right">
+                <span className="text-emerald-200 block font-sans font-semibold">
+                  {isOr ? 'ଆଜିର ଚାଉଳ' : 'Rice Today'}
+                </span>
+                <span className="text-xl sm:text-2xl font-black text-amber-200">
+                  {totals.riceKg.toFixed(3)} kg
+                </span>
+              </div>
+              {totals.dalKg > 0 && (
+                <>
+                  <div className="h-9 w-px bg-emerald-700 hidden sm:block" />
+                  <div className="text-right">
+                    <span className="text-emerald-200 block font-sans font-semibold">
+                      {isOr ? 'ଆଜିର ଡାଲି' : 'Dal Today'}
+                    </span>
+                    <span className="text-xl sm:text-2xl font-black text-white">
+                      {totals.dalKg.toFixed(3)} kg
+                    </span>
+                  </div>
+                </>
+              )}
+              <div className="h-9 w-px bg-emerald-700 hidden sm:block" />
+              <div className="text-right">
+                <span className="text-emerald-200 block font-sans font-semibold">
                   {isOr ? 'ଆଜିର ମୋଟ ରୋଷେଇ ଖର୍ଚ୍ଚ' : "Today's Cooking Cost"}
                 </span>
-                <span className="text-base font-bold">
+                <span className="text-xl sm:text-2xl font-black text-amber-300">
                   ₹
                   {totals.totalCookingCost.toLocaleString('en-IN', {
                     minimumFractionDigits: 2,
@@ -473,7 +556,7 @@ export function MdmTodayAttendance({
               </div>
             </div>
           </div>
-        )}
+        </div>
       </section>
 
       {/* TODAY'S AUTO-CALCULATED QUANTITIES & COSTS BREAKDOWN TABLE */}
@@ -487,12 +570,16 @@ export function MdmTodayAttendance({
             </h4>
             <p className="text-xs text-slate-600">
               {isOr
-                ? 'ଅଣ୍ଡା (ସୋମ/ବୁଧ/ଶୁକ୍ର) ଏବଂ ମାଣ୍ଡିଆ ଲଡ଼ୁ (ମଙ୍ଗଳ/ଗୁରୁ/ଶନି) ପୃଥକ୍ ସ୍ତମ୍ଭରେ ହିସାବ ହୋଇଛି; ମସଲା ଖର୍ଚ୍ଚ ସ୍ୱୟଂ-ସନ୍ତୁଳିତ।'
-                : 'Egg (Mon/Wed/Fri) and Millet Laddoo (Tue/Thu/Sat) are kept in separate columns; Spices auto-balance to match exact sanctioned cooking cost.'}
+                ? 'ଅଣ୍ଡା (ସୋମ/ବୁଧ/ଶୁକ୍ର) ଏବଂ ମାଣ୍ଡିଆ ଲଡ଼ୁ (ମଙ୍ଗଳ/ଗୁରୁ/ଶନି) ପୃଥକ୍ ସ୍ତମ୍ଭରେ ହିସାବ ହୋଇଛି; କେବଳ ସକ୍ରିୟ ବିଭାଗଗୁଡ଼ିକ ଦେଖାଯାଇଛି।'
+                : 'Egg (Mon/Wed/Fri) and Millet Laddoo (Tue/Thu/Sat) calculated strictly for active sections from School Setup.'}
             </p>
           </div>
-          <div className="text-xs font-mono-tabular font-bold text-emerald-900">
-            Rice: {totals.riceKg.toFixed(3)} kg · Total: ₹{totals.totalCookingCost.toFixed(2)}
+          <div className="text-xs sm:text-sm font-mono-tabular font-black text-emerald-950 bg-emerald-100 border border-emerald-300 px-3.5 py-1.5 rounded-xl whitespace-nowrap">
+            Rice: {totals.riceKg.toFixed(3)} kg · Total: ₹
+            {totals.totalCookingCost.toLocaleString('en-IN', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
           </div>
         </div>
 
@@ -516,20 +603,19 @@ export function MdmTodayAttendance({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {sectionBreakdowns.map(({ meta, day }) => {
-                const d = day;
-                if (!d) return null;
+              {sectionBreakdowns.map(({ meta, present, day }) => {
+                const d = isHoliday ? null : day;
                 return (
                   <tr key={meta.id} className="bg-white hover:bg-slate-50/70">
                     <td className="p-2.5 font-sans font-semibold text-slate-950 whitespace-nowrap">
                       {isOr ? meta.labelOr : meta.shortEn}
                     </td>
-                    <td className="p-2 text-right font-bold text-slate-900">{d.present}</td>
+                    <td className="p-2 text-right font-bold text-slate-900">{present}</td>
                     <td className="p-2 text-right font-semibold text-slate-900">
-                      {d.riceKg > 0 ? d.riceKg.toFixed(3) : '—'}
+                      {d && d.riceKg > 0 ? d.riceKg.toFixed(3) : '—'}
                     </td>
                     <td className="p-2 text-right">
-                      {d.dalKg > 0 ? (
+                      {d && d.dalKg > 0 ? (
                         <div>
                           <div className="font-semibold text-slate-900">{d.dalKg.toFixed(3)} kg</div>
                           <div className="text-[11px] text-slate-500">₹{d.dalCost.toFixed(2)}</div>
@@ -539,7 +625,7 @@ export function MdmTodayAttendance({
                       )}
                     </td>
                     <td className="p-2 text-right">
-                      {d.soyaKg > 0 ? (
+                      {d && d.soyaKg > 0 ? (
                         <div>
                           <div className="font-semibold text-slate-900">{d.soyaKg.toFixed(3)} kg</div>
                           <div className="text-[11px] text-slate-500">₹{d.soyaCost.toFixed(2)}</div>
@@ -549,7 +635,7 @@ export function MdmTodayAttendance({
                       )}
                     </td>
                     <td className="p-2 text-right">
-                      {d.eggsCount > 0 ? (
+                      {d && d.eggsCount > 0 ? (
                         <div>
                           <div className="font-semibold text-slate-900">{d.eggsCount} pcs</div>
                           <div className="text-[11px] text-slate-500">₹{d.eggCost.toFixed(2)}</div>
@@ -559,7 +645,7 @@ export function MdmTodayAttendance({
                       )}
                     </td>
                     <td className="p-2 text-right">
-                      {d.laddooCount > 0 ? (
+                      {d && d.laddooCount > 0 ? (
                         <div>
                           <div className="font-semibold text-slate-900">{d.laddooCount} pcs</div>
                           <div className="text-[11px] text-slate-500">
@@ -571,7 +657,7 @@ export function MdmTodayAttendance({
                       )}
                     </td>
                     <td className="p-2 text-right">
-                      {d.oilLitre > 0 ? (
+                      {d && d.oilLitre > 0 ? (
                         <div>
                           <div className="font-semibold text-slate-900">{d.oilLitre.toFixed(3)} L</div>
                           <div className="text-[11px] text-slate-500">₹{d.oilCost.toFixed(2)}</div>
@@ -581,7 +667,7 @@ export function MdmTodayAttendance({
                       )}
                     </td>
                     <td className="p-2 text-right">
-                      {d.vegKg > 0 ? (
+                      {d && d.vegKg > 0 ? (
                         <div>
                           <div className="font-semibold text-slate-900">{d.vegKg.toFixed(3)} kg</div>
                           <div className="text-[11px] text-slate-500">₹{d.vegCost.toFixed(2)}</div>
@@ -591,94 +677,113 @@ export function MdmTodayAttendance({
                       )}
                     </td>
                     <td className="p-2 text-right">
-                      {d.fuelCost > 0 ? `₹${d.fuelCost.toFixed(2)}` : '—'}
+                      {d && d.fuelCost > 0 ? `₹${d.fuelCost.toFixed(2)}` : '—'}
                     </td>
                     <td className="p-2 text-right font-semibold text-emerald-900">
-                      {d.present > 0 ? `₹${d.spicesCost.toFixed(2)}` : '—'}
+                      {d && d.present > 0 ? `₹${d.spicesCost.toFixed(2)}` : '—'}
                     </td>
                     <td className="p-2 text-right">
-                      {d.laddooCchCost > 0 ? `₹${d.laddooCchCost.toFixed(2)}` : '—'}
+                      {d && d.laddooCchCost > 0 ? `₹${d.laddooCchCost.toFixed(2)}` : '—'}
                     </td>
                     <td className="p-2.5 text-right font-bold text-slate-950">
-                      ₹{d.totalCookingCost.toFixed(2)}
+                      ₹{d ? d.totalCookingCost.toFixed(2) : '0.00'}
                     </td>
                   </tr>
                 );
               })}
 
               {/* TODAY'S TOTAL ROW */}
-              <tr className="bg-slate-100 font-bold text-slate-950">
-                <td className="p-2.5 font-sans">TODAY&apos;S TOTAL</td>
-                <td className="p-2 text-right">{totals.present.toLocaleString('en-IN')}</td>
-                <td className="p-2 text-right">{totals.riceKg.toFixed(3)} kg</td>
-                <td className="p-2 text-right">
+              <tr className="bg-emerald-950 text-white font-black text-sm border-t-2 border-emerald-600">
+                <td className="p-3 font-sans tracking-wide whitespace-nowrap">
+                  TODAY&apos;S TOTAL ({activeSections.length}{' '}
+                  {activeSections.length === 1 ? 'Section' : 'Sections'})
+                </td>
+                <td className="p-2.5 text-right">{grandTotalPresent.toLocaleString('en-IN')}</td>
+                <td className="p-2.5 text-right text-amber-200 whitespace-nowrap">
+                  {totals.riceKg.toFixed(3)} kg
+                </td>
+                <td className="p-2.5 text-right whitespace-nowrap">
                   {totals.dalKg > 0 ? (
                     <div>
-                      <div>{totals.dalKg.toFixed(3)} kg</div>
-                      <div className="text-[11px] text-slate-600">₹{totals.dalCost.toFixed(2)}</div>
+                      <div className="text-white">{totals.dalKg.toFixed(3)} kg</div>
+                      <div className="text-[11px] font-bold text-emerald-200">
+                        ₹{totals.dalCost.toFixed(2)}
+                      </div>
                     </div>
                   ) : (
-                    '—'
+                    <span className="text-emerald-400/60">—</span>
                   )}
                 </td>
-                <td className="p-2 text-right">
+                <td className="p-2.5 text-right whitespace-nowrap">
                   {totals.soyaKg > 0 ? (
                     <div>
-                      <div>{totals.soyaKg.toFixed(3)} kg</div>
-                      <div className="text-[11px] text-slate-600">₹{totals.soyaCost.toFixed(2)}</div>
+                      <div className="text-white">{totals.soyaKg.toFixed(3)} kg</div>
+                      <div className="text-[11px] font-bold text-emerald-200">
+                        ₹{totals.soyaCost.toFixed(2)}
+                      </div>
                     </div>
                   ) : (
-                    '—'
+                    <span className="text-emerald-400/60">—</span>
                   )}
                 </td>
-                <td className="p-2 text-right">
+                <td className="p-2.5 text-right whitespace-nowrap">
                   {totals.eggsCount > 0 ? (
                     <div>
-                      <div>{totals.eggsCount} pcs</div>
-                      <div className="text-[11px] text-slate-600">₹{totals.eggCost.toFixed(2)}</div>
+                      <div className="text-white">{totals.eggsCount} pcs</div>
+                      <div className="text-[11px] font-bold text-emerald-200">
+                        ₹{totals.eggCost.toFixed(2)}
+                      </div>
                     </div>
                   ) : (
-                    '—'
+                    <span className="text-emerald-400/60">—</span>
                   )}
                 </td>
-                <td className="p-2 text-right">
+                <td className="p-2.5 text-right whitespace-nowrap">
                   {totals.laddooCount > 0 ? (
                     <div>
-                      <div>{totals.laddooCount} pcs</div>
-                      <div className="text-[11px] text-slate-600">
+                      <div className="text-white">{totals.laddooCount} pcs</div>
+                      <div className="text-[11px] font-bold text-emerald-200">
                         ₹{totals.laddooIngredientCost.toFixed(2)}
                       </div>
                     </div>
                   ) : (
-                    '—'
+                    <span className="text-emerald-400/60">—</span>
                   )}
                 </td>
-                <td className="p-2 text-right">
+                <td className="p-2.5 text-right whitespace-nowrap">
                   {totals.oilLitre > 0 ? (
                     <div>
-                      <div>{totals.oilLitre.toFixed(3)} L</div>
-                      <div className="text-[11px] text-slate-600">₹{totals.oilCost.toFixed(2)}</div>
+                      <div className="text-white">{totals.oilLitre.toFixed(3)} L</div>
+                      <div className="text-[11px] font-bold text-emerald-200">
+                        ₹{totals.oilCost.toFixed(2)}
+                      </div>
                     </div>
                   ) : (
-                    '—'
+                    <span className="text-emerald-400/60">—</span>
                   )}
                 </td>
-                <td className="p-2 text-right">
+                <td className="p-2.5 text-right whitespace-nowrap">
                   {totals.vegKg > 0 ? (
                     <div>
-                      <div>{totals.vegKg.toFixed(3)} kg</div>
-                      <div className="text-[11px] text-slate-600">₹{totals.vegCost.toFixed(2)}</div>
+                      <div className="text-white">{totals.vegKg.toFixed(3)} kg</div>
+                      <div className="text-[11px] font-bold text-emerald-200">
+                        ₹{totals.vegCost.toFixed(2)}
+                      </div>
                     </div>
                   ) : (
-                    '—'
+                    <span className="text-emerald-400/60">—</span>
                   )}
                 </td>
-                <td className="p-2 text-right">₹{totals.fuelCost.toFixed(2)}</td>
-                <td className="p-2 text-right text-emerald-900">
+                <td className="p-2.5 text-right whitespace-nowrap">
+                  ₹{totals.fuelCost.toFixed(2)}
+                </td>
+                <td className="p-2.5 text-right text-emerald-200 whitespace-nowrap">
                   ₹{totals.spicesCost.toFixed(2)}
                 </td>
-                <td className="p-2 text-right">₹{totals.laddooCchCost.toFixed(2)}</td>
-                <td className="p-2.5 text-right text-emerald-950">
+                <td className="p-2.5 text-right whitespace-nowrap">
+                  ₹{totals.laddooCchCost.toFixed(2)}
+                </td>
+                <td className="p-3 text-right text-base text-amber-300 whitespace-nowrap">
                   ₹
                   {totals.totalCookingCost.toLocaleString('en-IN', {
                     minimumFractionDigits: 2,
@@ -690,7 +795,7 @@ export function MdmTodayAttendance({
           </table>
         </div>
 
-        {/* Today's Millet Laddoo Ingredient Issue Sheet (Shown on Tue / Thu / Sat) */}
+        {/* Millet Laddoo Ingredient Issue Sheet (Tue / Thu / Sat) */}
         {isLaddooDay && totals.laddooCount > 0 && (
           <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -731,13 +836,20 @@ export function MdmTodayAttendance({
           </div>
         )}
 
-        {/* Sync Status & Direct Jump Links */}
+        {/* Navigation Links */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-200 pt-4 text-xs">
-          <p className="text-slate-600 font-medium">
-            {isOr
-              ? 'ଆଜିର ଉପସ୍ଥାନ ସ୍ୱୟଂଚାଳିତ ଭାବେ ମାସିକ ରେଜିଷ୍ଟର୍, ଚାଉଳ ଷ୍ଟକ୍ ଓ MDCF ବିଲ୍ ସହିତ ସିଙ୍କ୍ ହୋଇଛି।'
-              : 'Synced automatically with the Monthly Register, Daily Rice Stock Register, Laddoo Annexures, and Official MDCF Bill.'}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenSetup && (
+              <button
+                type="button"
+                onClick={onOpenSetup}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer min-h-[38px]"
+              >
+                <Settings2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{isOr ? 'MDM ସେଟ୍ଅପ୍' : 'MDM Setup'}</span>
+              </button>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -766,6 +878,180 @@ export function MdmTodayAttendance({
           </div>
         </div>
       </section>
+
+      {/* STREAMLINED POP-UP: SECTION NAME, ENROLLMENT & PRESENT SUB-TOTAL ONLY */}
+      {attendanceModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mdm-today-modal-title"
+          className="fixed inset-0 z-50 bg-slate-950/60 flex p-0"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAttendanceModalOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleSaveModalAttendance}
+            className="w-screen h-screen max-w-none max-h-none rounded-none border-0 bg-white flex flex-col overflow-hidden"
+          >
+            {/* Modal Header */}
+            <div className="bg-emerald-900 text-white px-5 sm:px-8 py-4 flex items-center justify-between gap-3 shrink-0">
+              <div className="space-y-0.5 min-w-0">
+                <h3
+                  id="mdm-today-modal-title"
+                  className="text-base sm:text-xl font-extrabold flex items-center gap-2"
+                >
+                  <ClipboardCheck className="w-5 h-5 text-emerald-300 shrink-0" />
+                  <span>{isOr ? 'ଆଜିର ଉପସ୍ଥାନ ଭରନ୍ତୁ' : "Today's Attendance"}</span>
+                </h3>
+                <p className="text-xs sm:text-sm text-emerald-100 truncate">{formattedHeadingDate}</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setAttendanceModalOpen(false)}
+                className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-4 sm:p-8 overflow-y-auto flex-1 bg-slate-50/70">
+              <div className="max-w-3xl mx-auto w-full space-y-4">
+              {/* Holiday Toggle Switch */}
+              <div
+                className={`rounded-xl border px-4 py-3 flex items-center justify-between gap-3 ${
+                  isHoliday
+                    ? 'border-amber-300 bg-amber-50 text-amber-950'
+                    : 'border-slate-200 bg-slate-50 text-slate-800'
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-extrabold">
+                    {isSunday
+                      ? isOr
+                        ? 'ରବିବାର — ଛୁଟି ଦିନ'
+                        : 'Sunday — Holiday'
+                      : isOr
+                      ? 'ଛୁଟି ଦିନ (Holiday)'
+                      : 'Holiday'}
+                  </p>
+                  <p className="text-[11px] opacity-80">
+                    {isHoliday
+                      ? isOr
+                        ? 'ସମସ୍ତ ଉପସ୍ଥାନ 0 ହୋଇ ବନ୍ଦ ଅଛି।'
+                        : 'Inputs are cleared to 0 and disabled.'
+                      : isOr
+                      ? 'ଛୁଟି ଦିନ ଚାଲୁ କଲେ ଉପସ୍ଥାନ ବନ୍ଦ ହେବ।'
+                      : 'Turn on to clear and disable attendance entry.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isHoliday}
+                  aria-label={isOr ? 'ଛୁଟି ଦିନ ଟୋଗଲ୍' : 'Toggle Holiday mode'}
+                  disabled={isSunday}
+                  onClick={handleToggleHolidaySwitch}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-1 ${
+                    isSunday ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+                  } ${isHoliday ? 'bg-amber-600' : 'bg-slate-300'}`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      isHoliday ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Clean Section Inputs: ONLY Section Name, Enrollment Count, and Present Sub-Total Input */}
+              <div className={`space-y-3 ${isHoliday ? 'opacity-60' : ''}`}>
+                {activeSections.map((sec) => {
+                  const title = getSectionHeading(sec.id, isOr);
+                  const enrolled = getTotalEnrolment(state.enrolment[sec.id]);
+                  const draftVal = isHoliday ? '0' : modalDraftStrings[sec.id] ?? '0';
+
+                  return (
+                    <label
+                      key={sec.id}
+                      className={`rounded-xl border border-slate-200 bg-white p-4 flex items-center justify-between gap-4 ${
+                        isHoliday ? 'cursor-not-allowed bg-slate-50' : 'cursor-pointer'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span className="text-sm sm:text-base font-extrabold text-slate-950 block leading-tight">
+                          {title}
+                        </span>
+                        <span className="text-xs font-mono-tabular text-slate-500 mt-0.5 block">
+                          {isOr ? 'ନାମଲେଖା' : 'Enrolled'}: {enrolled}
+                        </span>
+                      </div>
+
+                      <div className="shrink-0 w-32 sm:w-36 space-y-1">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 text-right">
+                          {isOr ? 'ଉପ-ମୋଟ ଉପସ୍ଥାନ' : 'Present Sub-Total'}
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          inputMode="numeric"
+                          disabled={isHoliday}
+                          aria-label={`${title} Present Sub-Total`}
+                          value={draftVal}
+                          onChange={(e) => {
+                            if (isHoliday) return;
+                            const raw = e.target.value;
+                            if (raw === '' || /^\d+$/.test(raw)) {
+                              setModalDraftStrings((prev) => ({
+                                ...prev,
+                                [sec.id]: raw,
+                              }));
+                            }
+                          }}
+                          className="w-full rounded-xl border-2 border-slate-300 bg-white focus:border-emerald-700 focus:outline-none px-3 py-2 text-right font-mono-tabular text-xl font-extrabold text-slate-950 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed"
+                        />
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+              </div>
+            </div>
+
+            {/* Modal Footer: Total Sum Only (No Percentage Indicators) */}
+            <div className="border-t border-slate-200 bg-white px-5 sm:px-8 py-4 shrink-0">
+              <div className="max-w-3xl mx-auto w-full flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm font-extrabold text-slate-900">
+                {isOr ? 'ସର୍ବମୋଟ ଉପସ୍ଥାନ:' : 'Total Present:'}{' '}
+                <span className="font-mono-tabular text-emerald-800 text-xl font-black">
+                  {modalLiveTotal.toLocaleString('en-IN')}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAttendanceModalOpen(false)}
+                  className="rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 px-4 py-2.5 text-xs sm:text-sm font-bold cursor-pointer"
+                >
+                  {isOr ? 'ବନ୍ଦ କରନ୍ତୁ' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isHoliday}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-5 py-2.5 text-xs sm:text-sm font-extrabold cursor-pointer shadow-xs disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed"
+                >
+                  <Save className="w-4 h-4 shrink-0" />
+                  <span>{isOr ? 'ସେଭ୍ କରନ୍ତୁ' : 'Save & Calculate'}</span>
+                </button>
+              </div>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

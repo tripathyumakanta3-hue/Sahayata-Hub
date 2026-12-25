@@ -46,13 +46,13 @@ export function BrandSplashScreen({ lang }: BrandSplashScreenProps) {
   return (
     <div
       role="status"
-      aria-label="Sahayata Hub launching"
+      aria-label="School Sahayak launching"
       onClick={handleDismiss}
       className={`no-print print:hidden fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-[#0b6238] text-white cursor-pointer transition-opacity duration-300 ${
         fading ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
-      {/* Full-bleed Sahayata Hub Splash Background */}
+      {/* Full-bleed School Sahayak Splash Background */}
       <img
         src="/src/assets/images/sahayata_hub_splash_1795220283902.jpg"
         alt=""
@@ -70,7 +70,7 @@ export function BrandSplashScreen({ lang }: BrandSplashScreenProps) {
         <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-[28px] overflow-hidden shadow-2xl ring-2 ring-amber-200/50 bg-[#0b6238]">
           <img
             src="/src/assets/images/sahayata_hub_icon_1795220283624.jpg"
-            alt="Sahayata Hub Emblem"
+            alt="School Sahayak Emblem"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
@@ -78,15 +78,15 @@ export function BrandSplashScreen({ lang }: BrandSplashScreenProps) {
 
         <div className="space-y-1.5">
           <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white drop-shadow-sm">
-            Sahayata Hub
+            School Sahayak
           </h1>
           <p className="text-base sm:text-lg font-semibold text-amber-200">
-            ସହାୟତା ହବ୍
+            ସ୍କୁଲ୍ ସହାୟକ
           </p>
           <p className="text-xs sm:text-sm font-medium text-emerald-100/95 pt-1">
             {isOr
-              ? 'ମାନବ କଲ୍ୟାଣ ଓ ଗ୍ରାମୀଣ ସଶକ୍ତିକରଣ କେନ୍ଦ୍ର'
-              : 'Empowering Farmers, Students & Communities'}
+              ? 'ଛାତ୍ରଛାତ୍ରୀ, ଶିକ୍ଷକ ଓ ସ୍ମାର୍ଟ ରୁଟିନ୍ କେନ୍ଦ୍ର'
+              : 'Students, Teachers & Smart Routine'}
           </p>
         </div>
       </div>

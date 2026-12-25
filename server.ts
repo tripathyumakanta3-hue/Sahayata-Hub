@@ -24,7 +24,6 @@ import {
 } from './server/morningAssembly.ts';
 import { registerDigitalLibraryRoutes } from './server/digitalLibrary.ts';
 import { registerStudentStudioRoutes } from './server/studentStudioRoutes.ts';
-import { registerNewsHeadlineRoutes } from './server/newsHeadlines.ts';
 import { registerSubjectiveEvaluatorRoutes } from './server/subjectiveEvaluator.ts';
 import {
   generateCleanupJobId,
@@ -32,249 +31,52 @@ import {
   registerStudentCopyCleanupRoutes,
   stageTempStudentCopies,
 } from './server/studentCopyCleanup.ts';
-import {
-  registerCareerPipelineRoutes,
-  startCareerIngestionScheduler,
-} from './server/careerPipeline.ts';
-import { registerCivicRouterRoutes } from './server/civicRouter.ts';
 import { registerTimetableImportRoutes } from './server/timetableImport.ts';
 import { registerClassroomSyncRoutes } from './server/classroomSync.ts';
 import { registerAbsenteeEcosystemRoutes } from './server/absenteeEcosystem.ts';
 import { registerJoyfulLearningRoutes } from './server/joyfulLearning.ts';
-import { registerRegionalCommunityRoutes } from './server/regionalCommunity.ts';
-import { registerIntegratedAiModuleRoutes } from './server/integratedAiModules.ts';
 import { registerVoiceAssistantRoutes } from './server/voiceAssistant.ts';
+import { registerRegistrationUploadRoutes } from './server/registrationUploads.ts';
+import { registerFaceAttendanceMatchRoutes } from './server/faceAttendanceMatch.ts';
+import { attachGeminiLiveWebSocket } from './server/geminiLiveBridge.ts';
+import {
+  getSheetAiContextBlock,
+  registerGoogleSheetCmsRoutes,
+} from './server/googleSheetCms.ts';
+import { registerBseK10Routes } from './server/bseK10Engine.ts';
+import { registerPanchapadiRoutes } from './server/panchapadiRoutes.ts';
+import { attachAuthSession, requireRole } from './server/rbacAuth.ts';
+import { registerAuthAndAdminRoutes } from './server/authAndAdminRoutes.ts';
+import { registerJoyfulChapterRoutes } from './server/joyfulChapterRoutes.ts';
+import { registerTlmRoutes } from './server/tlmRoutes.ts';
+import { registerTenantHierarchyRoutes } from './server/tenantHierarchyRoutes.ts';
+import { registerStudentPracticeRoutes } from './server/studentPracticeRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.use(express.json({ limit: '25mb' }));
-
-// ============================================================================
-// 1. KRISHI MITRA ROUTES
-// ============================================================================
-
-app.post('/api/krishi/disease', async (req, res) => {
-  try {
-    const { image, cropHint = 'Paddy / Rice', lang = 'en' } = req.body as {
-      image?: string;
-      cropHint?: string;
-      lang?: AppLanguage;
-    };
-    if (!image) {
-      return res.status(400).json({ error: 'Please provide a leaf image.' });
+app.use(express.json({ limit: '70mb' }));
+app.use(
+  (
+    err: { type?: string; status?: number },
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+      res.status(413).json({
+        error: 'Payload exceeds the 50 MB ingestion threshold. Please split large PDFs or use streaming chunk upload.',
+      });
+      return;
     }
-
-    const { mimeType, data } = stripDataUrlPrefix(image);
-    const langInstruction = getLanguageDirective(lang);
-
-    const response = await generateContentWithFallback({
-        contents: {
-          parts: [
-            { inlineData: { mimeType, data } },
-            {
-              text:
-                `Analyze this crop leaf image (farmer indicates crop: ${cropHint}, especially look for paddy/rice diseases like Rice Blast, Brown Spot, Bacterial Leaf Blight, Sheath Blight, Tungro, False Smut, or nutrient deficiencies, or other crop leaf diseases if it is another plant). ` +
-                `If the photo does not show a plant or leaf, clearly state that in diseaseName and summary with Low confidence. ` +
-                `Provide exact organic remedies, exact chemical fungicides/bactericides/pesticides with precise dosage per liter of water (e.g. "1.5 g per liter of water" or "2 ml per liter of water"), and practical preventive measures.`,
-            },
-          ],
-        },
-        config: {
-          systemInstruction:
-            `You are a senior Agricultural Plant Pathologist specializing in Odisha and Indian paddy/crop diseases (ICAR / OUAT standards). ` +
-            `Be strict, scientifically accurate, safety-conscious, and practical for smallholder farmers. ` +
-            langInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              diseaseName: { type: Type.STRING },
-              scientificName: { type: Type.STRING },
-              isHealthy: { type: Type.BOOLEAN },
-              confidenceLevel: { type: Type.STRING },
-              confidencePercent: { type: Type.NUMBER },
-              severity: { type: Type.STRING },
-              symptomsObserved: { type: Type.STRING },
-              organicRemedies: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              chemicalRemedies: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    dosagePerLiter: { type: Type.STRING },
-                    applicationMethod: { type: Type.STRING },
-                  },
-                  required: ['name', 'dosagePerLiter', 'applicationMethod'],
-                },
-              },
-              preventiveMeasures: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              spokenSummary: { type: Type.STRING },
-            },
-            required: [
-              'diseaseName',
-              'scientificName',
-              'isHealthy',
-              'confidenceLevel',
-              'confidencePercent',
-              'severity',
-              'symptomsObserved',
-              'organicRemedies',
-              'chemicalRemedies',
-              'preventiveMeasures',
-              'spokenSummary',
-            ],
-          },
-        },
-    });
-
-    const parsed = parseJsonSafe(response.text, 'Could not parse disease diagnosis response.');
-    res.json(parsed);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
+    next(err);
   }
-});
-
-app.post('/api/krishi/soil-extract', async (req, res) => {
-  try {
-    const { fileData, lang = 'en' } = req.body as {
-      fileData?: string;
-      lang?: AppLanguage;
-    };
-    if (!fileData) {
-      return res.status(400).json({ error: 'Please upload a Soil Health Card image or PDF.' });
-    }
-
-    const { mimeType, data } = stripDataUrlPrefix(fileData);
-    const langInstruction = getLanguageDirective(lang);
-
-    const response = await generateContentWithFallback({
-        contents: {
-          parts: [
-            { inlineData: { mimeType, data } },
-            {
-              text:
-                'Read this Soil Health Card (photo or PDF). Extract numeric values for Available Nitrogen (N in kg/ha), Available Phosphorus (P in kg/ha), Available Potassium (K in kg/ha), Soil pH, and Organic Carbon (OC in %). ' +
-                'If any value is missing or unreadable, return null for that numeric field and explain clearly in notes.',
-            },
-          ],
-        },
-        config: {
-          systemInstruction:
-            'You are an expert Indian Soil Health Card OCR and agronomy parser. Extract exact numbers accurately without inventing values. ' +
-            langInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              nitrogen: { type: Type.NUMBER, nullable: true },
-              phosphorus: { type: Type.NUMBER, nullable: true },
-              potassium: { type: Type.NUMBER, nullable: true },
-              ph: { type: Type.NUMBER, nullable: true },
-              organicCarbon: { type: Type.NUMBER, nullable: true },
-              farmerOrVillage: { type: Type.STRING, nullable: true },
-              notes: { type: Type.STRING },
-            },
-            required: ['notes'],
-          },
-        },
-    });
-
-    const parsed = parseJsonSafe(response.text, 'Could not read Soil Health Card.');
-    res.json(parsed);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
-
-app.post('/api/krishi/soil-advisory', async (req, res) => {
-  try {
-    const {
-      crop,
-      area,
-      unit,
-      nitrogen,
-      phosphorus,
-      potassium,
-      ph,
-      organicCarbon,
-      fertilizers,
-      lang = 'en',
-    } = req.body as {
-      crop: string;
-      area: number;
-      unit: string;
-      nitrogen: number;
-      phosphorus: number;
-      potassium: number;
-      ph: number;
-      organicCarbon: number;
-      fertilizers: {
-        ureaKg: number;
-        dapKg: number;
-        mopKg: number;
-        zincKg: number;
-      };
-      lang?: AppLanguage;
-    };
-
-    const langInstruction = getLanguageDirective(lang);
-
-    const response = await generateContentWithFallback({
-        contents:
-          `Farmer details: Crop=${crop}, Land Area=${area} ${unit}. ` +
-          `Soil test: N=${nitrogen} kg/ha, P=${phosphorus} kg/ha, K=${potassium} kg/ha, pH=${ph}, Organic Carbon=${organicCarbon}%. ` +
-          `Calculated total fertilizer plan: Urea=${fertilizers.ureaKg} kg, DAP=${fertilizers.dapKg} kg, MOP=${fertilizers.mopKg} kg, Zinc Sulphate=${fertilizers.zincKg} kg. ` +
-          `Provide: (1) A clear split-application schedule (Basal dose at transplanting/sowing, First top-dressing at active tillering, Second top-dressing at panicle initiation), ` +
-          `(2) Soil pH & Organic Carbon amendment advice (e.g., lime for acidic Odisha soils pH < 6.0, FYM/compost for low OC), and (3) A short farmer-friendly spoken summary.`,
-        config: {
-          systemInstruction:
-            'You are an agronomist advising smallholder farmers in Odisha. Be practical, concise, and clear. ' +
-            langInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              splitSchedule: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    stage: { type: Type.STRING },
-                    timing: { type: Type.STRING },
-                    instruction: { type: Type.STRING },
-                  },
-                  required: ['stage', 'timing', 'instruction'],
-                },
-              },
-              soilHealthAdvice: { type: Type.STRING },
-              spokenSummary: { type: Type.STRING },
-            },
-            required: ['splitSchedule', 'soilHealthAdvice', 'spokenSummary'],
-          },
-        },
-    });
-
-    const parsed = parseJsonSafe(response.text, 'Could not generate fertilizer schedule.');
-    res.json(parsed);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
+);
+app.use(attachAuthSession);
 
 // ============================================================================
-// 2. LEARNER HUB ROUTES
+// 1. LEARNER HUB ROUTES
 // ============================================================================
 
 const DOUBT_SOLVER_FAST_MODELS = [
@@ -293,12 +95,18 @@ app.post('/api/learner/doubt', async (req, res) => {
       history = [],
       lang = 'en',
       answerLang,
+      className,
+      subject,
+      chapterName,
     } = req.body as {
       question?: string;
       image?: string;
       history?: Array<{ role: 'user' | 'assistant'; text: string }>;
       lang?: AppLanguage;
       answerLang?: 'en' | 'or' | 'bilingual';
+      className?: string;
+      subject?: string;
+      chapterName?: string;
     };
 
     if (!question && !image) {
@@ -334,8 +142,44 @@ app.post('/api/learner/doubt', async (req, res) => {
       parts.push({ inlineData: { mimeType, data } });
     }
 
+    // Ground Doubt Solver responses with Google Sheet CMS resource links (Class -> Subject -> Chapter)
+    let knowledgeContextBlock = '';
+    let knowledgeSources: Array<{
+      id: string;
+      className: string;
+      subject: string;
+      chapterName: string;
+      topic: string;
+      pageHint: string;
+      similarityScore: number;
+    }> = [];
+    if (typeof question === 'string' && question.trim().length >= 4) {
+      try {
+        const retrieved = await getSheetAiContextBlock({
+          className: typeof className === 'string' && className.trim() ? className.trim() : undefined,
+          subject: typeof subject === 'string' && subject.trim() ? subject.trim() : undefined,
+          chapter: typeof chapterName === 'string' && chapterName.trim() ? chapterName.trim() : undefined,
+          topic: question.trim(),
+          role: 'student',
+        });
+        knowledgeContextBlock = retrieved.contextBlock;
+        knowledgeSources = retrieved.sources.map((s) => ({
+          id: s.id,
+          className: s.className,
+          subject: s.subject,
+          chapterName: s.chapter,
+          topic: s.title,
+          pageHint: s.url || s.type,
+          similarityScore: 1,
+        }));
+      } catch {
+        // Non-blocking Google Sheet CMS fallback
+      }
+    }
+
     parts.push({
       text:
+        (knowledgeContextBlock ? `${knowledgeContextBlock}\n\n` : '') +
         (historyContext ? `Recent context:\n${historyContext}\n\n` : '') +
         `Question: ${question || 'Solve the textbook problem shown in the attached image step by step.'}`,
     });
@@ -362,6 +206,7 @@ app.post('/api/learner/doubt', async (req, res) => {
     res.json({
       answer: response.text ?? '',
       elapsedMs: Date.now() - startedAt,
+      ...(knowledgeSources.length > 0 ? { knowledgeSources } : {}),
     });
   } catch (err) {
     const { status, message } = formatGeminiError(err);
@@ -369,7 +214,7 @@ app.post('/api/learner/doubt', async (req, res) => {
   }
 });
 
-app.post('/api/learner/quiz', async (req, res) => {
+app.post('/api/learner/quiz', requireRole(['teacher', 'admin']), async (req, res) => {
   try {
     const {
       grade = 'Class 10',
@@ -388,8 +233,22 @@ app.post('/api/learner/quiz', async (req, res) => {
     const clampedCount = Math.min(15, Math.max(3, Number(count) || 5));
     const langInstruction = getLanguageDirective(lang);
 
+    let vaultContext = '';
+    try {
+      const retrieved = await getSheetAiContextBlock({
+        className: grade,
+        subject,
+        chapter,
+      });
+      vaultContext = retrieved.contextBlock;
+    } catch {
+      // Non-blocking Google Sheet CMS fallback
+    }
+
     const response = await generateContentWithFallback({
-        contents: `Create a ${clampedCount}-question multiple-choice quiz for ${grade}, Subject: ${subject}, Chapter: ${chapter}. Each question must have exactly 4 distinct options, a zero-based correctIndex (0-3), and a clear educational explanation.`,
+        contents:
+          (vaultContext ? `${vaultContext}\n\n` : '') +
+          `Create a ${clampedCount}-question multiple-choice quiz for ${grade}, Subject: ${subject}, Chapter: ${chapter}. Each question must have exactly 4 distinct options, a zero-based correctIndex (0-3), and a clear educational explanation.`,
         config: {
           systemInstruction:
             'You are an experienced school teacher following NCERT / BSE Odisha curriculum standards. Ensure every question is factually accurate with unambiguously correct answers. ' +
@@ -429,17 +288,35 @@ app.post('/api/learner/quiz', async (req, res) => {
   }
 });
 
-app.post('/api/learner/study-kit', async (req, res) => {
+app.post('/api/learner/study-kit', requireRole(['teacher', 'admin']), async (req, res) => {
   try {
-    const { notesText, fileData, fileName, lang = 'en' } = req.body as {
+    const { notesText, fileData, fileName, grade, subject, chapter, lang = 'en' } = req.body as {
       notesText?: string;
       fileData?: string;
       fileName?: string;
+      grade?: string;
+      subject?: string;
+      chapter?: string;
       lang?: AppLanguage;
     };
 
-    if (!notesText?.trim() && !fileData) {
-      return res.status(400).json({ error: 'Please paste study notes or upload a document/image.' });
+    let vaultContext = '';
+    if (grade || subject || chapter || notesText?.trim()) {
+      try {
+        const retrieved = await getSheetAiContextBlock({
+          className: grade,
+          subject,
+          chapter,
+          topic: notesText?.trim().slice(0, 120) || undefined,
+        });
+        vaultContext = retrieved.contextBlock;
+      } catch {
+        // Non-blocking Google Sheet CMS fallback
+      }
+    }
+
+    if (!notesText?.trim() && !fileData && !vaultContext) {
+      return res.status(400).json({ error: 'Please paste study notes, upload a document/image, or select an indexed Class/Subject/Chapter.' });
     }
 
     const langInstruction = getLanguageDirective(lang);
@@ -456,7 +333,8 @@ app.post('/api/learner/study-kit', async (req, res) => {
 
     parts.push({
       text:
-        `Generate a comprehensive Study Kit from the provided study source${fileName ? ` (${fileName})` : ''}.\n` +
+        (vaultContext ? `${vaultContext}\n\n` : '') +
+        `Generate a comprehensive Study Kit from the provided study source${fileName ? ` (${fileName})` : chapter ? ` (${chapter})` : ''}.\n` +
         (notesText?.trim() ? `Study notes:\n${notesText.trim()}\n\n` : '') +
         `Produce THREE structured outputs:\n` +
         `1. slides: A 5-to-7 slide presentation outline with slideNumber, title, 3-5 concise bullet points, and clear teacher speakerNotes.\n` +
@@ -549,7 +427,7 @@ const ALLOWED_MULTIMEDIA_MIMES = new Set([
   'image/webp',
 ]);
 
-app.post('/api/learner/multimedia-study', async (req, res) => {
+app.post('/api/learner/multimedia-study', requireRole(['teacher', 'admin']), async (req, res) => {
   try {
     const {
       attachments = [],
@@ -601,9 +479,9 @@ app.post('/api/learner/multimedia-study', async (req, res) => {
         });
       }
       totalBase64Chars += data.length;
-      if (totalBase64Chars > 22 * 1024 * 1024) {
+      if (totalBase64Chars > 68 * 1024 * 1024) {
         return res.status(413).json({
-          error: 'Total uploaded material exceeds the 16 MB limit. Please upload fewer or smaller files.',
+          error: 'Total uploaded material exceeds the 50 MB limit. Please upload fewer or smaller files.',
         });
       }
       parts.push({
@@ -1117,41 +995,98 @@ app.post('/api/learner/english-roleplay', async (req, res) => {
 });
 
 const OMR_FAST_MODELS = [
-  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.6-flash',
-  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
   'gemini-3.1-flash-lite',
 ] as const;
 
-function parseAnswerKey(rawKey: string): Map<number, string> {
+function parseAnswerKey(rawKey: unknown): Map<number, string> {
   const map = new Map<number, string>();
-  const matches = rawKey.toUpperCase().matchAll(/(\d+)\s*[:=\-.\s]\s*([A-E])/g);
+  if (!rawKey) return map;
+
+  if (typeof rawKey === 'object' && !Array.isArray(rawKey)) {
+    for (const [k, v] of Object.entries(rawKey as Record<string, unknown>)) {
+      const qNum = Number(String(k).replace(/^\D+/, ''));
+      const ans = String(v ?? '').trim().toUpperCase();
+      if (Number.isInteger(qNum) && qNum > 0 && qNum <= 200 && /^[A-E]$/.test(ans)) {
+        map.set(qNum, ans);
+      }
+    }
+    return map;
+  }
+
+  if (Array.isArray(rawKey)) {
+    rawKey.forEach((v, idx) => {
+      const ans = String(v ?? '').trim().toUpperCase();
+      const qNum = idx + 1;
+      if (qNum > 0 && qNum <= 200 && /^[A-E]$/.test(ans)) {
+        map.set(qNum, ans);
+      }
+    });
+    return map;
+  }
+
+  const rawText = String(rawKey).trim();
+  if (!rawText) return map;
+
+  if (rawText.startsWith('{') || rawText.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(rawText) as unknown;
+      const fromJson = parseAnswerKey(parsed);
+      if (fromJson.size > 0) return fromJson;
+    } catch {
+      // Fall through to regex parsing
+    }
+  }
+
+  const matches = rawText.toUpperCase().matchAll(/(\d+)\s*[:=\-.\s]\s*([A-E])/g);
   for (const m of matches) {
     const qNum = Number(m[1]);
     const ans = m[2];
-    if (qNum > 0 && qNum <= 80 && ans) {
+    if (qNum > 0 && qNum <= 200 && ans) {
       map.set(qNum, ans);
     }
   }
   return map;
 }
 
-function normalizeCompactBubbleCode(raw: string | undefined): string {
-  const cleaned = (raw || '').trim().toUpperCase();
+function normalizeCompactBubbleCode(raw: string | null | undefined): string {
+  if (raw === null || raw === undefined) return 'BLANK';
+  const cleaned = String(raw).trim().toUpperCase();
   if (cleaned === 'A' || cleaned === 'B' || cleaned === 'C' || cleaned === 'D' || cleaned === 'E') {
     return cleaned;
   }
-  if (cleaned === 'M' || cleaned === 'MULTIPLE' || cleaned.startsWith('MULT')) {
+  if (
+    cleaned === 'M' ||
+    cleaned === 'MULTIPLE' ||
+    cleaned === 'INVALID' ||
+    cleaned.startsWith('MULT') ||
+    cleaned.startsWith('INVAL')
+  ) {
     return 'MULTIPLE';
   }
-  if (cleaned === '-' || cleaned === '' || cleaned === 'BLANK' || cleaned === 'NONE' || cleaned === 'N/A') {
+  if (
+    cleaned === '-' ||
+    cleaned === '' ||
+    cleaned === 'BLANK' ||
+    cleaned === 'NONE' ||
+    cleaned === 'NULL' ||
+    cleaned === 'N/A'
+  ) {
     return 'BLANK';
   }
   // Handle occasional "1:A" or "A." outputs gracefully
   const singleMatch = cleaned.match(/\b([A-E])\b/);
   if (singleMatch) return singleMatch[1];
   return 'BLANK';
+}
+
+function toStructuredMarkedOption(internalChoice: string): string | null {
+  if (internalChoice === 'BLANK') return null;
+  if (internalChoice === 'MULTIPLE') return 'INVALID';
+  return internalChoice;
 }
 
 app.post('/api/learner/omr-master-key', async (req, res) => {
@@ -1167,7 +1102,7 @@ app.post('/api/learner/omr-master-key', async (req, res) => {
       return res.status(400).json({ error: 'Please upload or capture a filled Master Answer Key OMR sheet.' });
     }
 
-    const clampedTotal = Math.max(10, Math.min(80, Math.round(Number(totalQuestions) || 20)));
+    const clampedTotal = Math.max(1, Math.min(200, Math.round(Number(totalQuestions) || 20)));
     const { mimeType, data } = stripDataUrlPrefix(image);
     const noteLang = lang === 'or' ? 'Write sheetNotes in concise Odia (max 15 words).' : 'Write sheetNotes in concise English (max 15 words).';
 
@@ -1179,16 +1114,18 @@ app.post('/api/learner/omr-master-key', async (req, res) => {
             {
               text:
                 `FAST OMR MASTER KEY EXTRACTION (${clampedTotal} questions: Q1 to Q${clampedTotal}). ` +
-                `The image is already tightly clipped to the numbered OMR bubble grid and converted to high-contrast black-on-white monochrome. ` +
-                `Read questions strictly in numerical order 1 through ${clampedTotal} across all columns. ` +
+                `The image shows the numbered OMR bubble grid across all columns (e.g. Columns 1–2, 1–3, or 1–4 covering Q1 to Q${clampedTotal}). ` +
+                `Read questions strictly in numerical order 1 through ${clampedTotal} across ALL columns and ALL rows — do NOT stop at Question 20. ` +
                 `Identify the single solidly filled black bubble ("A","B","C","D","E") per row, or "-" if all bubbles in the row remain hollow/unfilled. ${noteLang}`,
             },
           ],
         },
         config: {
           temperature: 0,
+          maxOutputTokens: Math.max(4096, Math.min(8192, clampedTotal * 70)),
+          thinkingConfig: { thinkingBudget: 0 },
           systemInstruction:
-            'You are an ultra-fast optical mark recognition (OMR) master answer key digitizer. Focus solely on darkened bubbles inside the numbered bubble grid. Output only the compact JSON array without extra reasoning.',
+            'You are an ultra-fast optical mark recognition (OMR) master answer key digitizer. Focus solely on darkened bubbles across every column and row inside the numbered bubble grid. Output only the compact JSON array without extra reasoning.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1297,7 +1234,7 @@ app.post('/api/learner/omr', async (req, res) => {
     } = req.body as {
       image?: string;
       headerImage?: string;
-      answerKey?: string;
+      answerKey?: string | Record<string, string> | string[];
       totalQuestions?: number;
       rollDigits?: number;
       lang?: AppLanguage;
@@ -1306,7 +1243,11 @@ app.post('/api/learner/omr', async (req, res) => {
     if (!image) {
       return res.status(400).json({ error: 'Please upload or capture an OMR sheet photo.' });
     }
-    if (!answerKey?.trim()) {
+    if (
+      !answerKey ||
+      (typeof answerKey === 'string' && !answerKey.trim()) ||
+      (typeof answerKey === 'object' && !Array.isArray(answerKey) && Object.keys(answerKey).length === 0)
+    ) {
       return res.status(400).json({ error: 'Please provide the Answer Key (e.g., 1:A, 2:C, 3:B).' });
     }
 
@@ -1318,16 +1259,19 @@ app.post('/api/learner/omr', async (req, res) => {
     }
 
     const questionNumbers = Array.from(keyMap.keys()).sort((a, b) => a - b);
-    const maxQuestionNum = Math.min(
-      80,
-      Math.max(
-        questionNumbers[questionNumbers.length - 1] || 20,
-        Math.min(80, Math.max(0, Math.round(Number(requestedTotal) || 0)))
-      )
+    const highestKeyNum = questionNumbers[questionNumbers.length - 1] || keyMap.size;
+    // Dynamically derive totalQuestions from the uploaded Answer Key (never clamped to 20 or 80)
+    const totalQuestions = Math.max(keyMap.size, highestKeyNum);
+    const scanTargetMax = Math.min(
+      200,
+      Math.max(totalQuestions, Math.round(Number(requestedTotal) || 0))
     );
     const clampedRollDigits = Math.max(2, Math.min(5, Math.round(Number(rollDigits) || 3)));
     const { mimeType, data } = stripDataUrlPrefix(image);
-    const noteLang = lang === 'or' ? 'Write sheetNotes in concise Odia (max 15 words).' : 'Write sheetNotes in concise English (max 15 words).';
+    const noteLang =
+      lang === 'or'
+        ? 'Write sheetNotes in concise Odia (max 18 words).'
+        : 'Write sheetNotes in concise English (max 18 words).';
 
     const cleanupJobId = generateCleanupJobId('omr');
     const stagedFiles: Array<{ mimeType: string; data: string }> = [{ mimeType, data }];
@@ -1346,14 +1290,17 @@ app.post('/api/learner/omr', async (req, res) => {
     try {
       parts.push({
         text:
-          `FAST OMR BUBBLE-GRID SCAN (Questions 1 to ${maxQuestionNum}). ` +
-          `Image 1 is tightly clipped to the numbered OMR answer bubble grid and converted to high-contrast black-on-white monochrome. ` +
+          `FULL MULTI-COLUMN OMR SCAN: Questions 1 to ${scanTargetMax} (${scanTargetMax} total questions from the uploaded Answer Key). ` +
+          `Step 1 — Visual Completeness Check: Carefully read the printed question numbers and bubble rows across EVERY column in the image frame. ` +
+          `Set "detectedQuestionCount" to the exact count of question rows (1..${scanTargetMax}) physically visible in the image, and list any missing/cropped question numbers in "missingQuestions" (empty array [] if all ${scanTargetMax} rows are visible). ` +
+          `CRITICAL: A visible row whose bubbles are all hollow/blank (unattempted) STILL counts as visible in "detectedQuestionCount" and is NOT missing! ONLY report questions as missing if their rows are physically absent, cropped off the edge, or unreadable. ` +
+          `Step 2 — Multi-Column Bubble Reading: Inspect EVERY column and EVERY row from Question 1 through Question ${scanTargetMax} (do NOT stop at Question 20). ` +
           (headerImage
-            ? `Image 2 is the top identification strip showing Class/Section and a ${clampedRollDigits}-digit Roll Number bubbling grid (digits 0–9 vertically per column). ` +
-              `Read "detectedRollNumber" as the ${clampedRollDigits}-digit string from the darkened Roll Number bubbles (or handwritten digits if bubbles are empty; return empty string if unreadable), and read "detectedClassSection" (e.g. "Class 10 - Sec A") if visible. `
+            ? `Image 2 is the top identification strip showing Class/Section and a ${clampedRollDigits}-digit Roll Number bubbling grid (digits 0–9 vertically per column). Read "detectedRollNumber" and "detectedClassSection" if visible (otherwise empty string). `
             : `If a Roll Number or Class/Section is visible in the image, return "detectedRollNumber" and "detectedClassSection"; otherwise return empty strings. `) +
-          `Scan answer columns in ascending question order 1..${maxQuestionNum}. ` +
-          `Return "answers" as a compact array of exact length ${maxQuestionNum}, where index i corresponds to Question i+1 using ONLY: "A","B","C","D","E" for a single solidly filled black bubble, "-" if all bubbles remain hollow/unfilled, or "M" if multiple bubbles are solidly filled. ${noteLang}`,
+          `Return "answers" as a JSON array of exact length ${scanTargetMax} covering Question 1 to Question ${scanTargetMax} in order, each with: ` +
+          `{ "questionNumber": integer (1..${scanTargetMax}), "markedOption": "A"|"B"|"C"|"D"|"E"|null|"INVALID", "confidence": number (0..100) }. ` +
+          `Rules: Set markedOption to "A","B","C","D" (or "E") if one bubble is solidly filled; explicitly set markedOption to null (with confidence >= 70) if the row is visible and all bubbles are blank/unfilled; explicitly set markedOption to "INVALID" if two or more bubbles are darkened; if a question row is cropped/missing from the image, set markedOption: null and confidence: 0. Never skip questions in "answers". ${noteLang}`,
       });
 
       const response = await generateContentWithFallback(
@@ -1361,21 +1308,36 @@ app.post('/api/learner/omr', async (req, res) => {
           contents: { parts },
           config: {
             temperature: 0,
+            maxOutputTokens: Math.max(4096, Math.min(16384, scanTargetMax * 80)),
+            thinkingConfig: { thinkingBudget: 0 },
             systemInstruction:
-              'You are a high-speed precision OMR (Optical Mark Recognition) reader. Inspect strictly the bubble grid rows and roll number grid without guessing. Return only the minimal compact JSON schema.',
+              'You are a high-speed precision OMR (Optical Mark Recognition) reader. Always verify how many numbered question rows are physically present in the image first, then read every column and every row up to totalQuestions without stopping at 20. Output strict structured JSON only.',
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
               properties: {
+                detectedQuestionCount: { type: Type.INTEGER },
+                missingQuestions: {
+                  type: Type.ARRAY,
+                  items: { type: Type.INTEGER },
+                },
                 answers: {
                   type: Type.ARRAY,
-                  items: { type: Type.STRING },
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      questionNumber: { type: Type.INTEGER },
+                      markedOption: { type: Type.STRING, nullable: true },
+                      confidence: { type: Type.NUMBER },
+                    },
+                    required: ['questionNumber', 'markedOption', 'confidence'],
+                  },
                 },
                 detectedRollNumber: { type: Type.STRING },
                 detectedClassSection: { type: Type.STRING },
                 sheetNotes: { type: Type.STRING },
               },
-              required: ['answers', 'sheetNotes'],
+              required: ['detectedQuestionCount', 'missingQuestions', 'answers', 'sheetNotes'],
             },
           },
         },
@@ -1383,22 +1345,114 @@ app.post('/api/learner/omr', async (req, res) => {
       );
 
       const parsed = parseJsonSafe<{
-        answers: string[];
+        answers: Array<{
+          questionNumber?: number;
+          markedOption?: string | null;
+          confidence?: number;
+        }>;
+        detectedQuestionCount?: number;
+        missingQuestions?: number[];
         detectedRollNumber?: string;
         detectedClassSection?: string;
         sheetNotes: string;
       }>(response.text, 'Could not read OMR bubble sheet.');
 
-      const rawAnswers = Array.isArray(parsed.answers) ? parsed.answers : [];
+      const rawItems = Array.isArray(parsed.answers) ? parsed.answers : [];
+      const itemByQ = new Map<
+        number,
+        { markedOption: string; confidence: number }
+      >();
+
+      rawItems.forEach((entry, idx) => {
+        if (entry && typeof entry === 'object') {
+          const qNum =
+            Number.isInteger(entry.questionNumber) && Number(entry.questionNumber) >= 1
+              ? Number(entry.questionNumber)
+              : idx + 1;
+          const conf = Number.isFinite(entry.confidence)
+            ? Math.max(0, Math.min(100, Number(entry.confidence)))
+            : 88;
+          itemByQ.set(qNum, {
+            markedOption: normalizeCompactBubbleCode(entry.markedOption),
+            confidence: conf,
+          });
+        } else if (typeof entry === 'string' || entry === null) {
+          itemByQ.set(idx + 1, {
+            markedOption: normalizeCompactBubbleCode(entry),
+            confidence: 88,
+          });
+        }
+      });
+
+      const modelReportedMissing = new Set(
+        (Array.isArray(parsed.missingQuestions) ? parsed.missingQuestions : []).filter(
+          (n): n is number => Number.isInteger(n) && keyMap.has(n)
+        )
+      );
+
+      const missingQuestionNumbers: number[] = [];
+      let visibleInKeyCount = 0;
+
+      for (const qNum of questionNumbers) {
+        const entry = itemByQ.get(qNum);
+        const explicitlyMissing =
+          !entry ||
+          modelReportedMissing.has(qNum) ||
+          entry.confidence === 0;
+        if (explicitlyMissing) {
+          missingQuestionNumbers.push(qNum);
+        } else {
+          visibleInKeyCount++;
+        }
+      }
+
+      const modelDetectedCount =
+        Number.isFinite(parsed.detectedQuestionCount) && Number(parsed.detectedQuestionCount) >= 0
+          ? Math.min(questionNumbers.length, Math.round(Number(parsed.detectedQuestionCount)))
+          : visibleInKeyCount;
+      const detectedCount = Math.min(visibleInKeyCount, modelDetectedCount);
+
+      let incompleteScanWarning: string | null = null;
+      if (detectedCount < questionNumbers.length || missingQuestionNumbers.length > 0) {
+        const previewMissing =
+          missingQuestionNumbers.length > 0
+            ? missingQuestionNumbers
+                .slice(0, 6)
+                .map((q) => `Q${q}`)
+                .join(', ') +
+              (missingQuestionNumbers.length > 6
+                ? ` (+${missingQuestionNumbers.length - 6} more)`
+                : '')
+            : `${questionNumbers.length - detectedCount} rows`;
+        incompleteScanWarning =
+          lang === 'or'
+            ? `ଫଟୋରେ ${questionNumbers.length}ଟି ପ୍ରଶ୍ନ ମଧ୍ୟରୁ କେବଳ ${detectedCount}ଟି ଚିହ୍ନଟ ହୋଇଛି (${previewMissing} ମିଳୁନାହିଁ)। ଦୟାକରି ସମ୍ପୂର୍ଣ୍ଣ OMR ସିଟ୍‌କୁ ସମତଳ ରଖି ଫ୍ରେମ୍ ଭିତରେ ପୁନଃ ଫଟୋ ନିଅନ୍ତୁ।`
+            : `Detected only ${detectedCount} of ${questionNumbers.length} questions (${previewMissing} missing or cut off). Please retake the photo with the entire OMR sheet flat and clearly visible inside the frame.`;
+      }
 
       let correctCount = 0;
       let incorrectCount = 0;
       let invalidMultipleCount = 0;
       let unattemptedCount = 0;
 
+      const structuredAnswers: Array<{
+        questionNumber: number;
+        markedOption: string | null;
+        confidence: number;
+      }> = [];
+
       const breakdown = questionNumbers.map((qNum) => {
         const correctOption = keyMap.get(qNum)!;
-        const markedOption = normalizeCompactBubbleCode(rawAnswers[qNum - 1]);
+        const readEntry = itemByQ.get(qNum);
+        const markedOption = readEntry?.markedOption ?? 'BLANK';
+        const confidence = readEntry?.confidence ?? 0;
+
+        structuredAnswers.push({
+          questionNumber: qNum,
+          markedOption: toStructuredMarkedOption(markedOption),
+          confidence,
+        });
+
         let status: 'CORRECT' | 'INCORRECT' | 'UNATTEMPTED' | 'INVALID_MULTIPLE' = 'INCORRECT';
         let marksAwarded = 0;
 
@@ -1428,9 +1482,10 @@ app.post('/api/learner/omr', async (req, res) => {
         };
       });
 
-      const totalQuestions = questionNumbers.length;
+      const gradedTotal = questionNumbers.length;
+      const attemptedCount = Math.max(0, gradedTotal - unattemptedCount);
       const accuracyPercent =
-        totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 1000) / 10 : 0;
+        gradedTotal > 0 ? Math.round((correctCount / gradedTotal) * 1000) / 10 : 0;
       const scanDurationMs = Math.max(1, Date.now() - startedAt);
       const cleanedRoll = (parsed.detectedRollNumber || '').replace(/\D/g, '') || null;
       const cleanedClass = (parsed.detectedClassSection || '').trim() || null;
@@ -1438,7 +1493,9 @@ app.post('/api/learner/omr', async (req, res) => {
       const purgeReceipt = await purgeTempStudentCopies(cleanupJobId);
 
       res.json({
-        totalQuestions,
+        totalQuestions: gradedTotal,
+        detectedCount,
+        attemptedCount,
         score: correctCount,
         correctCount,
         graceCount: 0,
@@ -1446,9 +1503,14 @@ app.post('/api/learner/omr', async (req, res) => {
         invalidMultipleCount,
         unattemptedCount,
         accuracyPercent,
+        missingQuestionNumbers,
+        incompleteScanWarning,
+        answers: structuredAnswers,
         detectedRollNumber: cleanedRoll,
         detectedClassSection: cleanedClass,
-        sheetNotes: parsed.sheetNotes || (lang === 'or' ? 'OMR ବବଲ୍ ଗ୍ରିଡ୍ ସ୍କାନ୍ ସମ୍ପୂର୍ଣ୍ଣ।' : 'OMR bubble grid evaluated.'),
+        sheetNotes:
+          parsed.sheetNotes ||
+          (lang === 'or' ? 'OMR ବବଲ୍ ଗ୍ରିଡ୍ ସ୍କାନ୍ ସମ୍ପୂର୍ଣ୍ଣ।' : 'OMR bubble grid evaluated.'),
         scanDurationMs,
         breakdown,
         cleanupJobId,
@@ -1472,17 +1534,19 @@ const QUESTION_PAPER_MODELS = [
   'gemini-4-hydrogen',
 ] as const;
 
-app.post('/api/learner/question-paper', async (req, res) => {
+app.post('/api/learner/question-paper', requireRole(['teacher', 'admin']), async (req, res) => {
   try {
     const {
-      schoolName = 'Govt. Nodal High School',
+      schoolName = 'Sahayata Smart School',
       examTitle = 'Unit Examination',
-      grade = 'Class 10',
-      subject = 'Science',
-      chapter = 'Light - Reflection and Refraction',
+      grade = '',
+      subject = '',
+      chapter = '',
+      topic = '',
       duration = '1 Hour 30 Minutes',
       difficulty = 'Standard',
       distribution,
+      resourceLinks,
       lang = 'en',
     } = req.body as {
       schoolName?: string;
@@ -1490,8 +1554,10 @@ app.post('/api/learner/question-paper', async (req, res) => {
       grade?: string;
       subject?: string;
       chapter?: string;
+      topic?: string;
       duration?: string;
       difficulty?: 'Easy' | 'Standard' | 'Challenging';
+      resourceLinks?: Array<{ title?: string; type?: string; url?: string }>;
       distribution?: {
         mcqCount?: number;
         mcqMarks?: number;
@@ -1530,9 +1596,27 @@ app.post('/api/learner/question-paper', async (req, res) => {
       difficulty === 'Easy' || difficulty === 'Challenging' ? difficulty : 'Standard';
     const langInstruction = getLanguageDirective(lang);
 
+    const safeTopic = typeof topic === 'string' ? topic.trim().slice(0, 160) : '';
+
+    let vaultContext = '';
+    try {
+      const retrieved = await getSheetAiContextBlock({
+        className: grade,
+        subject,
+        chapter,
+        topic: safeTopic || undefined,
+        role: 'teacher',
+        explicitLinks: Array.isArray(resourceLinks) ? resourceLinks : undefined,
+      });
+      vaultContext = retrieved.contextBlock;
+    } catch {
+      // Non-blocking Google Sheet CMS fallback
+    }
+
     const response = await generateContentWithFallback(
       {
         contents:
+          (vaultContext ? `${vaultContext}\n\n` : '') +
           `Generate a formal, well-balanced school question paper with a complete Answer Key & Marking Scheme.\n` +
           `Exam Details:\n` +
           `- School: ${schoolName}\n` +
@@ -1540,7 +1624,8 @@ app.post('/api/learner/question-paper', async (req, res) => {
           `- Class: ${grade}\n` +
           `- Subject: ${subject}\n` +
           `- Difficulty Level: ${safeDifficulty} (tailor cognitive depth and question complexity accordingly)\n` +
-          `- Chapter / Topic: ${chapter}\n` +
+          `- Chapter: ${chapter}\n` +
+          (safeTopic ? `- Specific Focus Topic: ${safeTopic} (prioritize questions directly testing this topic)\n` : '') +
           `- Time Allowed: ${duration}\n` +
           `- Full Marks: ${totalMarks}\n\n` +
           `Required Exact Question Distribution:\n` +
@@ -1788,7 +1873,7 @@ app.post('/api/learner/photo-solver', async (req, res) => {
   }
 });
 
-app.post('/api/learner/pdf-notes', async (req, res) => {
+app.post('/api/learner/pdf-notes', requireRole(['teacher', 'admin']), async (req, res) => {
   try {
     const {
       fileData,
@@ -1931,839 +2016,6 @@ app.post('/api/learner/pdf-notes', async (req, res) => {
 });
 
 // ============================================================================
-// 3. SMART VISION ROUTES (BLIND & ELDERLY ASSISTANT)
-// ============================================================================
-
-app.post('/api/vision/scene', async (req, res) => {
-  try {
-    const { image, lang = 'en' } = req.body as {
-      image?: string;
-      lang?: AppLanguage;
-    };
-    if (!image) {
-      return res.status(400).json({ error: 'Please capture or upload an image.' });
-    }
-
-    const { mimeType, data } = stripDataUrlPrefix(image);
-    const langInstruction = getLanguageDirective(lang);
-
-    const response = await generateContentWithFallback({
-        contents: {
-          parts: [
-            { inlineData: { mimeType, data } },
-            {
-              text:
-                'Describe this image immediately for a blind or elderly person holding a phone in front of them. ' +
-                'First mention any immediate obstacles, stairs, vehicles, or safety hazards. ' +
-                'If Indian currency notes or coins are visible, clearly identify the exact rupee denomination and count. ' +
-                'Read any prominent text or signboards, and describe the main objects and spatial layout (left, center, right, near/far).',
-            },
-          ],
-        },
-        config: {
-          systemInstruction:
-            'You are Divya Drishti, an assistive AI eyes companion for visually impaired and elderly citizens. Speak clearly, calmly, directly, and concisely so the spoken narration is immediately helpful. ' +
-            langInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              spokenNarration: { type: Type.STRING },
-              hazards: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              currencyDetected: { type: Type.STRING, nullable: true },
-              visibleText: { type: Type.STRING, nullable: true },
-              objectsDetected: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-            },
-            required: ['spokenNarration', 'hazards', 'objectsDetected'],
-          },
-        },
-    });
-
-    const parsed = parseJsonSafe(response.text, 'Could not analyze scene.');
-    res.json(parsed);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
-
-app.post('/api/vision/medicine', async (req, res) => {
-  try {
-    const { image, lang = 'en' } = req.body as {
-      image?: string;
-      lang?: AppLanguage;
-    };
-    if (!image) {
-      return res.status(400).json({ error: 'Please capture or upload a medicine strip or bottle photo.' });
-    }
-
-    const todayStr = new Date().toISOString().split('T')[0];
-    const { mimeType, data } = stripDataUrlPrefix(image);
-    const langInstruction = getLanguageDirective(lang);
-
-    const response = await generateContentWithFallback({
-        contents: {
-          parts: [
-            { inlineData: { mimeType, data } },
-            {
-              text:
-                `Today's date is ${todayStr}. Carefully read this medicine strip, tablet pack, syrup bottle, or box. ` +
-                `Extract: (1) Medicine Name & strength, (2) Purpose/Common medical use in simple terms, (3) Important Dosage Warning & doctor consultation note, ` +
-                `(4) Exact Expiry Date printed on the package (e.g., EXP 08/2025 or EXP NOV 2026). ` +
-                `Compare the printed Expiry Date against today (${todayStr}) and set expiryStatus to: ` +
-                `"EXPIRED" if past today's date, "EXPIRING_SOON" if expiring within the next 60 days, "SAFE" if more than 60 days away, or "NOT_VISIBLE" if the expiry date cannot be clearly seen in the photo. ` +
-                `Never guess an expiry date if it is obscured or blurry — mark it NOT_VISIBLE and advise checking the other side of the strip.`,
-            },
-          ],
-        },
-        config: {
-          systemInstruction:
-            'You are a careful Pharmacist Assistant helping elderly and visually impaired users read medicine labels safely. Prioritize patient safety above everything. Always remind users to follow their doctor’s prescription. ' +
-            langInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              medicineName: { type: Type.STRING },
-              composition: { type: Type.STRING },
-              purpose: { type: Type.STRING },
-              dosageWarning: { type: Type.STRING },
-              expiryDate: { type: Type.STRING },
-              expiryStatus: {
-                type: Type.STRING,
-                enum: ['EXPIRED', 'EXPIRING_SOON', 'SAFE', 'NOT_VISIBLE'],
-              },
-              expiryMessage: { type: Type.STRING },
-              spokenSummary: { type: Type.STRING },
-            },
-            required: [
-              'medicineName',
-              'composition',
-              'purpose',
-              'dosageWarning',
-              'expiryDate',
-              'expiryStatus',
-              'expiryMessage',
-              'spokenSummary',
-            ],
-          },
-        },
-    });
-
-    const parsed = parseJsonSafe(response.text, 'Could not read medicine label.');
-    res.json(parsed);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
-
-// ============================================================================
-// 4. WEATHER & DISASTER ALERT ROUTE (OPEN-METEO + GEMINI ADVISORY)
-// ============================================================================
-
-const ODISHA_COORDS_FALLBACK: Record<string, { lat: number; lon: number; displayName: string }> = {
-  sambalpur: { lat: 21.4669, lon: 83.9812, displayName: 'Sambalpur, Odisha' },
-  subarnapur: { lat: 20.8332, lon: 83.9167, displayName: 'Subarnapur (Sonepur), Odisha' },
-  sonepur: { lat: 20.8332, lon: 83.9167, displayName: 'Subarnapur (Sonepur), Odisha' },
-  bhubaneswar: { lat: 20.2961, lon: 85.8245, displayName: 'Bhubaneswar, Odisha' },
-  cuttack: { lat: 20.4625, lon: 85.883, displayName: 'Cuttack, Odisha' },
-  puri: { lat: 19.8135, lon: 85.8312, displayName: 'Puri, Odisha' },
-  balasore: { lat: 21.4934, lon: 86.9135, displayName: 'Balasore, Odisha' },
-  bargarh: { lat: 21.3355, lon: 83.6194, displayName: 'Bargarh, Odisha' },
-  balangir: { lat: 20.7011, lon: 83.4846, displayName: 'Balangir, Odisha' },
-  koraput: { lat: 18.8135, lon: 82.7123, displayName: 'Koraput, Odisha' },
-  berhampur: { lat: 19.315, lon: 84.7941, displayName: 'Berhampur (Ganjam), Odisha' },
-  rourkela: { lat: 22.2604, lon: 84.8536, displayName: 'Rourkela (Sundargarh), Odisha' },
-};
-
-function describeWmoCode(code: number): string {
-  if (code === 0) return 'Clear Sky';
-  if (code <= 3) return 'Partly Cloudy';
-  if (code === 45 || code === 48) return 'Fog / Mist';
-  if (code >= 51 && code <= 57) return 'Light Drizzle';
-  if (code >= 61 && code <= 65) return 'Rain';
-  if (code >= 66 && code <= 67) return 'Freezing Rain';
-  if (code >= 80 && code <= 82) return 'Rain Showers';
-  if (code >= 95) return 'Thunderstorm';
-  return 'Cloudy';
-}
-
-app.post('/api/weather', async (req, res) => {
-  try {
-    const { query, lat, lon, lang = 'en' } = req.body as {
-      query?: string;
-      lat?: number;
-      lon?: number;
-      lang?: AppLanguage;
-    };
-
-    let latitude = lat;
-    let longitude = lon;
-    let locationName = query?.trim() || 'Sambalpur, Odisha';
-
-    if (latitude === undefined || longitude === undefined) {
-      const normalized = locationName.toLowerCase().replace(/,.*$/, '').trim();
-      const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
-        normalized
-      )}&count=5&language=en&format=json`;
-      const geoResp = await fetch(geoUrl);
-      if (geoResp.ok) {
-        const geoJson = (await geoResp.json()) as {
-          results?: Array<{
-            name: string;
-            admin1?: string;
-            country?: string;
-            country_code?: string;
-            latitude: number;
-            longitude: number;
-          }>;
-        };
-        const results = geoJson.results || [];
-        const preferred =
-          results.find((r) => r.country_code === 'IN' && r.admin1?.toLowerCase().includes('odisha')) ||
-          results.find((r) => r.country_code === 'IN') ||
-          results[0];
-        if (preferred) {
-          latitude = preferred.latitude;
-          longitude = preferred.longitude;
-          locationName = [preferred.name, preferred.admin1, preferred.country]
-            .filter(Boolean)
-            .join(', ');
-        }
-      }
-
-      if (latitude === undefined || longitude === undefined) {
-        const fallback = ODISHA_COORDS_FALLBACK[normalized];
-        if (fallback) {
-          latitude = fallback.lat;
-          longitude = fallback.lon;
-          locationName = fallback.displayName;
-        } else {
-          return res.status(404).json({
-            error: `Location "${locationName}" could not be found. Try entering a District name like Sambalpur, Subarnapur, Cuttack, or Puri.`,
-          });
-        }
-      }
-    } else {
-      locationName = `Current Location (${latitude.toFixed(2)}°N, ${longitude.toFixed(2)}°E)`;
-    }
-
-    const weatherUrl =
-      `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}` +
-      `&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m` +
-      `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max` +
-      `&timezone=auto&forecast_days=3`;
-
-    const weatherResp = await fetch(weatherUrl);
-    if (!weatherResp.ok) {
-      throw new Error('Failed to fetch live weather data from Open-Meteo.');
-    }
-
-    const weatherData = (await weatherResp.json()) as {
-      current: {
-        temperature_2m: number;
-        relative_humidity_2m: number;
-        apparent_temperature: number;
-        precipitation: number;
-        weather_code: number;
-        wind_speed_10m: number;
-        time: string;
-      };
-      daily: {
-        time: string[];
-        weather_code: number[];
-        temperature_2m_max: number[];
-        temperature_2m_min: number[];
-        precipitation_sum: number[];
-        precipitation_probability_max: number[];
-        wind_speed_10m_max: number[];
-      };
-    };
-
-    const currentSummary = {
-      temperature: weatherData.current.temperature_2m,
-      feelsLike: weatherData.current.apparent_temperature,
-      humidity: weatherData.current.relative_humidity_2m,
-      windSpeed: weatherData.current.wind_speed_10m,
-      precipitation: weatherData.current.precipitation,
-      weatherCode: weatherData.current.weather_code,
-      condition: describeWmoCode(weatherData.current.weather_code),
-      observedAt: weatherData.current.time,
-    };
-
-    const forecast = weatherData.daily.time.map((date, idx) => ({
-      date,
-      tempMax: weatherData.daily.temperature_2m_max[idx],
-      tempMin: weatherData.daily.temperature_2m_min[idx],
-      rainMm: weatherData.daily.precipitation_sum[idx],
-      rainChance: weatherData.daily.precipitation_probability_max[idx],
-      maxWind: weatherData.daily.wind_speed_10m_max[idx],
-      weatherCode: weatherData.daily.weather_code[idx],
-      condition: describeWmoCode(weatherData.daily.weather_code[idx]),
-    }));
-
-    const langInstruction = getLanguageDirective(lang);
-
-    const advisoryResp = await generateContentWithFallback({
-        contents:
-          `Live Weather for ${locationName}:\n` +
-          `Current: ${currentSummary.temperature}°C (feels like ${currentSummary.feelsLike}°C), Humidity ${currentSummary.humidity}%, Wind ${currentSummary.windSpeed} km/h, Rain ${currentSummary.precipitation} mm, Condition: ${currentSummary.condition}.\n` +
-          `3-Day Forecast:\n` +
-          forecast
-            .map(
-              (d) =>
-                `- ${d.date}: High ${d.tempMax}°C, Low ${d.tempMin}°C, Rain ${d.rainMm}mm (${d.rainChance}% chance), Max Wind ${d.maxWind} km/h, ${d.condition}`
-            )
-            .join('\n') +
-          `\nGenerate actionable agricultural and disaster safety advisories for local farmers and families: ` +
-          `(1) Overall alertLevel (NORMAL, ADVISORY, WARNING, or SEVERE based on real temperatures/rain/wind — e.g. heatwave if >40°C, heavy rain/cyclone risk if rain >35mm or wind >45km/h), ` +
-          `(2) Clear Pesticide Spraying recommendation for today (SAFE, CAUTION, or AVOID — consider rain chance, wind speed >15 km/h, and heat), ` +
-          `(3) 3-4 practical farming advisories (irrigation, harvesting, paddy drainage, storage), ` +
-          `(4) 2-3 human/livestock safety precautions, and (5) a clear spokenSummary for Read Aloud.`,
-        config: {
-          systemInstruction:
-            'You are an Agro-Meteorologist and Disaster Preparedness Advisor serving rural Odisha and India. Base all warnings strictly on the provided live weather telemetry without fabricating extreme disasters if the weather is mild. ' +
-            langInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              alertLevel: {
-                type: Type.STRING,
-                enum: ['NORMAL', 'ADVISORY', 'WARNING', 'SEVERE'],
-              },
-              headline: { type: Type.STRING },
-              pesticideSprayStatus: {
-                type: Type.STRING,
-                enum: ['SAFE', 'CAUTION', 'AVOID'],
-              },
-              pesticideSprayReason: { type: Type.STRING },
-              farmingAdvisories: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              safetyPrecautions: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              spokenSummary: { type: Type.STRING },
-            },
-            required: [
-              'alertLevel',
-              'headline',
-              'pesticideSprayStatus',
-              'pesticideSprayReason',
-              'farmingAdvisories',
-              'safetyPrecautions',
-              'spokenSummary',
-            ],
-          },
-        },
-    });
-
-    const advisory = parseJsonSafe(advisoryResp.text, 'Could not generate weather advisory.');
-
-    res.json({
-      location: { name: locationName, latitude, longitude },
-      current: currentSummary,
-      forecast,
-      advisory,
-    });
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
-
-// ============================================================================
-// 5. AI SIGN LANGUAGE BRIDGE ROUTES
-// ============================================================================
-
-app.post('/api/sign/interpret', async (req, res) => {
-  try {
-    const { image, lang = 'en' } = req.body as {
-      image?: string;
-      lang?: AppLanguage;
-    };
-    if (!image) {
-      return res.status(400).json({ error: 'Please capture or upload a hand gesture photo.' });
-    }
-
-    const { mimeType, data } = stripDataUrlPrefix(image);
-    const langInstruction = getLanguageDirective(lang);
-
-    const response = await generateContentWithFallback({
-        contents: {
-          parts: [
-            { inlineData: { mimeType, data } },
-            {
-              text:
-                'Interpret the hand gesture, Indian Sign Language (ISL), American Sign Language (ASL), finger-spelled letter/number, or everyday universal gesture shown in this photo (such as Hello, Help, Water, Pain, Yes, No, Thank You, Food, Stop, OK, Good, or numbers 0-9 / alphabets A-Z). ' +
-                'Provide the most likely sign meaning, a natural spoken phrase the person wants to communicate, confidence level, what handshape you observe, and up to 2 possible alternative interpretations if ambiguous. ' +
-                'If no hand or clear gesture is visible, state that clearly.',
-            },
-          ],
-        },
-        config: {
-          systemInstruction:
-            'You are a compassionate Sign Language Interpreter supporting communication between deaf/speech-impaired individuals and hearing community members. ' +
-            langInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              detectedSign: { type: Type.STRING },
-              spokenPhrase: { type: Type.STRING },
-              confidence: { type: Type.STRING },
-              gestureObserved: { type: Type.STRING },
-              alternatives: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-            },
-            required: ['detectedSign', 'spokenPhrase', 'confidence', 'gestureObserved', 'alternatives'],
-          },
-        },
-    });
-
-    const parsed = parseJsonSafe(response.text, 'Could not interpret hand gesture.');
-    res.json(parsed);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
-
-app.post('/api/sign/guide', async (req, res) => {
-  try {
-    const { sentence, lang = 'en' } = req.body as {
-      sentence?: string;
-      lang?: AppLanguage;
-    };
-    if (!sentence?.trim()) {
-      return res.status(400).json({ error: 'Please enter or speak a sentence to convert to sign steps.' });
-    }
-
-    const langInstruction = getLanguageDirective(lang);
-
-    const response = await generateContentWithFallback({
-        contents:
-          `Convert this sentence into a clear, step-by-step visual hand gesture guide so a hearing person can communicate clearly with a deaf or speech-impaired person (using simple Indian Sign Language / universal clear gestures): "${sentence.trim()}". ` +
-          `Break the sentence into 2 to 6 core concept words/steps. For each step, choose the closest visualIconType from: "wave", "open_palm", "point_self", "point_forward", "drink", "eat", "heart", "help", "stop", "yes_nod", "no_shake", "question", "medical", "number".`,
-        config: {
-          systemInstruction:
-            'You are an expert Sign Language Educator creating simple, crystal-clear visual gesture instructions that anyone can perform immediately during daily conversations or emergencies. ' +
-            langInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              originalSentence: { type: Type.STRING },
-              simplifiedGloss: { type: Type.STRING },
-              steps: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    word: { type: Type.STRING },
-                    handShape: { type: Type.STRING },
-                    movement: { type: Type.STRING },
-                    facialExpression: { type: Type.STRING },
-                    instruction: { type: Type.STRING },
-                    visualIconType: {
-                      type: Type.STRING,
-                      enum: [
-                        'wave',
-                        'open_palm',
-                        'point_self',
-                        'point_forward',
-                        'drink',
-                        'eat',
-                        'heart',
-                        'help',
-                        'stop',
-                        'yes_nod',
-                        'no_shake',
-                        'question',
-                        'medical',
-                        'number',
-                      ],
-                    },
-                  },
-                  required: [
-                    'word',
-                    'handShape',
-                    'movement',
-                    'facialExpression',
-                    'instruction',
-                    'visualIconType',
-                  ],
-                },
-              },
-            },
-            required: ['originalSentence', 'simplifiedGloss', 'steps'],
-          },
-        },
-    });
-
-    const parsed = parseJsonSafe(response.text, 'Could not generate sign language guide.');
-    res.json(parsed);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
-
-// ============================================================================
-// 6. SMART ROUTINE & DAILY PLANNER ROUTES (BRIEFING + BEDTIME STORIES/BHAJANS)
-// ============================================================================
-
-app.post('/api/routine/briefing', async (req, res) => {
-  try {
-    const {
-      dateIso,
-      lang = 'en',
-      region = 'Odisha & India',
-    } = req.body as {
-      dateIso?: string;
-      lang?: AppLanguage;
-      region?: string;
-    };
-
-    const safeDate = dateIso ? new Date(dateIso) : new Date();
-    const readableDate = Number.isNaN(safeDate.getTime())
-      ? new Date().toLocaleDateString('en-IN', {
-          weekday: 'long',
-          year: 'numeric',
-          month: 'long',
-          day: 'numeric',
-        })
-      : safeDate.toLocaleDateString('en-IN', {
-          weekday: 'long',
-          year: 'numeric',
-          month: 'long',
-          day: 'numeric',
-        });
-
-    const langInstruction = getLanguageDirective(lang);
-
-    const response = await generateContentWithFallback({
-      contents:
-        `Prepare a crisp, uplifting morning audio briefing for today (${readableDate}) for a resident of ${region}. ` +
-        `Include: ` +
-        `1. A warm morning greeting. ` +
-        `2. Date significance: authentic historical, national, international, or cultural significance of this calendar date (${readableDate}) — if no major global observance falls on it, share a genuine historical milestone or seasonal agricultural/cultural note for this month & day. ` +
-        `3. One memorable motivational quote with its author. ` +
-        `4. Exactly 4 concise, constructive daily news & awareness headlines covering India, Odisha, agriculture/rural welfare, science/education, or health tips (clearly written as brief audio-ready sentences). ` +
-        `5. A cohesive, smooth spokenScript (around 120-160 words) that reads the greeting, date significance, quote, and headlines naturally as a morning radio briefing.`,
-      config: {
-        systemInstruction:
-          'You are a warm, calm, trustworthy morning radio host and daily planner assistant. Keep headlines factual, grounded, constructive, and easy to listen to when waking up. ' +
-          langInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            greeting: { type: Type.STRING },
-            dateLabel: { type: Type.STRING },
-            dateSignificance: { type: Type.STRING },
-            motivationalQuote: { type: Type.STRING },
-            quoteAuthor: { type: Type.STRING },
-            newsHeadlines: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  topic: { type: Type.STRING },
-                  headline: { type: Type.STRING },
-                },
-                required: ['topic', 'headline'],
-              },
-            },
-            spokenScript: { type: Type.STRING },
-          },
-          required: [
-            'greeting',
-            'dateLabel',
-            'dateSignificance',
-            'motivationalQuote',
-            'quoteAuthor',
-            'newsHeadlines',
-            'spokenScript',
-          ],
-        },
-      },
-    });
-
-    const parsed = parseJsonSafe(response.text, 'Could not generate morning audio briefing.');
-    res.json(parsed);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
-
-app.post('/api/routine/bedtime-content', async (req, res) => {
-  try {
-    const {
-      mode = 'story',
-      theme = 'Lord Jagannath & Odisha Heritage',
-      lang = 'en',
-    } = req.body as {
-      mode?: 'bhajan' | 'story';
-      theme?: string;
-      lang?: AppLanguage;
-    };
-
-    const langInstruction = getLanguageDirective(lang);
-    const promptText =
-      mode === 'bhajan'
-        ? `Compose a serene, devotional evening bhajan / prayer contemplation inspired by "${theme}" suitable for winding down before sleep. Include 4 gentle lyrical verses/paragraphs, a short peaceful blessing, and a slow, soothing spokenScript for audio narration.`
-        : `Write a gentle, calming bedtime mythological story inspired by "${theme}" (Indian/Odisha timeless wisdom — e.g., Jagannath lore, Ramayana, Mahabharata, Puranas, or Panchatantra). Structure it into 4-5 soothing paragraphs with a peaceful moral/reflection and a calm spokenScript (180-240 words) suitable for listening before sleep.`;
-
-    const response = await generateContentWithFallback({
-      contents: promptText,
-      config: {
-        systemInstruction:
-          'You are a gentle evening storyteller and devotional guide. Write with peaceful rhythm, warmth, and cultural authenticity appropriate for families, elders, and students winding down for restful sleep. ' +
-          langInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING },
-            subtitle: { type: Type.STRING },
-            paragraphs: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-            moralOrBlessing: { type: Type.STRING },
-            spokenScript: { type: Type.STRING },
-          },
-          required: ['title', 'subtitle', 'paragraphs', 'moralOrBlessing', 'spokenScript'],
-        },
-      },
-    });
-
-    const parsed = parseJsonSafe(response.text, 'Could not generate bedtime content.');
-    res.json(parsed);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
-
-// ============================================================================
-// TRAFFIC AI ROUTES (Vehicle Density Detection + Road Safety & Violation Check)
-// ============================================================================
-
-app.post('/api/traffic/density', async (req, res) => {
-  try {
-    const { image, laneHint = 'Northbound Junction', lang = 'en' } = req.body as {
-      image?: string;
-      laneHint?: string;
-      lang?: AppLanguage;
-    };
-    if (!image) {
-      return res.status(400).json({ error: 'Please provide a road traffic image or frame.' });
-    }
-
-    const { mimeType, data } = stripDataUrlPrefix(image);
-    const langInstruction = getLanguageDirective(lang);
-
-    const response = await generateContentWithFallback({
-      contents: {
-        parts: [
-          { inlineData: { mimeType, data } },
-          {
-            text:
-              `Analyze this road traffic photo/camera frame (junction lane: ${laneHint}). ` +
-              `Carefully count visible vehicles in four exact categories: ` +
-              `1) twoWheelers (motorcycles, scooters, mopeds), ` +
-              `2) carsAndAutos (cars, SUVs, vans, auto-rickshaws, e-rickshaws), ` +
-              `3) busesAndTrucks (city buses, school buses, trucks, heavy commercial vehicles), ` +
-              `4) emergencyVehicles (ambulances, fire engines, police patrol vehicles with beacons/markings). ` +
-              `Compute congestionLevel strictly as one of: "LOW", "MODERATE", "HIGH", or "CRITICAL" based on vehicle count & lane occupancy (if an emergency vehicle is present, note it clearly in emergencyType such as "Ambulance" or "Fire Engine", otherwise "None"). ` +
-              `Recommend an adaptive green signal duration (recommendedGreenSeconds between 15 and 65 seconds: ~15-20s for LOW, ~30-35s for MODERATE, ~45-50s for HIGH, ~60s for CRITICAL, or 45-60s priority corridor if an emergency vehicle is approaching). ` +
-              `Provide concise sceneSummary, signalAdvisory, and spokenSummary.`,
-          },
-        ],
-      },
-      config: {
-        systemInstruction:
-          `You are an Intelligent Transportation Systems (ITS) Computer Vision Traffic Engineer for Indian urban and rural roads. ` +
-          `Count vehicles honestly from what is actually visible in the frame without exaggerating. ` +
-          langInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            twoWheelers: { type: Type.INTEGER },
-            carsAndAutos: { type: Type.INTEGER },
-            busesAndTrucks: { type: Type.INTEGER },
-            emergencyVehicles: { type: Type.INTEGER },
-            emergencyType: { type: Type.STRING },
-            congestionLevel: { type: Type.STRING },
-            recommendedGreenSeconds: { type: Type.INTEGER },
-            confidencePercent: { type: Type.NUMBER },
-            sceneSummary: { type: Type.STRING },
-            signalAdvisory: { type: Type.STRING },
-            spokenSummary: { type: Type.STRING },
-          },
-          required: [
-            'twoWheelers',
-            'carsAndAutos',
-            'busesAndTrucks',
-            'emergencyVehicles',
-            'emergencyType',
-            'congestionLevel',
-            'recommendedGreenSeconds',
-            'confidencePercent',
-            'sceneSummary',
-            'signalAdvisory',
-            'spokenSummary',
-          ],
-        },
-      },
-    });
-
-    const parsed = parseJsonSafe<Record<string, unknown>>(
-      response.text,
-      'Could not parse traffic density response.'
-    );
-    res.json(parsed);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
-
-app.post('/api/traffic/safety', async (req, res) => {
-  try {
-    const { image } = req.body as { image?: string };
-    if (!image) {
-      return res.status(400).json({ error: 'Please provide a road or rider photo to inspect.' });
-    }
-
-    const { mimeType, data } = stripDataUrlPrefix(image);
-
-    const response = await generateContentWithFallback({
-      contents: {
-        parts: [
-          { inlineData: { mimeType, data } },
-          {
-            text:
-              `Inspect this road, intersection, or rider photo for traffic safety compliance under Indian Motor Vehicles Act & Odisha road safety guidelines. ` +
-              `Evaluate: ` +
-              `1) helmetCheck — check if two-wheeler riders/pillions are visible and whether they are wearing helmets (status: "SAFE", "VIOLATION", or "NOT_VISIBLE"). ` +
-              `2) zebraCrossingCheck — check if a pedestrian zebra crossing is visible and whether vehicles are blocking/crossing over it improperly (status: "CLEAR", "OBSTRUCTED", or "NOT_VISIBLE"). ` +
-              `3) roadSignage — identify every visible traffic sign (e.g., School Ahead, Speed Limit 20/60, Stop, No Parking, Highway direction) and explain its meaning. ` +
-              `4) violationsFound — list any concrete road safety violations visible (with severity "LOW", "MEDIUM", or "HIGH" and brief rule/awareness note). ` +
-              `5) Provide complianceStatus ("COMPLIANT", "CAUTION", or "VIOLATION_DETECTED"), overallScore (0-100), 3-4 practical safetyTips, a citizenAdvisory, and a spokenSummary. ` +
-              `CRITICAL BILINGUAL REQUIREMENT: Populate EVERY "*En" field in clear, simple English AND EVERY "*Or" field in natural, accurate Odia script (ଓଡ଼ିଆ) so users can switch languages instantaneously.`,
-          },
-        ],
-      },
-      config: {
-        systemInstruction:
-          'You are a bilingual (English & Odia) Road Safety Inspector and Traffic Awareness Educator for Indian roads. Be factual, constructive, non-punitive, and accurate to what is visually present in the image.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            complianceStatus: { type: Type.STRING },
-            overallScore: { type: Type.INTEGER },
-            helmetCheck: {
-              type: Type.OBJECT,
-              properties: {
-                applicable: { type: Type.BOOLEAN },
-                status: { type: Type.STRING },
-                detailEn: { type: Type.STRING },
-                detailOr: { type: Type.STRING },
-              },
-              required: ['applicable', 'status', 'detailEn', 'detailOr'],
-            },
-            zebraCrossingCheck: {
-              type: Type.OBJECT,
-              properties: {
-                applicable: { type: Type.BOOLEAN },
-                status: { type: Type.STRING },
-                detailEn: { type: Type.STRING },
-                detailOr: { type: Type.STRING },
-              },
-              required: ['applicable', 'status', 'detailEn', 'detailOr'],
-            },
-            roadSignage: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  signNameEn: { type: Type.STRING },
-                  signNameOr: { type: Type.STRING },
-                  meaningEn: { type: Type.STRING },
-                  meaningOr: { type: Type.STRING },
-                },
-                required: ['signNameEn', 'signNameOr', 'meaningEn', 'meaningOr'],
-              },
-            },
-            violationsFound: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  titleEn: { type: Type.STRING },
-                  titleOr: { type: Type.STRING },
-                  severity: { type: Type.STRING },
-                  fineOrRuleNoteEn: { type: Type.STRING },
-                  fineOrRuleNoteOr: { type: Type.STRING },
-                },
-                required: ['titleEn', 'titleOr', 'severity', 'fineOrRuleNoteEn', 'fineOrRuleNoteOr'],
-              },
-            },
-            safetyTipsEn: { type: Type.ARRAY, items: { type: Type.STRING } },
-            safetyTipsOr: { type: Type.ARRAY, items: { type: Type.STRING } },
-            citizenAdvisoryEn: { type: Type.STRING },
-            citizenAdvisoryOr: { type: Type.STRING },
-            spokenSummaryEn: { type: Type.STRING },
-            spokenSummaryOr: { type: Type.STRING },
-          },
-          required: [
-            'complianceStatus',
-            'overallScore',
-            'helmetCheck',
-            'zebraCrossingCheck',
-            'roadSignage',
-            'violationsFound',
-            'safetyTipsEn',
-            'safetyTipsOr',
-            'citizenAdvisoryEn',
-            'citizenAdvisoryOr',
-            'spokenSummaryEn',
-            'spokenSummaryOr',
-          ],
-        },
-      },
-    });
-
-    const parsed = parseJsonSafe<Record<string, unknown>>(
-      response.text,
-      'Could not parse road safety analysis response.'
-    );
-    res.json(parsed);
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
-
-// ============================================================================
 // NATIVE NEURAL TEXT-TO-SPEECH ROUTE (ODIA or-IN & INDIAN ENGLISH en-IN)
 // ============================================================================
 
@@ -2882,211 +2134,6 @@ app.post('/api/tts', async (req, res) => {
       audioBase64,
       mimeType: 'audio/wav',
       langCode,
-    });
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
-
-// ============================================================================
-// SWASTHYA AI SYMPTOM CHECKER (EDUCATIONAL HEALTH GUIDANCE & CLINIC TRIAGE)
-// ============================================================================
-
-app.post('/api/swasthya/symptom-check', async (req, res) => {
-  try {
-    const {
-      symptoms = [],
-      duration = '1-3 days',
-      severity = 'mild',
-      severityScore = 4,
-      ageGroup = 'adult',
-      redFlags = [],
-      additionalNotes = '',
-      chronicContext = '',
-      lang = 'en',
-    } = req.body as {
-      symptoms?: string[];
-      duration?: string;
-      severity?: 'mild' | 'moderate' | 'severe';
-      severityScore?: number;
-      ageGroup?: 'child' | 'adult' | 'senior';
-      redFlags?: string[];
-      additionalNotes?: string;
-      chronicContext?: string;
-      lang?: AppLanguage;
-    };
-
-    const cleanSymptoms = Array.isArray(symptoms)
-      ? symptoms
-          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-          .map((s) => s.trim().slice(0, 120))
-          .slice(0, 15)
-      : [];
-    const cleanNotes = typeof additionalNotes === 'string' ? additionalNotes.trim().slice(0, 600) : '';
-    const cleanRedFlags = Array.isArray(redFlags)
-      ? redFlags
-          .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
-          .map((f) => f.trim().slice(0, 140))
-          .slice(0, 10)
-      : [];
-
-    if (cleanSymptoms.length === 0 && !cleanNotes) {
-      return res.status(400).json({
-        error: 'Please select or describe at least one current symptom before checking.',
-      });
-    }
-
-    const cleanDuration = typeof duration === 'string' ? duration.trim().slice(0, 80) : '1-3 days';
-    const cleanSeverity: 'mild' | 'moderate' | 'severe' =
-      severity === 'severe' || severity === 'moderate' ? severity : 'mild';
-    const cleanScore = Math.max(1, Math.min(10, Math.round(Number(severityScore) || 4)));
-    const cleanAgeGroup: 'child' | 'adult' | 'senior' =
-      ageGroup === 'child' || ageGroup === 'senior' ? ageGroup : 'adult';
-    const cleanChronic = typeof chronicContext === 'string' ? chronicContext.trim().slice(0, 300) : '';
-    const langInstruction = getLanguageDirective(lang === 'or' ? 'or' : 'en');
-
-    const promptText =
-      `Provide responsible, non-diagnostic general health education and care-level guidance for the following symptom log:\n` +
-      `- Logged Symptoms: ${cleanSymptoms.length > 0 ? cleanSymptoms.join(', ') : 'Described in notes'}\n` +
-      `- Duration: ${cleanDuration}\n` +
-      `- Reported Severity: ${cleanSeverity.toUpperCase()} (${cleanScore}/10)\n` +
-      `- Age Group: ${cleanAgeGroup}\n` +
-      `- Emergency Warning Signs Checked: ${cleanRedFlags.length > 0 ? cleanRedFlags.join(', ') : 'None checked'}\n` +
-      (cleanChronic ? `- Existing Chronic Conditions Noted by User: ${cleanChronic}\n` : '') +
-      (cleanNotes ? `- Additional User Notes: ${cleanNotes}\n` : '') +
-      `\nCare Level Selection Rules:\n` +
-      `1. "URGENT_CARE_NOW": Use whenever any emergency warning sign is checked, or when severe symptoms (especially chest pain, breathing distress, neurological signs, severe dehydration, or high persistent fever in a child/senior) warrant immediate medical attention or calling 108.\n` +
-      `2. "CLINIC_VISIT_ADVISED": Use for moderate symptoms, symptoms lasting more than 3 days, worsening symptoms, vulnerable age groups (child/senior) with moderate discomfort, or symptoms interacting with chronic conditions.\n` +
-      `3. "SELF_CARE_EDUCATION": Use ONLY for mild, short-duration symptoms without warning signs where general health education, rest, hydration, and careful monitoring are appropriate—while still noting clear signs for visiting a clinic.\n\n` +
-      `Strict Safety Rules:\n` +
-      `- NEVER diagnose a disease or state that the user has a specific medical condition.\n` +
-      `- NEVER prescribe antibiotics, steroids, prescription medications, or specific drug dosages.\n` +
-      `- Keep explanations clear, calm, empathetic, and practical for citizens in Odisha/India (referencing PHC/CHC clinics, qualified doctors, or 108 Ambulance where relevant).\n` +
-      `- Return valid JSON matching the schema.`;
-
-    const response = await generateContentWithFallback(
-      {
-        contents: promptText,
-        config: {
-          systemInstruction:
-            'You are a careful, empathetic public health educator for Swasthya (a community health companion in Odisha, India). You provide general health education and safe clinic-visit guidance based on logged symptom severity and duration. You NEVER diagnose medical conditions and NEVER prescribe medications or dosages. Always prioritize patient safety and encourage consulting qualified healthcare professionals. ' +
-            langInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              careLevel: {
-                type: Type.STRING,
-                description: 'Must be exactly one of: SELF_CARE_EDUCATION, CLINIC_VISIT_ADVISED, URGENT_CARE_NOW',
-              },
-              careHeadline: { type: Type.STRING },
-              careSummary: { type: Type.STRING },
-              recommendedFacilityType: { type: Type.STRING },
-              educationalContext: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    topic: { type: Type.STRING },
-                    explanation: { type: Type.STRING },
-                  },
-                  required: ['topic', 'explanation'],
-                },
-              },
-              homeComfortTips: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              whenToVisitClinic: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              questionsForDoctor: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              spokenSummary: { type: Type.STRING },
-            },
-            required: [
-              'careLevel',
-              'careHeadline',
-              'careSummary',
-              'recommendedFacilityType',
-              'educationalContext',
-              'homeComfortTips',
-              'whenToVisitClinic',
-              'questionsForDoctor',
-              'spokenSummary',
-            ],
-          },
-        },
-      },
-      ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
-    );
-
-    const parsed = parseJsonSafe<Record<string, unknown>>(
-      response.text,
-      'Could not generate health education guidance.'
-    );
-
-    // Deterministic server-side safety escalation guardrails
-    let careLevel: 'SELF_CARE_EDUCATION' | 'CLINIC_VISIT_ADVISED' | 'URGENT_CARE_NOW' =
-      parsed.careLevel === 'URGENT_CARE_NOW' ||
-      parsed.careLevel === 'CLINIC_VISIT_ADVISED' ||
-      parsed.careLevel === 'SELF_CARE_EDUCATION'
-        ? parsed.careLevel
-        : 'CLINIC_VISIT_ADVISED';
-
-    if (cleanRedFlags.length > 0) {
-      careLevel = 'URGENT_CARE_NOW';
-    } else if (cleanSeverity === 'severe' && careLevel === 'SELF_CARE_EDUCATION') {
-      careLevel = 'CLINIC_VISIT_ADVISED';
-    } else if (cleanSeverity === 'moderate' && cleanScore >= 7 && careLevel === 'SELF_CARE_EDUCATION') {
-      careLevel = 'CLINIC_VISIT_ADVISED';
-    }
-
-    const toStringList = (val: unknown, limit: number): string[] =>
-      Array.isArray(val)
-        ? val
-            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-            .map((item) => item.trim())
-            .slice(0, limit)
-        : [];
-
-    const educationalContext = Array.isArray(parsed.educationalContext)
-      ? parsed.educationalContext
-          .map((item: unknown) => {
-            const obj = (item ?? {}) as Record<string, unknown>;
-            return {
-              topic: typeof obj.topic === 'string' ? obj.topic.trim() : '',
-              explanation: typeof obj.explanation === 'string' ? obj.explanation.trim() : '',
-            };
-          })
-          .filter((entry) => entry.topic.length > 0 && entry.explanation.length > 0)
-          .slice(0, 4)
-      : [];
-
-    res.json({
-      careLevel,
-      careHeadline:
-        typeof parsed.careHeadline === 'string' && parsed.careHeadline.trim()
-          ? parsed.careHeadline.trim()
-          : careLevel === 'URGENT_CARE_NOW'
-          ? 'Prompt Medical Evaluation Recommended'
-          : careLevel === 'CLINIC_VISIT_ADVISED'
-          ? 'Visit a Local Clinic or Doctor Recommended'
-          : 'General Health Education & Home Monitoring',
-      careSummary: typeof parsed.careSummary === 'string' ? parsed.careSummary.trim() : '',
-      recommendedFacilityType:
-        typeof parsed.recommendedFacilityType === 'string'
-          ? parsed.recommendedFacilityType.trim()
-          : '',
-      educationalContext,
-      homeComfortTips: toStringList(parsed.homeComfortTips, 5),
-      whenToVisitClinic: toStringList(parsed.whenToVisitClinic, 5),
-      questionsForDoctor: toStringList(parsed.questionsForDoctor, 4),
-      spokenSummary: typeof parsed.spokenSummary === 'string' ? parsed.spokenSummary.trim() : '',
     });
   } catch (err) {
     const { status, message } = formatGeminiError(err);
@@ -3559,21 +2606,26 @@ app.post('/api/teacher/ai-analytics-gaps', async (req, res) => {
   }
 });
 
-// Digital Library (Admin-Curated Repository), Student Studio & Live News Headlines
+// Digital Library (Admin-Curated Repository) & Student Studio
 registerDigitalLibraryRoutes(app);
 registerStudentStudioRoutes(app);
-registerNewsHeadlineRoutes(app);
 registerSubjectiveEvaluatorRoutes(app);
 registerStudentCopyCleanupRoutes(app);
-registerCareerPipelineRoutes(app);
-registerCivicRouterRoutes(app);
 registerTimetableImportRoutes(app);
 registerClassroomSyncRoutes(app);
 registerAbsenteeEcosystemRoutes(app);
 registerJoyfulLearningRoutes(app);
-registerRegionalCommunityRoutes(app);
-registerIntegratedAiModuleRoutes(app);
 registerVoiceAssistantRoutes(app);
+registerRegistrationUploadRoutes(app);
+registerFaceAttendanceMatchRoutes(app);
+registerGoogleSheetCmsRoutes(app);
+registerBseK10Routes(app);
+registerPanchapadiRoutes(app);
+registerAuthAndAdminRoutes(app);
+registerJoyfulChapterRoutes(app);
+registerTlmRoutes(app);
+registerTenantHierarchyRoutes(app);
+registerStudentPracticeRoutes(app);
 
 // ============================================================================
 // VITE DEV MIDDLEWARE / PRODUCTION STATIC SERVING
@@ -3602,10 +2654,10 @@ async function startServer() {
     });
   }
 
+  attachGeminiLiveWebSocket(httpServer);
+
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Sahayata Hub server running on http://0.0.0.0:${PORT}`);
-    // Load previously cached career jobs from disk without starting any automated background syncs
-    startCareerIngestionScheduler();
+    console.log(`Learner Hub server running on http://0.0.0.0:${PORT}`);
   });
 }
 

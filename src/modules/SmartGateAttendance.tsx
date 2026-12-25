@@ -4,62 +4,72 @@ import {
   CameraOff,
   CheckCircle2,
   ClipboardList,
-  ExternalLink,
   ImagePlus,
   Loader2,
   RefreshCw,
   RotateCcw,
   ScanFace,
-  ShieldCheck,
   Trash2,
   UserPlus,
   Users,
-  UtensilsCrossed,
   Volume2,
   VolumeX,
   AlertCircle,
   Sparkles,
-  ScanLine,
   UserCheck,
-  Layers,
-  BellRing,
+  Download,
+  Upload,
+  AlertTriangle,
+  Check,
+  X,
+  Save,
 } from 'lucide-react';
 import type { Language } from '../types';
 import { speakText, stopSpeaking } from '../utils/speech';
 import {
-  MAX_DEMO_STUDENTS,
-  MDM_UPDATED_EVENT,
+  GEMINI_FACE_CONFIDENCE_THRESHOLD,
+  MAX_REGISTERED_STUDENTS,
   SMART_GATE_CLASSES,
-  SMART_GATE_UPDATED_EVENT,
   areSmartGateModelsLoaded,
+  bulkImportStudentsToIdb,
   classNameToMdmSection,
-  computeTodayLiveMdmPreview,
+  deleteStudentPermanentFromIdb,
+  detectAndCropFacesForAi,
   detectAndMatchFaces,
   drawSmartGateOverlay,
+  exportStudentRosterJson,
   extractSingleFaceDescriptor,
   formatTimeLabel,
-  getAttendanceSyncSourceLabel,
   getSectionLabel,
   getTodayLocalIso,
   hydrateSmartGateFromIdb,
   loadImageFileToCanvas,
   loadRegisteredStudents,
-  loadSmartGateMdmSyncMeta,
   loadSmartGateModels,
   loadTodayCheckIns,
-  resetTodaySmartGateDemo,
-  saveRegisteredStudents,
+  matchCroppedFacesOffline,
+  matchCroppedFacesWithGemini,
+  parseImportedStudentRosterJson,
+  saveStudentPermanentToIdb,
   saveTodayCheckIns,
   syncSmartGateAttendanceToMdm,
+  type CroppedFaceCandidate,
+  type FrameQualityReport,
   type SmartGateCheckInRecord,
   type SmartGateDetectedFace,
-  type SmartGateMdmSyncMeta,
   type SmartGateStudent,
 } from '../utils/smartGateEngine';
 import { SmartAttendance } from './SmartAttendance';
-import { AbsenteeActionRouterPanel } from '../components/attendance/AbsenteeActionRouterPanel';
+import { LongAbsenteeTracker } from '../components/attendance/LongAbsenteeTracker';
+import {
+  compressDataUrlToFile,
+  compressImageFile,
+  uploadRegistrationImageMultipart,
+  validateBoundImagePayload,
+  type CompressedUploadImage,
+} from '../utils/imageCompression';
 
-export type UnifiedAttendanceMode = 'gate' | 'manual' | 'ocr';
+export type UnifiedAttendanceMode = 'gate' | 'manual';
 
 interface SmartGateAttendanceProps {
   lang: Language;
@@ -69,40 +79,18 @@ interface SmartGateAttendanceProps {
   onOpenParentAlerts?: (studentId?: string) => void;
 }
 
-type GateSubView = 'scanner' | 'registry' | 'log' | 'absentee';
+type GateSubView = 'scanner' | 'registry' | 'log';
 
 export function SmartGateAttendance({
   lang,
-  initialMode = 'gate',
   onOpenMdmToday,
   onOpenAnalytics,
   onOpenParentAlerts,
 }: SmartGateAttendanceProps) {
   const isOr = lang === 'or';
 
-  // Primary Default Active View: Smart Gate Photo Scan ('gate'); Backup Modes: 'manual' & 'ocr'
-  const [attendanceMode, setAttendanceMode] = useState<UnifiedAttendanceMode>(initialMode);
-  const [mdmSyncVersion, setMdmSyncVersion] = useState(0);
-  const [syncMeta, setSyncMeta] = useState<SmartGateMdmSyncMeta | null>(() =>
-    loadSmartGateMdmSyncMeta()
-  );
-
-  useEffect(() => {
-    setAttendanceMode(initialMode);
-  }, [initialMode]);
-
-  useEffect(() => {
-    const refreshLiveMdm = () => {
-      setSyncMeta(loadSmartGateMdmSyncMeta());
-      setMdmSyncVersion((v) => v + 1);
-    };
-    window.addEventListener(MDM_UPDATED_EVENT, refreshLiveMdm);
-    window.addEventListener(SMART_GATE_UPDATED_EVENT, refreshLiveMdm);
-    return () => {
-      window.removeEventListener(MDM_UPDATED_EVENT, refreshLiveMdm);
-      window.removeEventListener(SMART_GATE_UPDATED_EVENT, refreshLiveMdm);
-    };
-  }, []);
+  // Streamlined strictly to Manual Present/Absent Roll Call synced directly with MDM
+  const [attendanceMode] = useState<UnifiedAttendanceMode>('manual');
 
   const [students, setStudents] = useState<SmartGateStudent[]>(() => loadRegisteredStudents());
   const [todayCheckIns, setTodayCheckIns] = useState<SmartGateCheckInRecord[]>(() =>
@@ -139,23 +127,50 @@ export function SmartGateAttendance({
   const scanTimerRef = useRef<number | null>(null);
   const scanBusyRef = useRef(false);
 
-  // Group Photo fallback state
+  // Selected Class Filter for High-Accuracy AI Matching
+  const [selectedScanClass, setSelectedScanClass] = useState<string>('ALL');
+
+  // High-Accuracy Gemini 2.5 Flash Scan + Review & Manual Override state
   const [groupScanning, setGroupScanning] = useState(false);
-  const [groupResultSummary, setGroupResultSummary] = useState<{
+  const [scanStatusText, setScanStatusText] = useState<string | null>(null);
+  const [qualityWarning, setQualityWarning] = useState<{
+    report: FrameQualityReport;
+    pendingCanvas: HTMLCanvasElement;
+    pendingCrops: CroppedFaceCandidate[];
+  } | null>(null);
+  const [aiScanReview, setAiScanReview] = useState<{
+    scannedClass: string;
+    engineLabel: string;
     totalFaces: number;
-    newlyMarked: number;
-    alreadyMarked: number;
-    unregistered: number;
-    matchedNames: string[];
+    matchedCount: number;
+    unmatchedCount: number;
+    avgConfidence: number;
+    matchedRollNumbers: string[];
+    detectedFaces: SmartGateDetectedFace[];
+    draftPresentByStudentId: Record<string, boolean>;
+    aiConfidenceByStudentId: Record<string, number>;
+    savedToMdm: boolean;
   } | null>(null);
   const groupCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const groupInputRef = useRef<HTMLInputElement | null>(null);
+  const importRosterInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Manual Delete Confirmation Modal state (never auto-deletes!)
+  const [pendingDeleteStudent, setPendingDeleteStudent] = useState<SmartGateStudent | null>(null);
+  const [deletingStudentBusy, setDeletingStudentBusy] = useState(false);
 
   // Registry form state
   const [regName, setRegName] = useState('');
   const [regRoll, setRegRoll] = useState('');
   const [regClass, setRegClass] = useState('Class 5');
+  const [regSection, setRegSection] = useState('A');
+  const [regParentPhone, setRegParentPhone] = useState('');
   const [regBusy, setRegBusy] = useState(false);
+  const [regCompressingPhoto, setRegCompressingPhoto] = useState(false);
+  const [regStagedPhoto, setRegStagedPhoto] = useState<
+    (CompressedUploadImage & { source: 'upload' | 'camera' }) | null
+  >(null);
+  const [regPhotoError, setRegPhotoError] = useState<string | null>(null);
   const [regCameraOpen, setRegCameraOpen] = useState(false);
   const regVideoRef = useRef<HTMLVideoElement | null>(null);
   const regStreamRef = useRef<MediaStream | null>(null);
@@ -190,7 +205,7 @@ export function SmartGateAttendance({
 
     void hydrateSmartGateFromIdb().then(({ students: s, todayCheckIns: c }) => {
       if (!active) return;
-      if (s.length > 0) setStudents(s);
+      setStudents(s);
       if (c.length > 0) setTodayCheckIns(c);
     });
 
@@ -283,12 +298,28 @@ export function SmartGateAttendance({
     return map;
   }, [todayCheckIns]);
 
-  // Live MDM daily preview synced across ALL 3 modes (Smart Gate, Manual Roll Call & Register OCR)
-  const mdmPreview = useMemo(() => {
-    void mdmSyncVersion;
-    void todayCheckIns;
-    return computeTodayLiveMdmPreview(getTodayLocalIso());
-  }, [mdmSyncVersion, todayCheckIns]);
+  // Distinct registered classes for the Class Filter dropdown
+  const availableScanClasses = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of students) set.add(s.className);
+    return SMART_GATE_CLASSES.filter((c) => set.has(c.value));
+  }, [students]);
+
+  // Registered students scoped to the selected class for high-accuracy comparison
+  const scopedClassStudents = useMemo(() => {
+    if (selectedScanClass === 'ALL') return students;
+    return students.filter((s) => s.className === selectedScanClass);
+  }, [selectedScanClass, students]);
+
+  // Reset scan class selector if the previously chosen class has no registered students left
+  useEffect(() => {
+    if (
+      selectedScanClass !== 'ALL' &&
+      !students.some((s) => s.className === selectedScanClass)
+    ) {
+      setSelectedScanClass('ALL');
+    }
+  }, [selectedScanClass, students]);
 
   // Brief Odia spoken confirmation
   const announceOdiaCheckIn = useCallback((newlyMarked: SmartGateCheckInRecord[]) => {
@@ -299,9 +330,11 @@ export function SmartGateAttendance({
 
     if (newlyMarked.length === 1) {
       const s = newlyMarked[0];
-      void speakText(`${s.name}, ଆପଣଙ୍କ ଉପସ୍ଥାନ ପଞ୍ଜୀକୃତ ହେଲା।`, 'or');
+      void speakText(`${s.name}, ଆପଣଙ୍କ ଉପସ୍ଥାନ ପଞ୍ଜୀକୃତ ହେଲା।`, 'or', { engine: 'system' });
     } else {
-      void speakText(`${newlyMarked.length} ଜଣ ଛାତ୍ରଙ୍କ ଉପସ୍ଥାନ ପଞ୍ଜୀକୃତ ହେଲା।`, 'or');
+      void speakText(`${newlyMarked.length} ଜଣ ଛାତ୍ରଙ୍କ ଉପସ୍ଥାନ ପଞ୍ଜୀକୃତ ହେଲା।`, 'or', {
+        engine: 'system',
+      });
     }
   }, []);
 
@@ -381,13 +414,13 @@ export function SmartGateAttendance({
   const startGateCamera = useCallback(
     async (preferredFacing: 'user' | 'environment' = facingMode) => {
       setCameraError(null);
-      setGroupResultSummary(null);
+      setQualityWarning(null);
 
       if (studentsRef.current.length === 0) {
         setCameraError(
           isOr
             ? 'ପ୍ରଥମେ "ଛାତ୍ର ଫେସ୍ ରେଜିଷ୍ଟ୍ରି" ଟ୍ୟାବ୍‌ରେ ଅତି କମ୍‌ରେ ଜଣେ ଛାତ୍ରଙ୍କୁ ପଞ୍ଜୀକରଣ କରନ୍ତୁ।'
-            : 'Please register at least 1 demo student in the Student Face Registry first.'
+            : 'Please register at least 1 student in the Student Face Registry first.'
         );
         return;
       }
@@ -493,8 +526,241 @@ export function SmartGateAttendance({
   }, [cameraActive, facingMode, startGateCamera]);
 
   /* ------------------------------------------------------------------------ */
-  /* GROUP PHOTO UPLOAD SCAN FALLBACK                                         */
+  /* HIGH-ACCURACY AI MULTI-FACE DETECTION, CROPPING & GEMINI 2.5 MATCHING    */
   /* ------------------------------------------------------------------------ */
+
+  const executeAiFaceMatchingOnCrops = useCallback(
+    async (
+      frameCanvas: HTMLCanvasElement,
+      crops: CroppedFaceCandidate[],
+      targetStudents: SmartGateStudent[],
+      targetClassLabel: string
+    ) => {
+      setGroupScanning(true);
+      setQualityWarning(null);
+      setFeedback(null);
+
+      try {
+        const currentMap = new Map<string, SmartGateCheckInRecord>();
+        for (const r of todayCheckInsRef.current) {
+          currentMap.set(r.studentId, r);
+        }
+
+        let detectedFaces: SmartGateDetectedFace[] = [];
+        let matchedRollNumbers: string[] = [];
+        let avgConfidence = 0;
+        let unmatchedCount = crops.length;
+        let engineLabel = 'Gemini 2.5 Flash Geometry (≥80%)';
+
+        if (crops.length > 0) {
+          setScanStatusText(
+            isOr
+              ? `${crops.length} ଟି କ୍ରପ୍ ହୋଇଥିବା ମୁହଁକୁ Gemini 2.5 Flash ରେ ଯାଞ୍ଚ କରାଯାଉଛି...`
+              : `Comparing ${crops.length} cropped face(s) against ${targetStudents.length} registered student(s) with Gemini 2.5 Flash...`
+          );
+
+          try {
+            const { apiResult, detectedFaces: aiFaces } = await matchCroppedFacesWithGemini({
+              className: targetClassLabel,
+              crops,
+              referenceStudents: targetStudents,
+              alreadyCheckedInMap: currentMap,
+            });
+            detectedFaces = aiFaces;
+            matchedRollNumbers = apiResult.matchedRollNumbers || [];
+            avgConfidence = Math.round((apiResult.confidenceScore || 0) * 100);
+            unmatchedCount = apiResult.unmatchedCount;
+            engineLabel = `${apiResult.model} · ≥${Math.round(apiResult.threshold * 100)}%`;
+          } catch (aiErr) {
+            // Graceful offline fallback if network/Gemini is unavailable
+            console.warn('[FaceScan] Falling back to offline 128-d matcher:', aiErr);
+            detectedFaces = matchCroppedFacesOffline(crops, targetStudents, currentMap);
+            const matchedOffline = detectedFaces.filter((f) => f.matchedStudent);
+            matchedRollNumbers = matchedOffline
+              .map((f) => f.matchedStudent?.rollNo || '')
+              .filter(Boolean);
+            avgConfidence =
+              matchedOffline.length > 0
+                ? Math.round(
+                    matchedOffline.reduce((sum, f) => sum + f.confidence, 0) /
+                      matchedOffline.length
+                  )
+                : 0;
+            unmatchedCount = detectedFaces.length - matchedOffline.length;
+            engineLabel = isOr
+              ? 'ଅଫଲାଇନ୍ 128-d ମ୍ୟାଚର୍ (≥80%)'
+              : 'Offline 128-d Fallback (≥80%)';
+          }
+        }
+
+        // Draw preview image + green (matched >=80%) / yellow (unrecognized) bounding boxes
+        const displayCanvas = groupCanvasRef.current;
+        if (displayCanvas) {
+          displayCanvas.width = frameCanvas.width;
+          displayCanvas.height = frameCanvas.height;
+          const ctx = displayCanvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(frameCanvas, 0, 0);
+            const overlayTemp = document.createElement('canvas');
+            overlayTemp.width = frameCanvas.width;
+            overlayTemp.height = frameCanvas.height;
+            drawSmartGateOverlay(overlayTemp, detectedFaces, { mirror: false, isOr });
+            ctx.drawImage(overlayTemp, 0, 0);
+          }
+        }
+
+        // Build editable review draft (teacher can tap any student to toggle Present / Absent)
+        const matchedIds = new Set<string>();
+        const aiConfidenceByStudentId: Record<string, number> = {};
+        for (const f of detectedFaces) {
+          if (f.matchedStudent) {
+            matchedIds.add(f.matchedStudent.id);
+            aiConfidenceByStudentId[f.matchedStudent.id] = f.confidence;
+          }
+        }
+
+        const draftPresentByStudentId: Record<string, boolean> = {};
+        for (const stu of targetStudents) {
+          // Pre-check AI matched (>=80%) OR already marked Present today
+          draftPresentByStudentId[stu.id] = matchedIds.has(stu.id) || currentMap.has(stu.id);
+        }
+
+        setAiScanReview({
+          scannedClass: targetClassLabel,
+          engineLabel,
+          totalFaces: detectedFaces.length,
+          matchedCount: matchedIds.size,
+          unmatchedCount,
+          avgConfidence,
+          matchedRollNumbers,
+          detectedFaces,
+          draftPresentByStudentId,
+          aiConfidenceByStudentId,
+          savedToMdm: false,
+        });
+
+        if (detectedFaces.length === 0) {
+          setFeedback({
+            type: 'info',
+            message: isOr
+              ? 'ଫଟୋରେ କୌଣସି ସ୍ପଷ୍ଟ ମୁହଁ ଚିହ୍ନଟ ହେଲା ନାହିଁ। ଆପଣ ତଳେ ଅନଲାଇନ୍ ଛାତ୍ର ଉପସ୍ଥାନ ଚୟନ କରିପାରିବେ କିମ୍ବା ଭଲ ଆଲୋକରେ ପୁଣି ଫଟୋ ନିଅନ୍ତୁ।'
+              : 'No clear faces were detected in this photo. You can retake in better light or toggle students manually below.',
+          });
+        } else {
+          setFeedback({
+            type: 'success',
+            message: isOr
+              ? `${detectedFaces.length} ଟି ମୁହଁରୁ ${matchedIds.size} ଜଣ ଛାତ୍ର ≥80% ସଠିକତା ସହ ମେଳ ଖାଇଲେ। ତଳେ ଯାଞ୍ଚ କରି "Save Attendance" କ୍ଲିକ୍ କରନ୍ତୁ।`
+              : `Detected ${detectedFaces.length} face(s): ${matchedIds.size} verified at ≥80% confidence, ${unmatchedCount} unrecognized. Review below and click "Save Attendance".`,
+          });
+        }
+      } catch (err) {
+        setFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : isOr
+              ? 'AI ଫେସ୍ ମ୍ୟାଚିଂ ବିଫଳ ହେଲା।'
+              : 'AI face matching failed.',
+        });
+      } finally {
+        setScanStatusText(null);
+        setGroupScanning(false);
+      }
+    },
+    [isOr]
+  );
+
+  const runClassroomPreScanAndMatch = useCallback(
+    async (source: HTMLVideoElement | HTMLCanvasElement, skipQualityGate = false) => {
+      const targetStudents =
+        selectedScanClass === 'ALL'
+          ? studentsRef.current
+          : studentsRef.current.filter((s) => s.className === selectedScanClass);
+      const targetClassLabel =
+        selectedScanClass === 'ALL' ? 'All Classes' : selectedScanClass;
+
+      if (targetStudents.length === 0) {
+        setFeedback({
+          type: 'error',
+          message: isOr
+            ? 'ଏହି ଶ୍ରେଣୀରେ କୌଣସି ପଞ୍ଜୀକୃତ ଛାତ୍ର ନାହାନ୍ତି। ପ୍ରଥମେ "ଛାତ୍ର ଫେସ୍ ରେଜିଷ୍ଟ୍ରି" ରେ ଛାତ୍ର ଯୋଡ଼ନ୍ତୁ।'
+            : `No registered students found in ${targetClassLabel}. Register students in the Student Face Registry first.`,
+        });
+        return;
+      }
+
+      setCameraError(null);
+      setGroupScanning(true);
+      setQualityWarning(null);
+      setFeedback(null);
+      setScanStatusText(
+        isOr
+          ? 'ଫଟୋର ଆଲୋକ, ସ୍ପଷ୍ଟତା ଯାଞ୍ଚ ଏବଂ ପ୍ରତ୍ୟେକ ମୁହଁ କ୍ରପ୍ କରାଯାଉଛି...'
+          : 'Checking lighting & sharpness and cropping all visible faces...'
+      );
+
+      try {
+        const preScan = await detectAndCropFacesForAi(source);
+        stopGateCamera();
+
+        // Draw immediate preview onto canvas even if quality warning triggers
+        const displayCanvas = groupCanvasRef.current;
+        if (displayCanvas) {
+          displayCanvas.width = preScan.frameCanvas.width;
+          displayCanvas.height = preScan.frameCanvas.height;
+          const ctx = displayCanvas.getContext('2d');
+          ctx?.drawImage(preScan.frameCanvas, 0, 0);
+        }
+
+        if (!skipQualityGate && !preScan.quality.ok) {
+          setQualityWarning({
+            report: preScan.quality,
+            pendingCanvas: preScan.frameCanvas,
+            pendingCrops: preScan.crops,
+          });
+          setScanStatusText(null);
+          setGroupScanning(false);
+          return;
+        }
+
+        await executeAiFaceMatchingOnCrops(
+          preScan.frameCanvas,
+          preScan.crops,
+          targetStudents,
+          targetClassLabel
+        );
+      } catch (err) {
+        setScanStatusText(null);
+        setGroupScanning(false);
+        setFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : isOr
+              ? 'ଫଟୋ ସ୍କାନ୍ ବିଫଳ ହେଲା।'
+              : 'Failed to scan classroom photo.',
+        });
+      }
+    },
+    [executeAiFaceMatchingOnCrops, isOr, selectedScanClass, stopGateCamera]
+  );
+
+  const handleCaptureLiveCameraForAiScan = useCallback(async () => {
+    const video = gateVideoRef.current;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+      setFeedback({
+        type: 'error',
+        message: isOr
+          ? 'କ୍ୟାମେରା ଫ୍ରେମ୍ ପ୍ରସ୍ତୁତ ନାହିଁ। ଦୟାକରି ଅପେକ୍ଷା କରନ୍ତୁ।'
+          : 'Live camera frame is not ready yet. Please wait a moment and try again.',
+      });
+      return;
+    }
+    await runClassroomPreScanAndMatch(video, false);
+  }, [isOr, runClassroomPreScanAndMatch]);
 
   const handleGroupPhotoUpload = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -507,118 +773,126 @@ export function SmartGateAttendance({
           type: 'error',
           message: isOr
             ? 'ପ୍ରଥମେ "ଛାତ୍ର ଫେସ୍ ରେଜିଷ୍ଟ୍ରି" ରେ ଛାତ୍ରଙ୍କ ଫଟୋ ପଞ୍ଜୀକରଣ କରନ୍ତୁ।'
-            : 'Register at least 1 demo student in the Student Face Registry before scanning a group photo.',
+            : 'Register at least 1 student in the Student Face Registry before scanning a classroom photo.',
         });
         return;
       }
 
-      stopGateCamera();
-      setCameraError(null);
       setGroupScanning(true);
-      setFeedback(null);
-
+      setScanStatusText(
+        isOr ? 'ଗ୍ରୁପ୍ ଫଟୋ ପ୍ରସ୍ତୁତ କରାଯାଉଛି...' : 'Preparing uploaded classroom photo...'
+      );
       try {
-        if (!areSmartGateModelsLoaded()) {
-          setModelStatus('loading');
-          await loadSmartGateModels();
-          setModelStatus('ready');
-        }
-
-        const offscreenCanvas = await loadImageFileToCanvas(file, 1280);
-        const currentMap = new Map<string, SmartGateCheckInRecord>();
-        for (const r of todayCheckInsRef.current) {
-          currentMap.set(r.studentId, r);
-        }
-
-        const detected = await detectAndMatchFaces(
-          offscreenCanvas,
-          studentsRef.current,
-          currentMap,
-          {
-            inputSize: 512,
-            scoreThreshold: 0.28,
-          }
-        );
-
-        const { newlyMarked, updatedFaces } = commitVerifiedFaces(detected, 'group_photo');
-
-        // Draw photo + bounding boxes onto the visible group result canvas
-        const displayCanvas = groupCanvasRef.current;
-        if (displayCanvas) {
-          displayCanvas.width = offscreenCanvas.width;
-          displayCanvas.height = offscreenCanvas.height;
-          const ctx = displayCanvas.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(offscreenCanvas, 0, 0);
-            // Draw bounding boxes on top of the drawn image (without clearing photo)
-            const overlayTemp = document.createElement('canvas');
-            overlayTemp.width = offscreenCanvas.width;
-            overlayTemp.height = offscreenCanvas.height;
-            drawSmartGateOverlay(overlayTemp, updatedFaces, { mirror: false, isOr });
-            ctx.drawImage(overlayTemp, 0, 0);
-          }
-        }
-
-        const matchedAll = updatedFaces.filter((f) => f.matchedStudent);
-        const alreadyMarked = matchedAll.length - newlyMarked.length;
-        const unregistered = updatedFaces.length - matchedAll.length;
-        const matchedNames = matchedAll
-          .map((f) => f.matchedStudent?.name || '')
-          .filter(Boolean);
-
-        setGroupResultSummary({
-          totalFaces: updatedFaces.length,
-          newlyMarked: newlyMarked.length,
-          alreadyMarked,
-          unregistered,
-          matchedNames,
+        const compressedGroup = await compressImageFile(file, {
+          maxWidth: 1280,
+          maxHeight: 1280,
+          quality: 0.86,
+          maxBytes: 600 * 1024,
+          fileNamePrefix: 'smartgate_group',
         });
-
-        if (updatedFaces.length === 0) {
-          setFeedback({
-            type: 'info',
-            message: isOr
-              ? 'ଏହି ଫଟୋରେ କୌଣସି ସ୍ପଷ୍ଟ ମୁହଁ ଚିହ୍ନଟ ହେଲା ନାହିଁ। ଭଲ ଆଲୋକ ଥିବା ସ୍ପଷ୍ଟ ଫଟୋ ଚେଷ୍ଟା କରନ୍ତୁ।'
-              : 'No clear faces were detected in this photo. Please try a well-lit front-facing photo.',
-          });
-        } else if (newlyMarked.length > 0) {
-          setFeedback({
-            type: 'success',
-            message: isOr
-              ? `ଗ୍ରୁପ୍ ଫଟୋରୁ ${newlyMarked.length} ଜଣ ଛାତ୍ର ଉପସ୍ଥିତ ଚିହ୍ନିତ ହେଲେ ଏବଂ MDM ଟ୍ୟାବ୍ ୨ ସ୍ୱୟଂଚାଳିତ ଅପଡେଟ୍ ହେଲା!`
-              : `Marked ${newlyMarked.length} student(s) Present from group photo and auto-synced MDM Tab 2!`,
-          });
-        } else if (alreadyMarked > 0) {
-          setFeedback({
-            type: 'info',
-            message: isOr
-              ? `ଚିହ୍ନଟ ${alreadyMarked} ଜଣ ଛାତ୍ର ଆଜି ପୂର୍ବରୁ ଉପସ୍ଥିତ ଚିହ୍ନିତ ହୋଇସାରିଛନ୍ତି (ଡୁପ୍ଲିକେଟ୍ ରୋକାଗଲା)।`
-              : `All ${alreadyMarked} recognized student(s) were already marked Present today (duplicate prevented).`,
-          });
-        } else {
-          setFeedback({
-            type: 'info',
-            message: isOr
-              ? `${updatedFaces.length} ଟି ମୁହଁ ଦେଖାଗଲା, କିନ୍ତୁ କେହି ପଞ୍ଜୀକୃତ ଡେମୋ ଛାତ୍ରଙ୍କ ସହ ମେଳ ଖାଇଲେ ନାହିଁ।`
-              : `Detected ${updatedFaces.length} face(s), but none matched the registered demo students.`,
-          });
-        }
+        const offscreenCanvas = await loadImageFileToCanvas(compressedGroup.file, 1280);
+        await runClassroomPreScanAndMatch(offscreenCanvas, false);
       } catch (err) {
+        setScanStatusText(null);
+        setGroupScanning(false);
         setFeedback({
           type: 'error',
           message:
             err instanceof Error
               ? err.message
               : isOr
-              ? 'ଗ୍ରୁପ୍ ଫଟୋ ସ୍କାନ୍ ବିଫଳ ହେଲା।'
-              : 'Failed to scan uploaded group photo.',
+              ? 'ଗ୍ରୁପ୍ ଫଟୋ ପଢ଼ିପାରିଲା ନାହିଁ।'
+              : 'Could not read uploaded classroom photo.',
         });
-      } finally {
-        setGroupScanning(false);
       }
     },
-    [commitVerifiedFaces, isOr, stopGateCamera]
+    [isOr, runClassroomPreScanAndMatch]
   );
+
+  const handleToggleStudentReviewAttendance = useCallback((studentId: string) => {
+    setAiScanReview((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        savedToMdm: false,
+        draftPresentByStudentId: {
+          ...prev.draftPresentByStudentId,
+          [studentId]: !prev.draftPresentByStudentId[studentId],
+        },
+      };
+    });
+  }, []);
+
+  const handleSaveReviewedAttendanceAndUpdateMdm = useCallback(() => {
+    if (!aiScanReview) return;
+
+    const todayIso = getTodayLocalIso();
+    const now = new Date();
+    const timestampLabel = formatTimeLabel(now);
+    const checkedInAt = now.toISOString();
+
+    const scopedIds = new Set(Object.keys(aiScanReview.draftPresentByStudentId));
+    // Keep check-ins for students OUTSIDE the scanned class untouched
+    const preservedOtherClass = todayCheckInsRef.current.filter(
+      (r) => !scopedIds.has(r.studentId)
+    );
+    const existingById = new Map<string, SmartGateCheckInRecord>();
+    for (const r of todayCheckInsRef.current) {
+      existingById.set(r.studentId, r);
+    }
+
+    const updatedScopedRecords: SmartGateCheckInRecord[] = [];
+    const newlyAddedForVoice: SmartGateCheckInRecord[] = [];
+
+    for (const stu of studentsRef.current) {
+      if (!scopedIds.has(stu.id)) continue;
+      if (!aiScanReview.draftPresentByStudentId[stu.id]) continue;
+
+      const existing = existingById.get(stu.id);
+      if (existing) {
+        updatedScopedRecords.push(existing);
+      } else {
+        const aiConf = aiScanReview.aiConfidenceByStudentId[stu.id];
+        const rec: SmartGateCheckInRecord = {
+          studentId: stu.id,
+          name: stu.name,
+          rollNo: stu.rollNo,
+          className: stu.className,
+          section: stu.section,
+          photoDataUrl: stu.photoDataUrl,
+          dateIso: todayIso,
+          checkedInAt,
+          timestampLabel,
+          confidence: aiConf || 100,
+          source: aiConf ? 'gemini_vision' : 'manual_override',
+        };
+        updatedScopedRecords.push(rec);
+        newlyAddedForVoice.push(rec);
+      }
+    }
+
+    const finalTodayList = [...updatedScopedRecords, ...preservedOtherClass];
+    todayCheckInsRef.current = finalTodayList;
+    setTodayCheckIns(finalTodayList);
+    saveTodayCheckIns(finalTodayList, todayIso);
+    syncSmartGateAttendanceToMdm(finalTodayList, {
+      dateIso: todayIso,
+      markActive: finalTodayList.length > 0,
+    });
+
+    if (newlyAddedForVoice.length > 0) {
+      setLastCheckInBanner(newlyAddedForVoice[0]);
+      announceOdiaCheckIn(newlyAddedForVoice);
+    }
+
+    setAiScanReview((prev) => (prev ? { ...prev, savedToMdm: true } : prev));
+    setFeedback({
+      type: 'success',
+      message: isOr
+        ? `ଉପସ୍ଥାନ ସଂରକ୍ଷିତ ହେଲା (${updatedScopedRecords.length} ଜଣ ଉପସ୍ଥିତ)!`
+        : `Attendance saved (${updatedScopedRecords.length} Present in ${aiScanReview.scannedClass}).`,
+    });
+  }, [aiScanReview, announceOdiaCheckIn, isOr]);
 
   /* ------------------------------------------------------------------------ */
   /* STUDENT FACE REGISTRY (UP TO 10 DEMO STUDENTS)                           */
@@ -650,10 +924,90 @@ export function SmartGateAttendance({
     }
   }, [isOr, stopRegCamera]);
 
-  const registerFromSource = useCallback(
-    async (source: HTMLVideoElement | HTMLCanvasElement) => {
+  const handleRegCaptureFromCamera = useCallback(async () => {
+    const video = regVideoRef.current;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+
+    setRegCompressingPhoto(true);
+    setRegPhotoError(null);
+    setFeedback(null);
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Could not capture frame from camera.');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const rawDataUrl = canvas.toDataURL('image/jpeg', 0.9);
+      const compressed = await compressDataUrlToFile(rawDataUrl, {
+        maxWidth: 960,
+        maxHeight: 960,
+        quality: 0.82,
+        maxBytes: 240 * 1024,
+        fileName: `student_cam_${Date.now()}.jpg`,
+      });
+      setRegStagedPhoto({ ...compressed, source: 'camera' });
+      stopRegCamera();
+    } catch {
+      setRegPhotoError(
+        isOr
+          ? 'କ୍ୟାମେରା ଫଟୋ ପ୍ରକ୍ରିୟାକରଣ ହୋଇପାରିଲା ନାହିଁ। ଦୟାକରି ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।'
+          : 'Could not process camera capture. Please try again or upload a photo.'
+      );
+    } finally {
+      setRegCompressingPhoto(false);
+    }
+  }, [isOr, stopRegCamera]);
+
+  const handleRegUploadFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+
+      setRegCompressingPhoto(true);
+      setRegPhotoError(null);
+      setFeedback(null);
+      try {
+        const compressed = await compressImageFile(file, {
+          maxWidth: 960,
+          maxHeight: 960,
+          quality: 0.82,
+          maxBytes: 240 * 1024,
+          fileNamePrefix: 'student_face',
+        });
+        setRegStagedPhoto({ ...compressed, source: 'upload' });
+        stopRegCamera();
+      } catch (err) {
+        setRegPhotoError(
+          err instanceof Error
+            ? err.message
+            : isOr
+            ? 'ଫଟୋ ଫାଇଲ୍ ପଢ଼ିପାରିଲା ନାହିଁ। ଦୟାକରି ଅନ୍ୟ ଏକ ସ୍ପଷ୍ଟ ଛବି ବାଛନ୍ତୁ।'
+            : 'Could not read or compress the selected photo. Please try another image.'
+        );
+      } finally {
+        setRegCompressingPhoto(false);
+      }
+    },
+    [isOr, stopRegCamera]
+  );
+
+  const handleRegisterStudentSubmit = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
       const trimmedName = regName.trim();
       const trimmedRoll = regRoll.trim();
+
+      if (regCompressingPhoto) {
+        setFeedback({
+          type: 'info',
+          message: isOr
+            ? 'ଫଟୋ କମ୍ପ୍ରେସ୍ ହେଉଛି, ଦୟାକରି ଅପେକ୍ଷା କରନ୍ତୁ...'
+            : 'Please wait while the selected photo finishes compressing.',
+        });
+        return;
+      }
 
       if (!trimmedName) {
         setFeedback({
@@ -669,34 +1023,68 @@ export function SmartGateAttendance({
         });
         return;
       }
-      if (students.length >= MAX_DEMO_STUDENTS) {
+      if (students.length >= MAX_REGISTERED_STUDENTS) {
         setFeedback({
           type: 'error',
           message: isOr
-            ? `ସର୍ବାଧିକ ${MAX_DEMO_STUDENTS} ଜଣ ଡେମୋ ଛାତ୍ର ପଞ୍ଜୀକରଣ ହୋଇସାରିଛନ୍ତି।`
-            : `Maximum ${MAX_DEMO_STUDENTS} demo students reached. Remove a student to add another.`,
+            ? `ସର୍ବାଧିକ ${MAX_REGISTERED_STUDENTS} ଜଣ ଛାତ୍ର ପଞ୍ଜୀକରଣ ହୋଇସାରିଛନ୍ତି।`
+            : `Maximum ${MAX_REGISTERED_STUDENTS} registered students reached. Remove a student to add another.`,
         });
         return;
       }
 
+      const imageValidation = validateBoundImagePayload(
+        {
+          file: regStagedPhoto?.file,
+          dataUrl: regStagedPhoto?.dataUrl,
+        },
+        { required: true }
+      );
+      if (!imageValidation.valid || !regStagedPhoto) {
+        const errText = isOr
+          ? 'ଦାଖଲ କରିବା ପୂର୍ବରୁ ଦୟାକରି ଛାତ୍ରଙ୍କ ସ୍ପଷ୍ଟ ଫଟୋ ଅପଲୋଡ୍ କିମ୍ବା କ୍ୟାପଚର୍ କରନ୍ତୁ।'
+          : imageValidation.error || 'Please capture or upload a clear student face photo before registering.';
+        setRegPhotoError(errText);
+        setFeedback({ type: 'error', message: errText });
+        return;
+      }
+
       setRegBusy(true);
+      setRegPhotoError(null);
       setFeedback(null);
       try {
-        if (!areSmartGateModelsLoaded()) {
-          setModelStatus('loading');
-          await loadSmartGateModels();
-          setModelStatus('ready');
+        const [canvas, multipartUpload] = await Promise.all([
+          loadImageFileToCanvas(regStagedPhoto.file, 960),
+          uploadRegistrationImageMultipart(regStagedPhoto.file, {
+            context: 'student_registration',
+            fieldName: 'photo',
+          }),
+        ]);
+
+        // Extract tight cropped face + 128-d descriptor when offline models are available;
+        // still allow permanent registration with the compressed photo if offline CDN is unavailable.
+        let extracted: { descriptor: number[]; photoDataUrl: string } | null = null;
+        try {
+          if (!areSmartGateModelsLoaded()) {
+            setModelStatus('loading');
+            await loadSmartGateModels();
+            setModelStatus('ready');
+          }
+          extracted = await extractSingleFaceDescriptor(canvas);
+        } catch {
+          extracted = null;
         }
 
-        const extracted = await extractSingleFaceDescriptor(source);
-        if (!extracted) {
-          setFeedback({
-            type: 'error',
-            message: isOr
-              ? 'ସ୍ପଷ୍ଟ ମୁହଁ ଚିହ୍ନଟ ହେଲା ନାହିଁ। ଦୟାକରି ଭଲ ଆଲୋକରେ ସିଧା କ୍ୟାମେରା ଆଡ଼କୁ ଚାହିଁ ଫଟୋ ନିଅନ୍ତୁ।'
-              : 'No clear face detected. Please ensure good lighting and a clear front-facing photo.',
-          });
-          return;
+        const boundPhotoDataUrl = extracted?.photoDataUrl || regStagedPhoto.dataUrl;
+        const payloadCheck = validateBoundImagePayload(
+          {
+            dataUrl: boundPhotoDataUrl,
+            uploadedUrl: multipartUpload.ok ? multipartUpload.imageUrl : undefined,
+          },
+          { required: true }
+        );
+        if (!payloadCheck.valid) {
+          throw new Error(payloadCheck.error || 'Student photo could not be bound to payload.');
         }
 
         const newStudent: SmartGateStudent = {
@@ -704,24 +1092,35 @@ export function SmartGateAttendance({
           name: trimmedName,
           rollNo: trimmedRoll,
           className: regClass,
+          classSection: regSection.trim().slice(0, 8) || undefined,
           section: classNameToMdmSection(regClass),
-          photoDataUrl: extracted.photoDataUrl,
-          descriptor: extracted.descriptor,
+          photoDataUrl: boundPhotoDataUrl,
+          uploadedPhotoUrl: multipartUpload.ok ? multipartUpload.imageUrl : undefined,
+          descriptor: extracted?.descriptor || [],
           registeredAt: new Date().toISOString(),
+          parentPhone: regParentPhone.replace(/[^\d+]/g, '').slice(0, 16) || undefined,
+          permanent: true,
+          excludeFromAutoCleanup: true,
         };
 
-        const nextStudents = [...students, newStudent];
-        setStudents(nextStudents);
-        saveRegisteredStudents(nextStudents);
+        await saveStudentPermanentToIdb(newStudent);
+        const refreshed = await hydrateSmartGateFromIdb();
+        setStudents(refreshed.students);
         setRegName('');
         setRegRoll('');
+        setRegParentPhone('');
+        setRegStagedPhoto(null);
         stopRegCamera();
 
         setFeedback({
           type: 'success',
           message: isOr
-            ? `${newStudent.name} (ରୋଲ୍ ${newStudent.rollNo}, ${newStudent.className}) ସଫଳତାର ସହ ଅଫଲାଇନ୍ ଫେସ୍ ରେଜିଷ୍ଟ୍ରିରେ ଯୋଡ଼ାଗଲା!`
-            : `${newStudent.name} (Roll ${newStudent.rollNo}, ${newStudent.className}) registered offline with 128-d face embedding!`,
+            ? `${newStudent.name} (ରୋଲ୍ ${newStudent.rollNo}, ${newStudent.className}${
+                newStudent.classSection ? `-${newStudent.classSection}` : ''
+              }) IndexedDB ରେ ସ୍ଥାୟୀ ଭାବେ ପଞ୍ଜୀକୃତ ହେଲା!`
+            : `${newStudent.name} (Roll ${newStudent.rollNo}, ${newStudent.className}${
+                newStudent.classSection ? `-${newStudent.classSection}` : ''
+              }) permanently saved in IndexedDB (${regStagedPhoto.compressedKb} KB).`,
         });
       } catch (err) {
         setFeedback({
@@ -737,43 +1136,32 @@ export function SmartGateAttendance({
         setRegBusy(false);
       }
     },
-    [isOr, regClass, regName, regRoll, stopRegCamera, students]
+    [
+      isOr,
+      regClass,
+      regCompressingPhoto,
+      regName,
+      regRoll,
+      regSection,
+      regStagedPhoto,
+      stopRegCamera,
+      students.length,
+    ]
   );
 
-  const handleRegCaptureFromCamera = useCallback(() => {
-    const video = regVideoRef.current;
-    if (!video || video.readyState < 2) return;
-    void registerFromSource(video);
-  }, [registerFromSource]);
-
-  const handleRegUploadFile = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file) return;
-      try {
-        const canvas = await loadImageFileToCanvas(file, 960);
-        await registerFromSource(canvas);
-      } catch {
-        setFeedback({
-          type: 'error',
-          message: isOr ? 'ଫଟୋ ଫାଇଲ୍ ପଢ଼ିପାରିଲା ନାହିଁ।' : 'Could not read the selected photo.',
-        });
-      }
-    },
-    [isOr, registerFromSource]
-  );
-
-  const handleDeleteStudent = useCallback(
-    (studentId: string) => {
-      const nextStudents = students.filter((s) => s.id !== studentId);
-      setStudents(nextStudents);
-      saveRegisteredStudents(nextStudents);
+  // Manual Delete Only: executed strictly AFTER teacher confirms the in-app confirmation modal
+  const handleConfirmPermanentDelete = useCallback(async () => {
+    if (!pendingDeleteStudent) return;
+    setDeletingStudentBusy(true);
+    try {
+      const target = pendingDeleteStudent;
+      const remaining = await deleteStudentPermanentFromIdb(target.id);
+      setStudents(remaining);
 
       // Remove from today's check-ins if present and re-sync MDM
-      const hadCheckIn = todayCheckIns.some((c) => c.studentId === studentId);
+      const hadCheckIn = todayCheckInsRef.current.some((c) => c.studentId === target.id);
       if (hadCheckIn) {
-        const nextCheckIns = todayCheckIns.filter((c) => c.studentId !== studentId);
+        const nextCheckIns = todayCheckInsRef.current.filter((c) => c.studentId !== target.id);
         setTodayCheckIns(nextCheckIns);
         todayCheckInsRef.current = nextCheckIns;
         saveTodayCheckIns(nextCheckIns, getTodayLocalIso());
@@ -782,35 +1170,85 @@ export function SmartGateAttendance({
           markActive: nextCheckIns.length > 0,
         });
       }
-    },
-    [students, todayCheckIns]
-  );
 
-  /* ------------------------------------------------------------------------ */
-  /* EXHIBITION DEMO CONTROL: RESET TODAY'S DEMO ATTENDANCE                   */
-  /* ------------------------------------------------------------------------ */
-
-  const handleResetTodayDemo = useCallback(() => {
-    stopSpeaking();
-    resetTodaySmartGateDemo(getTodayLocalIso());
-    setTodayCheckIns([]);
-    todayCheckInsRef.current = [];
-    setLastCheckInBanner(null);
-    setGroupResultSummary(null);
-
-    const groupCanvas = groupCanvasRef.current;
-    if (groupCanvas) {
-      const ctx = groupCanvas.getContext('2d');
-      ctx?.clearRect(0, 0, groupCanvas.width, groupCanvas.height);
+      setPendingDeleteStudent(null);
+      setFeedback({
+        type: 'info',
+        message: isOr
+          ? `${target.name} (ରୋଲ୍ ${target.rollNo}) ଙ୍କ ଫେସ୍ ତଥ୍ୟ IndexedDB ରୁ ସ୍ଥାୟୀ ଭାବେ ହଟାଗଲା।`
+          : `Permanently removed face data for ${target.name} (Roll ${target.rollNo}) from IndexedDB.`,
+      });
+    } finally {
+      setDeletingStudentBusy(false);
     }
+  }, [isOr, pendingDeleteStudent]);
+
+  // Backup: Export all permanent registered student profiles + face images as JSON
+  const handleExportStudentRoster = useCallback(() => {
+    if (students.length === 0) {
+      setFeedback({
+        type: 'info',
+        message: isOr
+          ? 'ଏକ୍ସପୋର୍ଟ କରିବା ପାଇଁ କୌଣସି ପଞ୍ଜୀକୃତ ଛାତ୍ର ନାହାନ୍ତି।'
+          : 'No registered students to export yet.',
+      });
+      return;
+    }
+    const jsonText = exportStudentRosterJson(students);
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `sahayata_student_face_roster_${getTodayLocalIso()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
 
     setFeedback({
-      type: 'info',
+      type: 'success',
       message: isOr
-        ? 'ଆଜିର ଡେମୋ ଉପସ୍ଥାନ ୦ କୁ ରିସେଟ୍ ହୋଇଛି ଏବଂ MDM ଟ୍ୟାବ୍ ୨ (ଆଜିର ଉପସ୍ଥାନ) ମଧ୍ୟ ସଫା ହୋଇଛି — ପୁନଃ ଡେମୋ ପାଇଁ ପ୍ରସ୍ତୁତ!'
-        : "Today's demo attendance reset to 0 and synced to MDM Tab 2 — ready for your next live demo!",
+        ? `${students.length} ଜଣ ଛାତ୍ରଙ୍କ ଫେସ୍ ତାଲିକା (JSON) ବ୍ୟାକଅପ୍ ଡାଉନଲୋଡ୍ ହେଲା।`
+        : `Exported ${students.length} registered student face profile(s) to JSON backup.`,
     });
-  }, [isOr]);
+  }, [isOr, students]);
+
+  // Restore: Import JSON student roster backup and merge into permanent IndexedDB
+  const handleImportStudentRoster = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+
+      try {
+        const text = await file.text();
+        const { students: parsedStudents, skipped } = parseImportedStudentRosterJson(text);
+        const result = await bulkImportStudentsToIdb(parsedStudents);
+        setStudents(result.students);
+        setFeedback({
+          type: 'success',
+          message: isOr
+            ? `ରୋଷ୍ଟର୍ ପୁନରୁଦ୍ଧାର ସଫଳ: ${result.added} ନୂଆ ଯୋଡ଼ାଗଲା, ${result.updated} ଅପଡେଟ୍ ହେଲା${
+                skipped > 0 ? ` (${skipped} ଅମାନ୍ୟ)` : ''
+              }।`
+            : `Roster restored into permanent IndexedDB: ${result.added} added, ${result.updated} updated${
+                skipped > 0 ? ` (${skipped} skipped)` : ''
+              }.`,
+        });
+      } catch (err) {
+        setFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : isOr
+              ? 'JSON ରୋଷ୍ଟର୍ ଇମ୍ପୋର୍ଟ ବିଫଳ ହେଲା।'
+              : 'Failed to import Student Roster JSON file.',
+        });
+      }
+    },
+    [isOr]
+  );
 
   const handleRetryModelLoad = useCallback(() => {
     setModelStatus('loading');
@@ -825,150 +1263,28 @@ export function SmartGateAttendance({
 
   return (
     <div className="space-y-5">
-      {/* TOP HEADER & EXHIBITION DEMO CONTROLS */}
-      <section className="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-950 via-emerald-900 to-teal-900 text-white p-5 sm:p-6 shadow-sm space-y-5">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-200">
-              <span className="inline-flex items-center gap-1.5 bg-white/10 border border-white/15 px-2.5 py-1 rounded-full">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
-                {isOr ? '୧୦୦% ଅଫଲାଇନ୍ AI ଓ PM POSHAN ସିଙ୍କ୍' : '100% Offline AI & PM POSHAN Sync'}
-              </span>
-              {syncMeta && syncMeta.active && syncMeta.dateIso === getTodayLocalIso() && (
-                <span className="inline-flex items-center gap-1.5 bg-emerald-500/25 border border-emerald-300/30 text-emerald-100 px-2.5 py-1 rounded-full">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
-                  {isOr ? 'ସକ୍ରିୟ ଉତ୍ସ:' : 'Synced via:'}{' '}
-                  {getAttendanceSyncSourceLabel(syncMeta.source, isOr)}
-                </span>
-              )}
-              {attendanceMode === 'gate' && modelStatus === 'loading' && (
-                <span className="inline-flex items-center gap-1.5 bg-amber-500/20 border border-amber-300/30 text-amber-100 px-2.5 py-1 rounded-full">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  {isOr ? 'ଅଫଲାଇନ୍ AI ମଡେଲ୍ ଲୋଡ୍ ହେଉଛି...' : 'Loading Local AI Models...'}
-                </span>
-              )}
-              {attendanceMode === 'gate' && modelStatus === 'ready' && (
-                <span className="inline-flex items-center gap-1.5 bg-emerald-500/25 border border-emerald-300/30 text-emerald-100 px-2.5 py-1 rounded-full">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
-                  {isOr ? 'ଫେସ୍ ଇଞ୍ଜିନ୍ ପ୍ରସ୍ତୁତ' : 'Face Engine Ready'}
-                </span>
-              )}
-            </div>
+      {/* CLEAN HEADER: MANUAL ATTENDANCE */}
+      <section className="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-950 via-emerald-900 to-teal-900 text-white px-4 py-3.5 sm:px-5 sm:py-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight flex items-center gap-2.5">
+            <UserCheck className="w-6 h-6 text-emerald-300 shrink-0" />
+            <span>{isOr ? 'ଉପସ୍ଥାନ' : 'Attendance'}</span>
+          </h2>
 
-            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight flex items-center gap-2.5">
-              <ScanFace className="w-7 h-7 text-emerald-300 shrink-0" />
-              <span>
-                {isOr ? 'ସ୍ମାର୍ଟ ଉପସ୍ଥାନ ଓ MDM ସିଙ୍କ୍' : 'Smart Attendance & MDM Sync'}
-              </span>
-            </h2>
-            <p className="text-xs sm:text-sm text-emerald-100/90 max-w-2xl">
-              {isOr
-                ? 'ଲାଇଭ୍ ସ୍ମାର୍ଟ ଗେଟ୍ ଫଟୋ ସ୍କାନ୍ (ମୁଖ୍ୟ ବ୍ୟବସ୍ଥା) ସହ ମାନୁଆଲ୍ ଉପସ୍ଥାନ ଓ ଖାତା OCR ସ୍କାନ୍ ବିକଳ୍ପ — ସମସ୍ତ ଉପସ୍ଥାନ ସିଧାସଳଖ PM POSHAN (MDM) ବିଲ୍ (ଟ୍ୟାବ୍ ୨) ରେ ଅପଡେଟ୍ ହେବ।'
-                : 'Default live Smart Gate Photo Scan with Manual Roll Call & Register OCR backup modes — all syncing to the exact same daily attendance count and PM POSHAN (MDM) Bill Calculator.'}
-            </p>
-          </div>
-
-          {/* Exhibition Demo Control Buttons */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenMdmToday && (
             <button
               type="button"
-              onClick={() => setVoiceEnabled((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold border transition-colors cursor-pointer min-h-[42px] ${
-                voiceEnabled
-                  ? 'bg-white/15 border-white/25 text-white hover:bg-white/20'
-                  : 'bg-white/5 border-white/15 text-emerald-200 hover:bg-white/10'
-              }`}
+              onClick={onOpenMdmToday}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 px-4 py-2 text-xs font-extrabold cursor-pointer min-h-[40px] shrink-0"
             >
-              {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-              <span>
-                {voiceEnabled
-                  ? isOr
-                    ? 'ଓଡ଼ିଆ ଭଏସ୍: ଅନ୍'
-                    : 'Odia Voice: ON'
-                  : isOr
-                  ? 'ଓଡ଼ିଆ ଭଏସ୍: ଅଫ୍'
-                  : 'Odia Voice: OFF'}
-              </span>
+              <span>{isOr ? 'MDM ରାସନ' : 'View MDM'}</span>
             </button>
-
-            <button
-              type="button"
-              onClick={handleResetTodayDemo}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 px-3.5 py-2 text-xs font-extrabold transition-colors cursor-pointer min-h-[42px] shadow-sm"
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span>
-                {isOr ? 'ଆଜିର ଡେମୋ ଉପସ୍ଥାନ ରିସେଟ୍' : "Reset Today's Demo Attendance"}
-              </span>
-            </button>
-
-            {onOpenMdmToday && (
-              <button
-                type="button"
-                onClick={onOpenMdmToday}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-white text-emerald-950 hover:bg-emerald-50 px-3.5 py-2 text-xs font-extrabold transition-colors cursor-pointer min-h-[42px] shadow-sm"
-              >
-                <UtensilsCrossed className="w-4 h-4 text-emerald-700" />
-                <span>{isOr ? 'MDM ବିଲ୍ (ଟ୍ୟାବ୍ ୨)' : 'Open MDM Bill (Tab 2)'}</span>
-                <ExternalLink className="w-3.5 h-3.5 text-emerald-700" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* LIVE SUMMARY METRICS STRIP */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3.5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-200">
-              {isOr ? 'ପଞ୍ଜୀକୃତ ଛାତ୍ର (ଡେମୋ)' : 'Registered Faces'}
-            </p>
-            <p className="text-2xl font-extrabold font-mono-tabular mt-1">
-              {students.length}{' '}
-              <span className="text-sm font-semibold text-emerald-200">/ {MAX_DEMO_STUDENTS}</span>
-            </p>
-          </div>
-
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3.5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-200">
-              {isOr ? 'ଆଜିର ଯାଞ୍ଚ ଉପସ୍ଥାନ' : 'Verified Present Today'}
-            </p>
-            <p className="text-2xl font-extrabold font-mono-tabular mt-1 text-emerald-300">
-              {mdmPreview.totalPresent}
-            </p>
-            <p className="text-[11px] text-emerald-100/85 mt-0.5 font-mono-tabular">
-              {isOr ? 'ପ୍ରାଥମିକ' : 'Primary'}: {mdmPreview.primaryGroupPresent} ·{' '}
-              {isOr ? 'ଉଚ୍ଚ ପ୍ରା.' : 'Upper Pry'}: {mdmPreview.upperPrimaryGroupPresent}
-            </p>
-          </div>
-
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3.5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-200">
-              {isOr ? 'ଆଜିର MDM ଚାଉଳ ଓ ଡାଲି' : "Today's Synced Rice & Pulses"}
-            </p>
-            <p className="text-xl sm:text-2xl font-extrabold font-mono-tabular mt-1">
-              {mdmPreview.riceKg.toFixed(3)} kg
-            </p>
-            <p className="text-[11px] text-emerald-100/85 mt-0.5 font-mono-tabular">
-              {isOr ? 'ଡାଲି/ସୋୟା' : 'Pulses/Soya'}: {mdmPreview.pulsesKg.toFixed(3)} kg
-            </p>
-          </div>
-
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3.5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-200">
-              {isOr ? 'ଆଜିର MDM ରୋଷେଇ ଖର୍ଚ୍ଚ' : "Today's MDM Cooking Cost"}
-            </p>
-            <p className="text-2xl font-extrabold font-mono-tabular mt-1 text-amber-300">
-              ₹{mdmPreview.totalCookingCost.toFixed(2)}
-            </p>
-            <p className="text-[11px] text-emerald-100/85 mt-0.5 truncate">
-              {isOr ? mdmPreview.menuLabelOr : mdmPreview.menuLabelEn}
-            </p>
-          </div>
+          )}
         </div>
       </section>
 
       {/* MODEL ERROR ALERT */}
-      {modelStatus === 'error' && (
+      {attendanceMode === 'gate' && modelStatus === 'error' && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-4 flex flex-wrap items-center justify-between gap-3 text-sm text-red-900">
           <div className="flex items-center gap-2.5">
             <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
@@ -1012,143 +1328,38 @@ export function SmartGateAttendance({
         </div>
       )}
 
-      {/* UNIFIED MODE BAR: PRIMARY SMART GATE PHOTO SCAN + SECONDARY BACKUP MODES */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        {/* Default Active View: Smart Gate Photo Scan */}
-        <button
-          type="button"
-          onClick={() => {
-            setAttendanceMode('gate');
-            setSubView('scanner');
-          }}
-          className={`flex items-center justify-between sm:justify-start gap-3 rounded-xl px-4 py-3 text-left transition-all cursor-pointer border min-h-[50px] ${
-            attendanceMode === 'gate'
-              ? 'bg-emerald-800 text-white border-emerald-900 shadow-sm'
-              : 'bg-emerald-50/70 text-emerald-950 border-emerald-200 hover:bg-emerald-100'
-          }`}
-        >
-          <div className="flex items-center gap-2.5">
-            <ScanFace className="w-5 h-5 shrink-0" />
-            <div>
-              <p className="text-xs sm:text-sm font-extrabold leading-tight">
-                {isOr ? 'ସ୍ମାର୍ଟ ଗେଟ୍ ଫଟୋ ସ୍କାନ୍' : 'Smart Gate Photo Scan'}
-              </p>
-              <p
-                className={`text-[11px] font-medium ${
-                  attendanceMode === 'gate' ? 'text-emerald-100' : 'text-emerald-800/80'
-                }`}
-              >
-                {isOr
-                  ? 'ମୁଖ୍ୟ ଲାଇଭ୍ ଫେସ୍ ସ୍କାନର୍ (Default)'
-                  : 'Default Live Face Scanner & MDM Auto-Sync'}
-              </p>
-            </div>
-          </div>
-          {attendanceMode === 'gate' && (
-            <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-white/20 text-white shrink-0">
-              {isOr ? 'ସକ୍ରିୟ' : 'Active'}
-            </span>
-          )}
-        </button>
+      {/* MANUAL PRESENT/ABSENT ATTENDANCE — AUTO-SYNCED WITH MDM RATIONS */}
+      <SmartAttendance
+        lang={lang}
+        embeddedMode="live"
+        onOpenMdmToday={onOpenMdmToday}
+        onOpenAnalytics={onOpenAnalytics}
+        onOpenParentAlerts={onOpenParentAlerts}
+      />
 
-        {/* Compact Secondary Fallback Tabs: Backup Modes (ବିକଳ୍ପ ବ୍ୟବସ୍ଥା) */}
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-xl bg-slate-50 border border-slate-200/90 px-3 py-2">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide text-slate-500 whitespace-nowrap shrink-0">
-            <Layers className="w-3.5 h-3.5 text-slate-400" />
-            <span>{isOr ? 'ବିକଳ୍ପ ବ୍ୟବସ୍ଥା:' : 'Backup Modes (ବିକଳ୍ପ ବ୍ୟବସ୍ଥା):'}</span>
-          </span>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setAttendanceMode('manual')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer min-h-[38px] border whitespace-nowrap ${
-                attendanceMode === 'manual'
-                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-950'
-              }`}
-            >
-              <UserCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {isOr ? 'ମାନୁଆଲ୍ ଉପସ୍ଥାନ (Manual Roll Call)' : 'Manual Roll Call (ମାନୁଆଲ୍ ଉପସ୍ଥାନ)'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAttendanceMode('ocr')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer min-h-[38px] border whitespace-nowrap ${
-                attendanceMode === 'ocr'
-                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-950'
-              }`}
-            >
-              <ScanLine className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {isOr ? 'ଖାତା ସ୍କାନ୍ (Register OCR)' : 'Register OCR Scan (ଖାତା ସ୍କାନ୍)'}
-              </span>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* ================================================================== */}
-      {/* BACKUP MODE 1: MANUAL ROLL CALL (SYNCED TO SHARED MDM COUNT)       */}
-      {/* ================================================================== */}
-      {attendanceMode === 'manual' && (
-        <SmartAttendance
-          lang={lang}
-          embeddedMode="live"
-          onOpenMdmToday={onOpenMdmToday}
-          onOpenAnalytics={onOpenAnalytics}
-          onOpenParentAlerts={onOpenParentAlerts}
-        />
-      )}
-
-      {/* ================================================================== */}
-      {/* BACKUP MODE 2: REGISTER OCR SCAN (SYNCED TO SHARED MDM COUNT)      */}
-      {/* ================================================================== */}
-      {attendanceMode === 'ocr' && (
-        <SmartAttendance
-          lang={lang}
-          embeddedMode="scanner"
-          onOpenMdmToday={onOpenMdmToday}
-          onOpenAnalytics={onOpenAnalytics}
-          onOpenParentAlerts={onOpenParentAlerts}
-        />
-      )}
-
-      {/* ================================================================== */}
-      {/* PRIMARY DEFAULT MODE: SMART GATE PHOTO SCAN                        */}
-      {/* ================================================================== */}
+      {/* OPTION 1: FACE SCAN ATTENDANCE */}
       {attendanceMode === 'gate' && (
         <>
-          {/* SMART GATE SUB-VIEW NAVIGATION */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 bg-slate-100 p-1.5 rounded-2xl border border-slate-200">
+          {/* FACE SCAN SUB-VIEW NAVIGATION */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-100 p-1.5 rounded-2xl border border-slate-200">
             {[
               {
                 id: 'scanner' as const,
                 icon: Camera,
-                label: isOr ? '୧. ଲାଇଭ୍ ଗେଟ୍ ଓ ଗ୍ରୁପ୍ ସ୍କାନ୍' : '1. Live Gate & Group Scan',
+                label: isOr ? '୧. ଫେସ୍ ସ୍କାନର୍' : '1. Face Scanner',
                 badge: cameraActive ? (isOr ? 'ଲାଇଭ୍' : 'LIVE') : null,
               },
               {
                 id: 'registry' as const,
                 icon: UserPlus,
-                label: isOr ? '୨. ଛାତ୍ର ଫେସ୍ ରେଜିଷ୍ଟ୍ରି' : '2. Student Face Registry',
-                badge: `${students.length}/${MAX_DEMO_STUDENTS}`,
+                label: isOr ? '୨. ଛାତ୍ର ଫେସ୍ ରେଜିଷ୍ଟ୍ରି' : '2. Student Registry',
+                badge: `${students.length}`,
               },
               {
                 id: 'log' as const,
                 icon: ClipboardList,
-                label: isOr ? '୩. ଆଜିର ଉପସ୍ଥାନ ଓ MDM ସିଙ୍କ୍' : "3. Today's Log & MDM Impact",
+                label: isOr ? '୩. ଆଜିର ଉପସ୍ଥାନ ତାଲିକା' : "3. Today's Log",
                 badge: `${todayCheckIns.length}`,
-              },
-              {
-                id: 'absentee' as const,
-                icon: BellRing,
-                label: isOr ? '୪. ୧୦:୩୦ AM ଅନୁପସ୍ଥିତି ଓ AI ରାଉଟର୍' : '4. 10:30 AM Absentee & AI Router',
-                badge: '10:30 AM',
               },
             ].map((tab) => {
               const Icon = tab.icon;
@@ -1180,76 +1391,130 @@ export function SmartGateAttendance({
             })}
           </div>
 
-          {/* VIEW 1: LIVE GATE CAMERA & GROUP PHOTO SCANNER */}
+          {/* VIEW 1: LIVE CAMERA & GROUP PHOTO SCANNER */}
           {subView === 'scanner' && (
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
-          {/* LEFT 2 COLS: CAMERA / GROUP PHOTO VIEWPORT */}
-          <div className="xl:col-span-2 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
-              <div>
-                <h3 className="text-base sm:text-lg font-extrabold text-slate-950">
-                  {isOr ? 'ଲାଇଭ୍ ଗେଟ୍ କ୍ୟାମେରା ଏବଂ ଗ୍ରୁପ୍ ଫଟୋ ସ୍କାନର୍' : 'Live Gate Camera & Group Photo Scanner'}
-                </h3>
-                <p className="text-xs text-slate-600">
-                  {isOr
-                    ? 'ପଞ୍ଜୀକୃତ ଛାତ୍ର କ୍ୟାମେରା ସାମ୍ନାକୁ ଆସିବା ମାତ୍ରେ ସବୁଜ ବକ୍ସ ସହ ସ୍ୱୟଂଚାଳିତ ଉପସ୍ଥାନ ଚିହ୍ନିତ ହେବ।'
-                    : 'Registered students entering the frame are automatically boxed in green, marked Present once per day, and synced to MDM.'}
-                </p>
-              </div>
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4 shadow-sm">
+            <div className="flex flex-col gap-3 border-b border-slate-100 pb-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base sm:text-lg font-extrabold text-slate-950">
+                    {isOr
+                      ? 'ଲାଇଭ୍ କ୍ୟାମେରା ଓ ଗ୍ରୁପ୍ ଫଟୋ ସ୍କାନର୍'
+                      : 'Live Camera & Group Photo Face Scanner'}
+                  </h3>
+                </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {!cameraActive ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {!cameraActive ? (
+                    <button
+                      type="button"
+                      disabled={groupScanning}
+                      onClick={() => void startGateCamera(facingMode)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white px-4 py-2.5 text-xs sm:text-sm font-bold cursor-pointer min-h-[42px]"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>{isOr ? 'ଲାଇଭ୍ କ୍ୟାମେରା ଅନ୍' : 'Start Live Camera'}</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={groupScanning}
+                        onClick={() => void handleCaptureLiveCameraForAiScan()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white px-3.5 py-2.5 text-xs sm:text-sm font-extrabold cursor-pointer min-h-[42px] shadow-sm"
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        <span>
+                          {isOr
+                            ? 'କ୍ୟାପଚର୍ ଓ AI ସ୍କାନ୍'
+                            : 'Capture & AI Match (≥80%)'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSwitchCamera}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3 py-2.5 text-xs font-bold cursor-pointer min-h-[42px]"
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                        <span>{isOr ? 'ବଦଳାନ୍ତୁ' : 'Flip'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={stopGateCamera}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white px-3 py-2.5 text-xs font-bold cursor-pointer min-h-[42px]"
+                      >
+                        <CameraOff className="w-4 h-4" />
+                        <span>{isOr ? 'ବନ୍ଦ' : 'Stop'}</span>
+                      </button>
+                    </>
+                  )}
+
+                  <input
+                    ref={groupInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleGroupPhotoUpload}
+                    className="hidden"
+                  />
                   <button
                     type="button"
-                    disabled={modelStatus === 'loading'}
-                    onClick={() => void startGateCamera(facingMode)}
-                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white px-4 py-2.5 text-xs sm:text-sm font-bold cursor-pointer min-h-[42px]"
+                    disabled={groupScanning}
+                    onClick={() => groupInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 rounded-xl border border-emerald-700 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-950 px-3.5 py-2.5 text-xs sm:text-sm font-bold cursor-pointer min-h-[42px]"
                   >
-                    <Camera className="w-4 h-4" />
-                    <span>{isOr ? 'ଲାଇଭ୍ ଗେଟ୍ କ୍ୟାମେରା ଅନ୍' : 'Start Live Gate Camera'}</span>
+                    {groupScanning ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ImagePlus className="w-4 h-4" />
+                    )}
+                    <span>{isOr ? 'ଗ୍ରୁପ୍ ଫଟୋ ଅପଲୋଡ୍' : 'Upload Group Photo'}</span>
                   </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleSwitchCamera}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3 py-2.5 text-xs font-bold cursor-pointer min-h-[42px]"
-                    >
-                      <RefreshCw className="w-4 h-4" />
-                      <span>{isOr ? 'କ୍ୟାମେରା ବଦଳାନ୍ତୁ' : 'Flip Camera'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={stopGateCamera}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white px-3.5 py-2.5 text-xs sm:text-sm font-bold cursor-pointer min-h-[42px]"
-                    >
-                      <CameraOff className="w-4 h-4" />
-                      <span>{isOr ? 'କ୍ୟାମେରା ବନ୍ଦ' : 'Stop Camera'}</span>
-                    </button>
-                  </>
-                )}
-
-                <input
-                  ref={groupInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleGroupPhotoUpload}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  disabled={groupScanning || modelStatus === 'loading'}
-                  onClick={() => groupInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 rounded-xl border border-emerald-700 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-950 px-3.5 py-2.5 text-xs sm:text-sm font-bold cursor-pointer min-h-[42px]"
-                >
-                  {groupScanning ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <ImagePlus className="w-4 h-4" />
-                  )}
-                  <span>{isOr ? 'ଗ୍ରୁପ୍ ଫଟୋ ଅପଲୋଡ୍' : 'Upload Group Photo'}</span>
-                </button>
+                </div>
               </div>
+
+              {/* CLASS FILTER FOR HIGH-ACCURACY SCOPED COMPARISON */}
+              {students.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      htmlFor="scan-class-select"
+                      className="text-xs font-extrabold text-slate-700"
+                    >
+                      {isOr ? 'ସ୍କାନ୍ ପାଇଁ ଶ୍ରେଣୀ ବାଛନ୍ତୁ:' : 'Target Class for Matching:'}
+                    </label>
+                    <select
+                      id="scan-class-select"
+                      value={selectedScanClass}
+                      onChange={(e) => setSelectedScanClass(e.target.value)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    >
+                      <option value="ALL">
+                        {isOr
+                          ? `ସମସ୍ତ ଶ୍ରେଣୀ (${students.length} ଛାତ୍ର)`
+                          : `All Registered Classes (${students.length} students)`}
+                      </option>
+                      {availableScanClasses.map((cls) => {
+                        const count = students.filter((s) => s.className === cls.value).length;
+                        return (
+                          <option key={cls.value} value={cls.value}>
+                            {isOr ? `${cls.labelOr} (${count})` : `${cls.labelEn} (${count} students)`}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                  <span className="text-[11px] font-semibold text-emerald-800">
+                    {isOr
+                      ? `${scopedClassStudents.length} ରେଫରେନ୍ସ ଫଟୋ · ≥${Math.round(
+                          GEMINI_FACE_CONFIDENCE_THRESHOLD * 100
+                        )}% ସୀମା`
+                      : `${scopedClassStudents.length} reference portrait(s) · ≥${Math.round(
+                          GEMINI_FACE_CONFIDENCE_THRESHOLD * 100
+                        )}% geometry threshold`}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Empty registry helper */}
@@ -1259,12 +1524,12 @@ export function SmartGateAttendance({
                   <p className="text-sm font-bold text-amber-950">
                     {isOr
                       ? 'କୌଣସି ଛାତ୍ର ପଞ୍ଜୀକୃତ ହୋଇନାହାନ୍ତି'
-                      : 'No Demo Students Registered Yet'}
+                      : 'No Students Registered Yet'}
                   </p>
                   <p className="text-xs text-amber-900">
                     {isOr
-                      ? 'ଲାଇଭ୍ ଗେଟ୍ ଚିହ୍ନଟ ଆରମ୍ଭ କରିବା ପୂର୍ବରୁ ଅତି କମ୍‌ରେ ୧ ଜଣ (ସର୍ବାଧିକ ୧୦ ଜଣ) ଛାତ୍ରଙ୍କ ଫଟୋ ପଞ୍ଜୀକରଣ କରନ୍ତୁ।'
-                      : 'Register up to 10 demo students with a clear face photo first so the offline scanner can recognize them.'}
+                      ? 'ପ୍ରଥମେ "ଛାତ୍ର ଫେସ୍ ରେଜିଷ୍ଟ୍ରି" ରେ ଛାତ୍ରଙ୍କ ଫଟୋ ସ୍ଥାୟୀ ଭାବେ ପଞ୍ଜୀକରଣ କରନ୍ତୁ (କିମ୍ବା JSON ରୋଷ୍ଟର୍ ଇମ୍ପୋର୍ଟ କରନ୍ତୁ)।'
+                      : 'Register student reference photos permanently in the Student Face Registry (or import a JSON roster backup) before scanning.'}
                   </p>
                 </div>
                 <button
@@ -1273,7 +1538,7 @@ export function SmartGateAttendance({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-4 py-2.5 text-xs font-bold cursor-pointer shrink-0"
                 >
                   <UserPlus className="w-4 h-4" />
-                  <span>{isOr ? 'ଛାତ୍ର ପଞ୍ଜୀକରଣ କରନ୍ତୁ' : 'Register Demo Students'}</span>
+                  <span>{isOr ? 'ଛାତ୍ର ପଞ୍ଜୀକରଣ କରନ୍ତୁ' : 'Open Student Face Registry'}</span>
                 </button>
               </div>
             )}
@@ -1282,6 +1547,84 @@ export function SmartGateAttendance({
               <div className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs sm:text-sm text-red-900 flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
                 <span>{cameraError}</span>
+              </div>
+            )}
+
+            {/* SCANNING PROGRESS BAR */}
+            {groupScanning && scanStatusText && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 flex items-center gap-3 text-xs sm:text-sm font-bold text-emerald-950">
+                <Loader2 className="w-5 h-5 text-emerald-700 animate-spin shrink-0" />
+                <span>{scanStatusText}</span>
+              </div>
+            )}
+
+            {/* PRE-SCAN QUALITY WARNING GATE (TOO DARK OR TOO BLURRY) */}
+            {qualityWarning && !groupScanning && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-extrabold text-amber-950">
+                      {isOr
+                        ? 'ଫଟୋ ଗୁଣବତ୍ତା ସତର୍କତା — ପୁଣି ଫଟୋ ନେବାକୁ ପରାମର୍ଶ'
+                        : 'Image Quality Alert — Please Retake Photo'}
+                    </p>
+                    <p className="text-xs text-amber-900">
+                      {isOr
+                        ? qualityWarning.report.warningOr
+                        : qualityWarning.report.warningEn}
+                    </p>
+                    <p className="text-[11px] font-mono-tabular text-amber-800">
+                      {isOr ? 'ଆଲୋକ' : 'Brightness'}: {qualityWarning.report.brightness}/255 ·{' '}
+                      {isOr ? 'ସ୍ପଷ୍ଟତା' : 'Sharpness'}: {qualityWarning.report.sharpness} ·{' '}
+                      {isOr ? 'ଚିହ୍ନଟ ମୁହଁ' : 'Faces found'}: {qualityWarning.pendingCrops.length}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQualityWarning(null);
+                      void startGateCamera(facingMode);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-2 text-xs font-extrabold cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>{isOr ? 'କ୍ୟାମେରାରୁ ପୁଣି ନିଅନ୍ତୁ' : 'Retake with Camera'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQualityWarning(null);
+                      groupInputRef.current?.click();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-white hover:bg-amber-100 text-amber-950 px-3.5 py-2 text-xs font-bold cursor-pointer"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    <span>{isOr ? 'ଅନ୍ୟ ଫଟୋ ଅପଲୋଡ୍' : 'Upload Clearer Photo'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetStudents =
+                        selectedScanClass === 'ALL'
+                          ? studentsRef.current
+                          : studentsRef.current.filter((s) => s.className === selectedScanClass);
+                      const targetClassLabel =
+                        selectedScanClass === 'ALL' ? 'All Classes' : selectedScanClass;
+                      void executeAiFaceMatchingOnCrops(
+                        qualityWarning.pendingCanvas,
+                        qualityWarning.pendingCrops,
+                        targetStudents,
+                        targetClassLabel
+                      );
+                    }}
+                    className="text-xs font-bold text-amber-900 underline ml-auto cursor-pointer"
+                  >
+                    {isOr ? 'ତଥାପି ସ୍କାନ୍ କରନ୍ତୁ' : 'Scan Anyway'}
+                  </button>
+                </div>
               </div>
             )}
 
@@ -1305,75 +1648,269 @@ export function SmartGateAttendance({
                 <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-950/75 backdrop-blur-sm text-white px-3 py-1.5 rounded-full text-xs font-bold border border-white/15">
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                   <span>
-                    {isOr ? 'ଅଫଲାଇନ୍ ଗେଟ୍ ସ୍କାନ୍ ଚାଲିଛି' : 'Offline Gate Scan Active'} ·{' '}
+                    {isOr ? 'ଲାଇଭ୍ କ୍ୟାମେରା ସକ୍ରିୟ' : 'Live Camera Active'} ·{' '}
                     {liveFacesCount} {isOr ? 'ମୁହଁ' : 'face(s)'}
                   </span>
                 </div>
               </div>
             )}
 
-            {/* GROUP PHOTO RESULT VIEWPORT */}
-            <div className={groupResultSummary && !cameraActive ? 'space-y-3' : 'hidden'}>
-              <div className="rounded-2xl overflow-hidden bg-slate-950 border border-slate-200 flex items-center justify-center">
+            {/* SCANNED PREVIEW CANVAS (GREEN MATCHED + YELLOW UNRECOGNIZED BOXES) */}
+            <div className={(aiScanReview || qualityWarning) && !cameraActive ? 'space-y-4' : 'hidden'}>
+              <div className="rounded-2xl overflow-hidden bg-slate-950 border border-slate-200 flex items-center justify-center relative">
                 <canvas
                   ref={groupCanvasRef}
                   className="max-w-full max-h-[460px] w-auto h-auto object-contain"
                 />
               </div>
 
-              {groupResultSummary && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                  <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
-                    <span className="text-slate-500 block">
-                      {isOr ? 'ମୋଟ ମୁହଁ ଚିହ୍ନଟ' : 'Faces Detected'}
-                    </span>
-                    <span className="text-lg font-extrabold text-slate-950 font-mono-tabular">
-                      {groupResultSummary.totalFaces}
-                    </span>
-                  </div>
-                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3">
-                    <span className="text-emerald-700 block">
-                      {isOr ? 'ନୂଆ ଉପସ୍ଥିତ' : 'Newly Marked'}
-                    </span>
-                    <span className="text-lg font-extrabold text-emerald-900 font-mono-tabular">
-                      +{groupResultSummary.newlyMarked}
-                    </span>
-                  </div>
-                  <div className="rounded-xl bg-blue-50 border border-blue-200 p-3">
-                    <span className="text-blue-700 block">
-                      {isOr ? 'ପୂର୍ବରୁ ଉପସ୍ଥିତ' : 'Already Present'}
-                    </span>
-                    <span className="text-lg font-extrabold text-blue-900 font-mono-tabular">
-                      {groupResultSummary.alreadyMarked}
+              {aiScanReview && (
+                <>
+                  {/* Legend & Engine Badge */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800">
+                        <span className="w-3 h-3 rounded-sm bg-emerald-600 inline-block" />
+                        {isOr ? 'ସବୁଜ ବକ୍ସ: ଯାଞ୍ଚ ମେଳ (≥80%)' : 'Green Box: Verified Match (≥80%)'}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 font-bold text-amber-800">
+                        <span className="w-3 h-3 rounded-sm bg-yellow-400 border border-amber-500 inline-block" />
+                        {isOr ? 'ହଳଦିଆ ବକ୍ସ: ଅଚିହ୍ନା / <80%' : 'Yellow Box: Unrecognized / <80%'}
+                      </span>
+                    </div>
+                    <span className="font-mono-tabular text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                      {aiScanReview.engineLabel}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-amber-50 border border-amber-200 p-3">
-                    <span className="text-amber-700 block">
-                      {isOr ? 'ଅପଞ୍ଜୀକୃତ' : 'Unregistered'}
-                    </span>
-                    <span className="text-lg font-extrabold text-amber-900 font-mono-tabular">
-                      {groupResultSummary.unregistered}
-                    </span>
+
+                  {/* Summary Metrics */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
+                      <span className="text-slate-500 block">
+                        {isOr ? 'କ୍ରପ୍ ମୁହଁ' : 'Cropped Faces'}
+                      </span>
+                      <span className="text-lg font-extrabold text-slate-950 font-mono-tabular">
+                        {aiScanReview.totalFaces}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3">
+                      <span className="text-emerald-700 block">
+                        {isOr ? 'AI ମେଳ (≥80%)' : 'Verified (≥80%)'}
+                      </span>
+                      <span className="text-lg font-extrabold text-emerald-900 font-mono-tabular">
+                        {aiScanReview.matchedCount}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-blue-50 border border-blue-200 p-3">
+                      <span className="text-blue-700 block">
+                        {isOr ? 'ହାରାହାରି ସଠିକତା' : 'Avg Confidence'}
+                      </span>
+                      <span className="text-lg font-extrabold text-blue-900 font-mono-tabular">
+                        {aiScanReview.avgConfidence > 0 ? `${aiScanReview.avgConfidence}%` : '—'}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-3">
+                      <span className="text-amber-700 block">
+                        {isOr ? 'ଅଚିହ୍ନା ମୁହଁ' : 'Unrecognized'}
+                      </span>
+                      <span className="text-lg font-extrabold text-amber-900 font-mono-tabular">
+                        {aiScanReview.unmatchedCount}
+                      </span>
+                    </div>
                   </div>
-                </div>
+
+                  {/* Cropped Face Thumbnails Strip */}
+                  {aiScanReview.detectedFaces.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-extrabold text-slate-700">
+                        {isOr
+                          ? 'କ୍ରପ୍ ହୋଇଥିବା ମୁହଁ ଓ AI ଯାଞ୍ଚ ଫଳାଫଳ:'
+                          : 'Cropped Face Thumbnails Compared by Facial Geometry:'}
+                      </p>
+                      <div className="flex gap-2.5 overflow-x-auto pb-1">
+                        {aiScanReview.detectedFaces.map((face, idx) => (
+                          <div
+                            key={`crop-${idx}`}
+                            className={`shrink-0 w-24 rounded-xl border p-1.5 text-center space-y-1 ${
+                              face.matchedStudent
+                                ? 'border-emerald-400 bg-emerald-50/70'
+                                : 'border-yellow-400 bg-yellow-50/80'
+                            }`}
+                          >
+                            {face.cropDataUrl && (
+                              <img
+                                src={face.cropDataUrl}
+                                alt={
+                                  face.matchedStudent
+                                    ? face.matchedStudent.name
+                                    : `Face #${idx + 1}`
+                                }
+                                className="w-20 h-20 mx-auto rounded-lg object-cover border border-white shadow-xs"
+                              />
+                            )}
+                            <p className="text-[11px] font-extrabold text-slate-900 truncate">
+                              {face.matchedStudent
+                                ? face.matchedStudent.name
+                                : isOr
+                                ? `ମୁହଁ #${idx + 1}`
+                                : `Face #${idx + 1}`}
+                            </p>
+                            <p
+                              className={`text-[10px] font-bold truncate ${
+                                face.matchedStudent ? 'text-emerald-800' : 'text-amber-800'
+                              }`}
+                            >
+                              {face.matchedStudent
+                                ? `Roll ${face.matchedStudent.rollNo} · ${face.confidence}%`
+                                : isOr
+                                ? 'ଅଚିହ୍ନା'
+                                : 'Unrecognized'}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* TEACHER MANUAL OVERRIDE REVIEW PANEL + EXPLICIT SAVE & UPDATE MDM */}
+                  <div className="rounded-2xl border-2 border-emerald-200 bg-emerald-50/30 p-4 space-y-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-sm sm:text-base font-extrabold text-slate-950">
+                          {isOr
+                            ? `ଉପସ୍ଥାନ ଯାଞ୍ଚ ଓ ମାନୁଆଲ୍ ପରିବର୍ତ୍ତନ (${aiScanReview.scannedClass})`
+                            : `Review & Manual Override (${aiScanReview.scannedClass})`}
+                        </h4>
+                        <p className="text-xs text-slate-600">
+                          {isOr
+                            ? 'ଯେକୌଣସି ଛାତ୍ରଙ୍କ ଉପରେ ଟ୍ୟାପ୍ କରି Present / Absent ବଦଳାନ୍ତୁ, ତା’ପରେ "Save Attendance" କ୍ଲିକ୍ କରନ୍ତୁ।'
+                            : 'Tap any student below to toggle Present or Absent before saving attendance.'}
+                        </p>
+                      </div>
+                      <span className="text-xs font-mono-tabular font-extrabold px-2.5 py-1 rounded-full bg-white border border-emerald-200 text-emerald-900">
+                        {
+                          Object.values(aiScanReview.draftPresentByStudentId).filter(Boolean).length
+                        }{' '}
+                        / {Object.keys(aiScanReview.draftPresentByStudentId).length}{' '}
+                        {isOr ? 'ଉପସ୍ଥିତ' : 'Present'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[320px] overflow-y-auto pr-1">
+                      {students
+                        .filter((s) => s.id in aiScanReview.draftPresentByStudentId)
+                        .map((student) => {
+                          const isPresent = Boolean(
+                            aiScanReview.draftPresentByStudentId[student.id]
+                          );
+                          const aiConf = aiScanReview.aiConfidenceByStudentId[student.id];
+                          return (
+                            <button
+                              key={student.id}
+                              type="button"
+                              onClick={() => handleToggleStudentReviewAttendance(student.id)}
+                              className={`w-full text-left rounded-xl border p-2.5 flex items-center gap-2.5 transition-all cursor-pointer ${
+                                isPresent
+                                  ? 'border-emerald-500 bg-emerald-50 shadow-xs'
+                                  : 'border-slate-200 bg-white hover:bg-slate-50'
+                              }`}
+                            >
+                              <img
+                                src={student.photoDataUrl}
+                                alt={student.name}
+                                className="w-11 h-11 rounded-lg object-cover border border-slate-200 shrink-0"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs sm:text-sm font-extrabold text-slate-950 truncate">
+                                  {student.name}
+                                </p>
+                                <p className="text-[11px] text-slate-600 font-medium truncate">
+                                  {isOr ? 'ରୋଲ୍' : 'Roll'} {student.rollNo} · {student.className}
+                                  {student.classSection ? `-${student.classSection}` : ''}
+                                </p>
+                                {aiConf ? (
+                                  <span className="inline-block text-[10px] font-bold text-emerald-700">
+                                    AI {aiConf}%
+                                  </span>
+                                ) : (
+                                  <span className="inline-block text-[10px] font-semibold text-slate-400">
+                                    {isOr ? 'ମାନୁଆଲ୍ ଚୟନ' : 'Not auto-matched'}
+                                  </span>
+                                )}
+                              </div>
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold shrink-0 ${
+                                  isPresent
+                                    ? 'bg-emerald-700 text-white'
+                                    : 'bg-slate-100 text-slate-600 border border-slate-300'
+                                }`}
+                              >
+                                {isPresent ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>{isOr ? 'ଉପସ୍ଥିତ' : 'Present'}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <X className="w-3 h-3" />
+                                    <span>{isOr ? 'ଅନୁପସ୍ଥିତ' : 'Absent'}</span>
+                                  </>
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleSaveReviewedAttendanceAndUpdateMdm}
+                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-5 py-3 text-xs sm:text-sm font-extrabold cursor-pointer min-h-[46px] shadow-sm"
+                      >
+                        <Save className="w-4 h-4" />
+                        <span>
+                          {aiScanReview.savedToMdm
+                            ? isOr
+                              ? '✓ ସଂରକ୍ଷିତ — ପୁଣି ସେଭ୍ କରନ୍ତୁ'
+                              : '✓ Saved — Save Changes Again'
+                            : isOr
+                            ? 'Save Attendance (ଉପସ୍ଥାନ ସେଭ୍ କରନ୍ତୁ)'
+                            : 'Save Attendance'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAiScanReview(null);
+                          setQualityWarning(null);
+                        }}
+                        className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3.5 py-2.5 text-xs font-bold cursor-pointer"
+                      >
+                        {isOr ? 'ନୂଆ ସ୍କାନ୍' : 'Clear Preview'}
+                      </button>
+                    </div>
+                  </div>
+                </>
               )}
             </div>
 
             {/* IDLE SCANNER PLACEHOLDER */}
-            {!cameraActive && !groupResultSummary && (
+            {!cameraActive && !aiScanReview && !qualityWarning && (
               <div className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/70 p-8 sm:p-10 text-center space-y-3">
                 <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center mx-auto">
                   <ScanFace className="w-8 h-8" />
                 </div>
                 <h4 className="text-base font-extrabold text-slate-900">
                   {isOr
-                    ? 'ସ୍ମାର୍ଟ ଗେଟ୍ ସ୍କାନିଂ ପାଇଁ ପ୍ରସ୍ତୁତ'
-                    : 'Ready for Smart Gate Check-In'}
+                    ? 'ଉଚ୍ଚ-ସଠିକତା AI ଫେସ୍ ସ୍କାନ୍ ପାଇଁ ପ୍ରସ୍ତୁତ'
+                    : 'Ready for High-Accuracy Face Scan Attendance'}
                 </h4>
-                <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
+                <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto">
                   {isOr
-                    ? 'ଉପରେ ଥିବା "ଲାଇଭ୍ ଗେଟ୍ କ୍ୟାମେରା ଅନ୍" କିମ୍ବା "ଗ୍ରୁପ୍ ଫଟୋ ଅପଲୋଡ୍" ବଟନ୍ କ୍ଲିକ୍ କରନ୍ତୁ। ସମସ୍ତ ଫେସ୍ ମ୍ୟାଚିଂ ଆପଣଙ୍କ ଡିଭାଇସ୍‌ରେ ୧୦୦% ଅଫଲାଇନ୍‌ରେ କାମ କରେ।'
-                    : 'Tap Start Live Gate Camera for real-time green bounding-box attendance, or Upload Group Photo to mark an entire class photo offline in one tap.'}
+                    ? 'ଶ୍ରେଣୀ ବାଛନ୍ତୁ ଏବଂ "ଲାଇଭ୍ କ୍ୟାମେରା ଅନ୍" କିମ୍ବା "ଗ୍ରୁପ୍ ଫଟୋ ଅପଲୋଡ୍" କ୍ଲିକ୍ କରନ୍ତୁ।'
+                    : 'Select a class, then start the Live Camera or upload a Group Photo to mark attendance.'}
                 </p>
               </div>
             )}
@@ -1390,7 +1927,7 @@ export function SmartGateAttendance({
                   <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>
-                      {isOr ? 'ସଦ୍ୟତମ ଯାଞ୍ଚ ଉପସ୍ଥାନ · MDM ସିଙ୍କ୍ ହେଲା' : 'Latest Verified Check-In · Synced to MDM'}
+                      {isOr ? 'ସଦ୍ୟତମ ଯାଞ୍ଚ ଉପସ୍ଥାନ' : 'Latest Verified Check-In'}
                     </span>
                   </div>
                   <p className="text-sm font-extrabold text-slate-950 truncate">
@@ -1405,144 +1942,6 @@ export function SmartGateAttendance({
               </div>
             )}
           </div>
-
-          {/* RIGHT COL: LIVE DIRECT MDM BILL SYNC PREVIEW */}
-          <div className="rounded-2xl border border-emerald-200 bg-white p-4 sm:p-5 space-y-4 shadow-sm flex flex-col justify-between">
-            <div className="space-y-4">
-              <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
-                <div>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    {isOr ? 'ସିଧାସଳଖ MDM ଟ୍ୟାବ୍ ୨ ସିଙ୍କ୍' : 'Live MDM Tab 2 Auto-Sync'}
-                  </span>
-                  <h4 className="text-base font-extrabold text-slate-950 mt-0.5">
-                    {isOr ? 'ଆଜିର ମଧ୍ୟାହ୍ନ ଭୋଜନ ହିସାବ' : "Today's Live MDM Ration & Bill"}
-                  </h4>
-                </div>
-                <UtensilsCrossed className="w-5 h-5 text-emerald-700 shrink-0 mt-1" />
-              </div>
-
-              {/* Section-wise Present Counts */}
-              <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
-                  <span className="text-slate-600 font-semibold block">
-                    {isOr ? 'ପ୍ରାଥମିକ (BV + I–V)' : 'Primary (BV + I–V)'}
-                  </span>
-                  <span className="text-xl font-extrabold text-slate-950 font-mono-tabular">
-                    {mdmPreview.primaryGroupPresent}
-                  </span>
-                </div>
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
-                  <span className="text-slate-600 font-semibold block">
-                    {isOr ? 'ଉଚ୍ଚ ପ୍ରା. (VI–X)' : 'Upper Pry (VI–X)'}
-                  </span>
-                  <span className="text-xl font-extrabold text-slate-950 font-mono-tabular">
-                    {mdmPreview.upperPrimaryGroupPresent}
-                  </span>
-                </div>
-              </div>
-
-              {/* Live Calculated Ration & Cost Rows */}
-              <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 text-xs sm:text-sm">
-                <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="text-slate-600 font-medium">
-                    {isOr ? 'ଆଜିର ମେନୁ' : "Today's Menu"}
-                  </span>
-                  <span className="font-bold text-emerald-900 text-right">
-                    {isOr ? mdmPreview.menuLabelOr : mdmPreview.menuLabelEn}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="text-slate-600 font-medium">
-                    {isOr ? 'ଚାଉଳ (Rice)' : 'Rice Required'}
-                  </span>
-                  <span className="font-extrabold font-mono-tabular text-slate-950">
-                    {mdmPreview.riceKg.toFixed(3)} kg
-                  </span>
-                </div>
-                <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="text-slate-600 font-medium">
-                    {isOr ? 'ଡାଲି / ସୋୟାବଡ଼ି' : 'Pulses (Dal / Soyabadi)'}
-                  </span>
-                  <span className="font-extrabold font-mono-tabular text-slate-950">
-                    {mdmPreview.pulsesKg.toFixed(3)} kg
-                  </span>
-                </div>
-                {mdmPreview.eggsCount > 0 && (
-                  <div className="flex items-center justify-between px-3.5 py-2.5">
-                    <span className="text-slate-600 font-medium">
-                      {isOr ? 'ଅଣ୍ଡା (Eggs)' : 'Eggs Required'}
-                    </span>
-                    <span className="font-extrabold font-mono-tabular text-slate-950">
-                      {mdmPreview.eggsCount} pcs
-                    </span>
-                  </div>
-                )}
-                {mdmPreview.laddooCount > 0 && (
-                  <div className="flex items-center justify-between px-3.5 py-2.5">
-                    <span className="text-slate-600 font-medium">
-                      {isOr ? 'ମାଣ୍ଡିଆ ଲଡ଼ୁ' : 'Millet Laddoos'}
-                    </span>
-                    <span className="font-extrabold font-mono-tabular text-slate-950">
-                      {mdmPreview.laddooCount} pcs
-                    </span>
-                  </div>
-                )}
-                <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="text-slate-600 font-medium">
-                    {isOr ? 'ତେଲ ଓ ପନିପରିବା' : 'Oil & Vegetables'}
-                  </span>
-                  <span className="font-bold font-mono-tabular text-slate-900">
-                    {mdmPreview.oilLitre.toFixed(3)} L · {mdmPreview.vegKg.toFixed(3)} kg
-                  </span>
-                </div>
-                <div className="flex items-center justify-between px-3.5 py-3 bg-emerald-50/80">
-                  <span className="font-bold text-emerald-950">
-                    {isOr ? 'ମୋଟ ରୋଷେଇ ଖର୍ଚ୍ଚ' : 'Total Cooking Cost'}
-                  </span>
-                  <span className="text-lg font-extrabold font-mono-tabular text-emerald-900">
-                    ₹{mdmPreview.totalCookingCost.toFixed(2)}
-                  </span>
-                </div>
-              </div>
-
-              {mdmPreview.isSunday && (
-                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                  {isOr
-                    ? 'ସୂଚନା: ଆଜି ରବିବାର ହୋଇଥିବାରୁ ମାନକ ହିସାବ ଦେଖାଯାଉଛି; କାର୍ଯ୍ୟଦିବସ (ସୋମ–ଶନି) ରେ MDM ଟ୍ୟାବ୍ ୨ ସ୍ୱୟଂ-ଗଣନା କରେ।'
-                    : 'Note: Showing standard per-student preview on Sunday; Mon–Sat counts auto-populate MDM Tab 2 directly.'}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-2 pt-2">
-              {onOpenMdmToday && (
-                <button
-                  type="button"
-                  onClick={onOpenMdmToday}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-4 py-3 text-xs sm:text-sm font-extrabold cursor-pointer transition-colors"
-                >
-                  <UtensilsCrossed className="w-4 h-4" />
-                  <span>
-                    {isOr
-                      ? 'MDM ଟ୍ୟାବ୍ ୨ (ଆଜିର ଉପସ୍ଥାନ) ଖୋଲନ୍ତୁ'
-                      : 'View Live in MDM Tab 2 (ଆଜିର ଉପସ୍ଥାନ)'}
-                  </span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleResetTodayDemo}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-4 py-2.5 text-xs font-bold cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>
-                  {isOr ? 'ଆଜିର ଡେମୋ ଉପସ୍ଥାନ ରିସେଟ୍ କରନ୍ତୁ' : "Reset Today's Demo Attendance"}
-                </span>
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
@@ -1552,20 +1951,23 @@ export function SmartGateAttendance({
       {subView === 'registry' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* REGISTRATION FORM */}
-          <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
+          <form
+            onSubmit={(e) => void handleRegisterStudentSubmit(e)}
+            className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm"
+          >
             <div className="border-b border-slate-100 pb-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h3 className="text-base font-extrabold text-slate-950">
-                  {isOr ? 'ନୂଆ ଛାତ୍ର ଫେସ୍ ପଞ୍ଜୀକରଣ' : 'Register Demo Student Face'}
+                  {isOr ? 'ନୂଆ ଛାତ୍ର ଫେସ୍ ପଞ୍ଜୀକରଣ' : 'Register Student Face Profile'}
                 </h3>
                 <span className="text-xs font-mono-tabular font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
-                  {students.length} / {MAX_DEMO_STUDENTS}
+                  {students.length} {isOr ? 'ସ୍ଥାୟୀ' : 'Saved'}
                 </span>
               </div>
               <p className="text-xs text-slate-600 mt-1">
                 {isOr
-                  ? 'ଛାତ୍ରଙ୍କ ନାମ, ରୋଲ୍ ଓ ଶ୍ରେଣୀ ଲେଖି ସ୍ପଷ୍ଟ ଫଟୋ ନିଅନ୍ତୁ — ଫେସ୍ ଏମ୍ବେଡିଂ ଅଫଲାଇନ୍‌ରେ ସଂରକ୍ଷିତ ହେବ।'
-                  : 'Enter details and capture or upload a clear face photo. 128-d face embeddings are stored locally for 100% offline matching.'}
+                  ? 'ଛାତ୍ରଙ୍କ ନାମ, ରୋଲ୍, ଶ୍ରେଣୀ/ବିଭାଗ ଓ ସ୍ପଷ୍ଟ ଫଟୋ IndexedDB ରେ ସ୍ଥାୟୀ ଭାବେ ସଂରକ୍ଷିତ ହୁଏ (କେବଳ ମାନୁଆଲ୍ ଡିଲିଟ୍ ଦ୍ୱାରା ହଟାଯାଇପାରିବ)।'
+                  : 'Student name, roll number, class/section, and compressed reference face are saved permanently in IndexedDB — manual delete only.'}
               </p>
             </div>
 
@@ -1583,28 +1985,28 @@ export function SmartGateAttendance({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    {isOr ? 'ରୋଲ୍ ନମ୍ବର *' : 'Roll No *'}
+                    {isOr ? 'ରୋଲ୍ ନଂ *' : 'Roll No *'}
                   </label>
                   <input
                     type="text"
                     value={regRoll}
                     onChange={(e) => setRegRoll(e.target.value)}
                     placeholder="01"
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono-tabular font-semibold text-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-mono-tabular font-semibold text-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    {isOr ? 'ଶ୍ରେଣୀ (Class) *' : 'Class *'}
+                    {isOr ? 'ଶ୍ରେଣୀ *' : 'Class *'}
                   </label>
                   <select
                     value={regClass}
                     onChange={(e) => setRegClass(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2.5 text-sm font-semibold text-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   >
                     {SMART_GATE_CLASSES.map((c) => (
                       <option key={c.value} value={c.value}>
@@ -1613,14 +2015,88 @@ export function SmartGateAttendance({
                     ))}
                   </select>
                 </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {isOr ? 'ସେକ୍ସନ୍' : 'Section'}
+                  </label>
+                  <input
+                    type="text"
+                    value={regSection}
+                    onChange={(e) => setRegSection(e.target.value)}
+                    placeholder="A"
+                    maxLength={8}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
               </div>
 
-              <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700 flex items-center justify-between">
-                <span>{isOr ? 'MDM ବିଭାଗ:' : 'Mapped MDM Section:'}</span>
-                <span className="font-bold text-emerald-800">
-                  {getSectionLabel(classNameToMdmSection(regClass), isOr)}
-                </span>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {isOr ? 'ଗାର୍ଡିଆନ୍‌ଙ୍କ ମୋବାଇଲ୍ ନମ୍ବର (WhatsApp/SMS)' : 'Guardian Phone (WhatsApp/SMS)'}
+                </label>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  value={regParentPhone}
+                  onChange={(e) => setRegParentPhone(e.target.value)}
+                  placeholder={isOr ? 'ଉଦା: 9876543210' : 'e.g., 9876543210'}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono-tabular font-semibold text-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
               </div>
+
+              {/* Hidden file input accepting ALL image types */}
+              <input
+                ref={regFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => void handleRegUploadFile(e)}
+                className="hidden"
+              />
+
+              {/* STAGED PHOTO PREVIEW (BOUND TO REGISTRATION PAYLOAD) */}
+              {regStagedPhoto && !regCameraOpen && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 flex items-center gap-3">
+                  <img
+                    src={regStagedPhoto.dataUrl}
+                    alt="Selected student registration photo"
+                    referrerPolicy="no-referrer"
+                    className="w-16 h-16 rounded-xl object-cover border border-emerald-300 bg-white shrink-0"
+                  />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span>
+                        {isOr ? 'ଫଟୋ ସଂଲଗ୍ନ ଓ କମ୍ପ୍ରେସ୍ ହୋଇଛି' : 'Photo Compressed & Attached'}
+                      </span>
+                    </p>
+                    <p className="text-[11px] font-mono-tabular text-emerald-800">
+                      {regStagedPhoto.width}×{regStagedPhoto.height}px · {regStagedPhoto.compressedKb} KB
+                      {regStagedPhoto.savedPercent > 5
+                        ? ` (−${regStagedPhoto.savedPercent}%)`
+                        : ''}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={regBusy || regCompressingPhoto}
+                        onClick={() => regFileInputRef.current?.click()}
+                        className="text-[11px] font-bold text-emerald-900 underline cursor-pointer"
+                      >
+                        {isOr ? 'ଫଟୋ ବଦଳାନ୍ତୁ' : 'Replace Photo'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={regBusy || regCompressingPhoto}
+                        onClick={() => setRegStagedPhoto(null)}
+                        className="text-[11px] font-bold text-rose-700 underline cursor-pointer"
+                      >
+                        {isOr ? 'ହଟାନ୍ତୁ' : 'Remove'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* INLINE CAMERA CAPTURE PREVIEW */}
               {regCameraOpen && (
@@ -1640,23 +2116,23 @@ export function SmartGateAttendance({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={regBusy}
-                      onClick={handleRegCaptureFromCamera}
+                      disabled={regCompressingPhoto || regBusy}
+                      onClick={() => void handleRegCaptureFromCamera()}
                       className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white px-4 py-2.5 text-xs sm:text-sm font-bold cursor-pointer"
                     >
-                      {regBusy ? (
+                      {regCompressingPhoto ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
                       ) : (
-                        <CheckCircle2 className="w-4 h-4" />
+                        <Camera className="w-4 h-4" />
                       )}
                       <span>
-                        {regBusy
+                        {regCompressingPhoto
                           ? isOr
-                            ? 'ଫେସ୍ ଏମ୍ବେଡିଂ ବାହାର ହେଉଛି...'
-                            : 'Extracting Face...'
+                            ? 'ଫଟୋ କମ୍ପ୍ରେସ୍ ହେଉଛି...'
+                            : 'Compressing Photo...'
                           : isOr
-                          ? 'ଫଟୋ କ୍ୟାପଚର୍ ଓ ପଞ୍ଜୀକରଣ'
-                          : 'Capture & Register Face'}
+                          ? 'ଫଟୋ କ୍ୟାପଚର୍ କରନ୍ତୁ'
+                          : 'Capture Face Photo'}
                       </span>
                     </button>
                     <button
@@ -1675,65 +2151,132 @@ export function SmartGateAttendance({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                   <button
                     type="button"
-                    disabled={regBusy || students.length >= MAX_DEMO_STUDENTS || modelStatus === 'loading'}
+                    disabled={
+                      regBusy || regCompressingPhoto || students.length >= MAX_REGISTERED_STUDENTS
+                    }
                     onClick={() => void startRegCamera()}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white px-3.5 py-3 text-xs sm:text-sm font-bold cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-900 px-3.5 py-2.5 text-xs sm:text-sm font-bold cursor-pointer"
                   >
-                    <Camera className="w-4 h-4" />
+                    <Camera className="w-4 h-4 text-emerald-700" />
                     <span>{isOr ? 'କ୍ୟାମେରାରୁ ଫଟୋ' : 'Capture Camera'}</span>
                   </button>
 
-                  <input
-                    ref={regFileInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleRegUploadFile}
-                    className="hidden"
-                  />
                   <button
                     type="button"
-                    disabled={regBusy || students.length >= MAX_DEMO_STUDENTS || modelStatus === 'loading'}
+                    disabled={
+                      regBusy || regCompressingPhoto || students.length >= MAX_REGISTERED_STUDENTS
+                    }
                     onClick={() => regFileInputRef.current?.click()}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-700 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-950 px-3.5 py-3 text-xs sm:text-sm font-bold cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-700 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-950 px-3.5 py-2.5 text-xs sm:text-sm font-bold cursor-pointer"
                   >
-                    {regBusy ? (
+                    {regCompressingPhoto ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
                       <ImagePlus className="w-4 h-4" />
                     )}
-                    <span>{isOr ? 'ଫଟୋ ଅପଲୋଡ୍' : 'Upload Face Photo'}</span>
+                    <span>
+                      {regCompressingPhoto
+                        ? isOr
+                          ? 'କମ୍ପ୍ରେସ୍ ହେଉଛି...'
+                          : 'Compressing...'
+                        : isOr
+                        ? 'ଫଟୋ ଅପଲୋଡ୍'
+                        : 'Upload Face Photo'}
+                    </span>
                   </button>
                 </div>
               )}
-            </div>
-          </div>
 
-          {/* REGISTERED DEMO STUDENTS GRID */}
-          <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="text-base font-extrabold text-slate-950 flex items-center gap-2">
-                  <Users className="w-5 h-5 text-emerald-700" />
-                  <span>
-                    {isOr ? 'ପଞ୍ଜୀକୃତ ଛାତ୍ର ଫେସ୍ ତାଲିକା' : 'Registered Student Face Registry'}
-                  </span>
-                </h3>
-                <p className="text-xs text-slate-600">
-                  {isOr
-                    ? 'ସମସ୍ତ ଫେସ୍ ଡେସ୍କ୍ରିପ୍ଟର୍ localStorage ଓ IndexedDB ରେ ଅଫଲାଇନ୍ ସଂରକ୍ଷିତ।'
-                    : 'All 128-d face embeddings are persisted locally in localStorage & IndexedDB.'}
+              {regPhotoError && (
+                <p role="alert" className="text-xs font-bold text-rose-700">
+                  {regPhotoError}
                 </p>
+              )}
+
+              {/* EXPLICIT FORM SUBMIT BUTTON WITH PAYLOAD VALIDATION */}
+              <button
+                type="submit"
+                disabled={
+                  regBusy || regCompressingPhoto || students.length >= MAX_REGISTERED_STUDENTS
+                }
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white px-4 py-3 text-sm font-extrabold cursor-pointer min-h-[46px]"
+              >
+                {regBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <UserPlus className="w-4 h-4" />
+                )}
+                <span>
+                  {regBusy
+                    ? isOr
+                      ? 'IndexedDB ରେ ସେଭ୍ ହେଉଛି...'
+                      : 'Saving Permanently...'
+                    : isOr
+                    ? 'ଛାତ୍ର ପଞ୍ଜୀକରଣ ସମ୍ପୂର୍ଣ୍ଣ କରନ୍ତୁ'
+                    : 'Register Student Permanently'}
+                </span>
+              </button>
+            </div>
+          </form>
+
+          {/* PERMANENT REGISTERED STUDENTS GRID + BACKUP & RESTORE */}
+          <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
+            <div className="flex flex-col gap-3 border-b border-slate-100 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-950 flex items-center gap-2">
+                    <Users className="w-5 h-5 text-emerald-700" />
+                    <span>
+                      {isOr ? 'ସ୍ଥାୟୀ ଛାତ୍ର ଫେସ୍ ତାଲିକା' : 'Permanent Student Face Registry'}
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    {isOr
+                      ? 'IndexedDB ରେ ସ୍ଥାୟୀ ସଂରକ୍ଷିତ (ଅଟୋ-ଡିଲିଟ୍ ବନ୍ଦ) — କେବଳ ମାନୁଆଲ୍ ଡିଲିଟ୍ ଦ୍ୱାରା ହଟାଯାଇପାରିବ।'
+                      : 'Stored permanently in IndexedDB (excluded from auto-cleanup & cache pruning) — manual delete only.'}
+                  </p>
+                </div>
+                {students.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSubView('scanner')}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-3.5 py-2 text-xs font-bold cursor-pointer"
+                  >
+                    <ScanFace className="w-4 h-4" />
+                    <span>{isOr ? 'ଫେସ୍ ସ୍କାନର୍ ଖୋଲନ୍ତୁ' : 'Go to Face Scanner'}</span>
+                  </button>
+                )}
               </div>
-              {students.length > 0 && (
+
+              {/* BACKUP & RESTORE TOOLBAR */}
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setSubView('scanner')}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-3.5 py-2 text-xs font-bold cursor-pointer"
+                  onClick={handleExportStudentRoster}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3 py-2 text-xs font-bold cursor-pointer"
                 >
-                  <ScanFace className="w-4 h-4" />
-                  <span>{isOr ? 'ଗେଟ୍ ସ୍କାନ୍ ଆରମ୍ଭ' : 'Go to Live Gate Scanner'}</span>
+                  <Download className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>
+                    {isOr ? 'ଛାତ୍ର ତାଲିକା ଏକ୍ସପୋର୍ଟ (JSON)' : 'Export Student Roster (JSON)'}
+                  </span>
                 </button>
-              )}
+
+                <input
+                  ref={importRosterInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={(e) => void handleImportStudentRoster(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => importRosterInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-950 px-3 py-2 text-xs font-bold cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>{isOr ? 'ରୋଷ୍ଟର୍ ଇମ୍ପୋର୍ଟ କରନ୍ତୁ' : 'Import Roster'}</span>
+                </button>
+              </div>
             </div>
 
             {students.length === 0 ? (
@@ -1744,8 +2287,8 @@ export function SmartGateAttendance({
                 </p>
                 <p className="text-xs text-slate-500">
                   {isOr
-                    ? 'ବାମ ପାଖ ଫର୍ମ ବ୍ୟବହାର କରି ସର୍ବାଧିକ ୧୦ ଜଣ ଡେମୋ ଛାତ୍ରଙ୍କୁ ଯୋଡ଼ନ୍ତୁ।'
-                    : 'Use the form on the left to register up to 10 demo students.'}
+                    ? 'ବାମ ପାଖ ଫର୍ମ ବ୍ୟବହାର କରି ଛାତ୍ରଙ୍କୁ ଯୋଡ଼ନ୍ତୁ କିମ୍ବା ପୂର୍ବରୁ ବ୍ୟାକଅପ୍ ଥିବା JSON ରୋଷ୍ଟର୍ ଇମ୍ପୋର୍ଟ କରନ୍ତୁ।'
+                    : 'Use the form on the left to register students permanently or import a previously exported JSON roster.'}
                 </p>
               </div>
             ) : (
@@ -1772,6 +2315,7 @@ export function SmartGateAttendance({
                         </p>
                         <p className="text-xs text-slate-600 font-medium truncate">
                           {isOr ? 'ରୋଲ୍' : 'Roll'} {student.rollNo} · {student.className}
+                          {student.classSection ? `-${student.classSection}` : ''}
                         </p>
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
@@ -1783,15 +2327,16 @@ export function SmartGateAttendance({
                             </span>
                           ) : (
                             <span className="text-[10px] font-semibold text-slate-400">
-                              {isOr ? 'ଅପେକ୍ଷାରତ' : 'Not yet scanned'}
+                              {isOr ? 'ସ୍ଥାୟୀ ସଂରକ୍ଷିତ' : 'Saved permanently'}
                             </span>
                           )}
                         </div>
                       </div>
                       <button
                         type="button"
-                        onClick={() => handleDeleteStudent(student.id)}
-                        aria-label={`Remove ${student.name}`}
+                        onClick={() => setPendingDeleteStudent(student)}
+                        aria-label={`Delete ${student.name}`}
+                        title={isOr ? 'ସ୍ଥାୟୀ ଭାବେ ଡିଲିଟ୍ କରନ୍ତୁ' : 'Permanently delete student face'}
                         className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -1805,44 +2350,15 @@ export function SmartGateAttendance({
         </div>
       )}
 
-      {/* ================================================================== */}
-      {/* VIEW 3: TODAY'S VERIFIED ATTENDANCE LOG & MDM BREAKDOWN            */}
-      {/* ================================================================== */}
+      {/* VIEW 3: TODAY'S VERIFIED ATTENDANCE LOG */}
       {subView === 'log' && (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
-            <div>
-              <h3 className="text-base sm:text-lg font-extrabold text-slate-950">
-                {isOr
-                  ? `ଆଜିର ଯାଞ୍ଚ ଉପସ୍ଥାନ ତାଲିକା (${getTodayLocalIso()})`
-                  : `Today's Verified Gate Attendance Log (${getTodayLocalIso()})`}
-              </h3>
-              <p className="text-xs text-slate-600">
-                {isOr
-                  ? 'ପ୍ରତ୍ୟେକ ଛାତ୍ର ଦିନକୁ କେବଳ ଥରେ ପଞ୍ଜୀକୃତ ହୁଅନ୍ତି (ଡୁପ୍ଲିକେଟ୍ ସୁରକ୍ଷା ସକ୍ରିୟ)।'
-                  : 'Duplicate check-ins are automatically blocked per day; live totals sync directly into MDM Tab 2.'}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {onOpenMdmToday && (
-                <button
-                  type="button"
-                  onClick={onOpenMdmToday}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-3.5 py-2 text-xs font-bold cursor-pointer"
-                >
-                  <UtensilsCrossed className="w-3.5 h-3.5" />
-                  <span>{isOr ? 'MDM ଟ୍ୟାବ୍ ୨ ଦେଖନ୍ତୁ' : 'Open MDM Tab 2'}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleResetTodayDemo}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 px-3.5 py-2 text-xs font-bold cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>{isOr ? 'ଆଜିର ଡେମୋ ରିସେଟ୍' : "Reset Today's Demo"}</span>
-              </button>
-            </div>
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-950">
+              {isOr
+                ? `ଆଜିର ଉପସ୍ଥାନ ତାଲିକା (${getTodayLocalIso()})`
+                : `Today's Attendance Log (${getTodayLocalIso()})`}
+            </h3>
           </div>
 
           {todayCheckIns.length === 0 ? (
@@ -1866,7 +2382,7 @@ export function SmartGateAttendance({
                   <tr className="bg-slate-900 text-white text-left">
                     <th className="p-3">{isOr ? 'ଛାତ୍ର' : 'Student'}</th>
                     <th className="p-3">{isOr ? 'ରୋଲ୍ ଓ ଶ୍ରେଣୀ' : 'Roll & Class'}</th>
-                    <th className="p-3">{isOr ? 'MDM ବିଭାଗ' : 'MDM Section'}</th>
+                    <th className="p-3">{isOr ? 'ବିଭାଗ' : 'Section'}</th>
                     <th className="p-3">{isOr ? 'ସମୟ' : 'Check-In Time'}</th>
                     <th className="p-3">{isOr ? 'ମାଧ୍ୟମ' : 'Source'}</th>
                     <th className="p-3 text-right">{isOr ? 'ସଠିକତା' : 'Match'}</th>
@@ -1897,7 +2413,15 @@ export function SmartGateAttendance({
                         {rec.timestampLabel}
                       </td>
                       <td className="p-3 text-slate-600">
-                        {rec.source === 'camera'
+                        {rec.source === 'gemini_vision'
+                          ? isOr
+                            ? 'Gemini 2.5 Flash AI'
+                            : 'Gemini 2.5 Flash AI'
+                          : rec.source === 'manual_override'
+                          ? isOr
+                            ? 'ଶିକ୍ଷକ ମାନୁଆଲ୍ ଯାଞ୍ଚ'
+                            : 'Teacher Override'
+                          : rec.source === 'camera'
                           ? isOr
                             ? 'ଲାଇଭ୍ ଗେଟ୍ କ୍ୟାମେରା'
                             : 'Live Gate Camera'
@@ -1917,14 +2441,91 @@ export function SmartGateAttendance({
         </div>
       )}
 
-      {subView === 'absentee' && (
-        <AbsenteeActionRouterPanel
-          lang={lang}
-          faceStudents={students}
-          todayCheckIns={todayCheckIns}
-        />
-      )}
         </>
+      )}
+
+      {/* LONG ABSENTEE TRACKER — ALWAYS VISIBLE WITH RED FLAGS & ONE-CLICK WHATSAPP / SMS */}
+      <LongAbsenteeTracker
+        lang={lang}
+        faceStudents={students}
+        onStudentUpdated={(updated) =>
+          setStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+        }
+      />
+
+      {/* MANUAL DELETE CONFIRMATION MODAL (NEVER AUTO-DELETES STUDENT FACE DATA) */}
+      {pendingDeleteStudent && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-delete-face-title"
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-100 text-red-700 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h4
+                  id="confirm-delete-face-title"
+                  className="text-base font-extrabold text-slate-950"
+                >
+                  {isOr ? 'ଛାତ୍ର ଫେସ୍ ତଥ୍ୟ ସ୍ଥାୟୀ ଭାବେ ହଟାନ୍ତୁ?' : 'Permanently Remove Student Face Data?'}
+                </h4>
+                <p className="text-xs sm:text-sm text-slate-700">
+                  {isOr
+                    ? 'ଆପଣ ନିଶ୍ଚିତ କି ଏହି ଛାତ୍ରଙ୍କ ଫେସ୍ ତଥ୍ୟ ସ୍ଥାୟୀ ଭାବେ ହଟାଇବାକୁ ଚାହୁଁଛନ୍ତି?'
+                    : "Are you sure you want to permanently remove this student's face data?"}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center gap-3">
+              <img
+                src={pendingDeleteStudent.photoDataUrl}
+                alt={pendingDeleteStudent.name}
+                className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-extrabold text-slate-950 truncate">
+                  {pendingDeleteStudent.name}
+                </p>
+                <p className="text-xs text-slate-600 font-medium">
+                  {isOr ? 'ରୋଲ୍' : 'Roll'} {pendingDeleteStudent.rollNo} ·{' '}
+                  {pendingDeleteStudent.className}
+                  {pendingDeleteStudent.classSection
+                    ? `-${pendingDeleteStudent.classSection}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingStudentBusy}
+                onClick={() => setPendingDeleteStudent(null)}
+                className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-4 py-2.5 text-xs sm:text-sm font-bold cursor-pointer"
+              >
+                {isOr ? 'ବାତିଲ୍ କରନ୍ତୁ' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={deletingStudentBusy}
+                onClick={() => void handleConfirmPermanentDelete()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white px-4 py-2.5 text-xs sm:text-sm font-extrabold cursor-pointer"
+              >
+                {deletingStudentBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Trash2 className="w-4 h-4" />
+                )}
+                <span>{isOr ? 'ସ୍ଥାୟୀ ଭାବେ ଡିଲିଟ୍ କରନ୍ତୁ' : 'Permanently Delete'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

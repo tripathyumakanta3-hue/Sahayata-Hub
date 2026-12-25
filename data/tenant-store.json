@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "schools": {
+    "ichhapur-hs-odisha": {
+      "config": {
+        "schoolId": "ichhapur-hs-odisha",
+        "nameEn": "Ichhapur High School",
+        "nameOr": "ଇଚ୍ଛାପୁର ହାଇ ସ୍କୁଲ୍",
+        "taglineEn": "Sahayata Hub · Bilingual Smart School",
+        "taglineOr": "ସହାୟତା ହବ୍ · ଦ୍ୱିଭାଷୀ ସ୍ମାର୍ଟ ବିଦ୍ୟାଳୟ",
+        "academicYear": "2026-27",
+        "udiseCode": "",
+        "primaryColor": "#065f46",
+        "logoDataUrl": null,
+        "updatedAt": "2026-12-20T09:16:17.041Z",
+        "updatedBy": "system"
+      },
+      "featureFlags": {
+        "pdfIngestion": true,
+        "panchpadiPlans": true,
+        "joyfulLearning": true,
+        "doubtSolver": true,
+        "faceScanAttendance": true,
+        "omrScanner": true,
+        "mdmCalculator": true,
+        "smartBell": true
+      },
+      "users": [],
+      "chapters": [],
+      "auditLogs": [
+        {
+          "id": "aud-1797865528886-b8ab7070",
+          "schoolId": "ichhapur-hs-odisha",
+          "actorUid": "dev-teacher",
+          "actorRole": "teacher",
+          "actorName": "Dev Teacher",
+          "action": "TLM_PUBLISHED",
+          "target": "Class 10 · Science · Light",
+          "details": "Published chapter_pdf (or)",
+          "timestamp": "2026-12-21T15:05:28.886Z"
+        },
+        {
+          "id": "aud-1797785917255-c4100af2",
+          "schoolId": "ichhapur-hs-odisha",
+          "actorUid": "dev-teacher",
+          "actorRole": "teacher",
+          "actorName": "Dev Teacher",
+          "action": "PANCHAPADI_DRAFT_CREATED",
+          "target": "Class 10 · Physical Science · Reflection of Light",
+          "details": "Created SCERT 5-step Panchapadi note (bilingual, 40m, 2 LO code(s), 0 PDF chunks)",
+          "timestamp": "2026-12-20T16:58:37.255Z"
+        }
+      ]
+    }
+  }
+}

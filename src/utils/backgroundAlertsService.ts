@@ -8,7 +8,7 @@ export interface ScheduledBackgroundAlert {
   title: string;
   body: string;
   agendaId?: string;
-  targetModule?: 'routine' | 'learner';
+  targetModule?: 'routine' | 'students' | 'teachers' | 'learner';
   tag?: string;
 }
 
@@ -200,7 +200,7 @@ export async function dispatchPersistentNotification(payload: {
   body: string;
   time?: string;
   agendaId?: string;
-  targetModule?: 'routine' | 'learner';
+  targetModule?: 'routine' | 'students' | 'teachers' | 'learner';
   tag?: string;
 }): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;

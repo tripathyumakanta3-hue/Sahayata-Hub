@@ -3,12 +3,14 @@ import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 import {migrateLegacyStorageKeys} from './utils/brandMigration';
+import {initMitraNeuralVoiceEngine} from './utils/assistantVoiceEngine';
 import {
   FirebaseAuthProvider,
   FirebaseErrorBoundary,
 } from './contexts/FirebaseAuthContext';
 import { SharedClassRosterProvider } from './contexts/SharedClassRosterContext';
 
+initMitraNeuralVoiceEngine();
 migrateLegacyStorageKeys();
 
 if ('serviceWorker' in navigator) {

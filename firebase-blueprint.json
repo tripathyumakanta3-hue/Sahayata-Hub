@@ -1,5 +1,266 @@
 {
   "entities": {
+    "SchoolConfig": {
+      "title": "SchoolConfig",
+      "description": "Multi-tenant school branding configuration scoped under schools/{schoolId}/config/main.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "nameEn": { "type": "string", "maxLength": 100 },
+        "nameOr": { "type": "string", "maxLength": 120 },
+        "taglineEn": { "type": "string", "maxLength": 140 },
+        "taglineOr": { "type": "string", "maxLength": 160 },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "udiseCode": { "type": "string", "maxLength": 20 },
+        "primaryColor": { "type": "string", "maxLength": 16 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "nameEn", "nameOr", "academicYear", "primaryColor", "updatedAt"]
+    },
+    "SchoolFeatureFlags": {
+      "title": "SchoolFeatureFlags",
+      "description": "Per-school module feature toggles managed strictly by School Admins.",
+      "type": "object",
+      "properties": {
+        "pdfIngestion": { "type": "boolean" },
+        "panchpadiPlans": { "type": "boolean" },
+        "joyfulLearning": { "type": "boolean" },
+        "doubtSolver": { "type": "boolean" },
+        "faceScanAttendance": { "type": "boolean" },
+        "omrScanner": { "type": "boolean" },
+        "mdmCalculator": { "type": "boolean" },
+        "smartBell": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "pdfIngestion", "panchpadiPlans", "joyfulLearning", "doubtSolver",
+        "faceScanAttendance", "omrScanner", "mdmCalculator", "smartBell", "updatedAt"
+      ]
+    },
+    "SchoolUser": {
+      "title": "SchoolUser",
+      "description": "Tenant-scoped user directory profile enforcing RBAC roles and PII isolation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "role": { "type": "string", "enum": ["student", "teacher", "admin", "developer"] },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "designation": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "grade": { "type": "string", "maxLength": 24 },
+        "active": { "type": "boolean" },
+        "suspended": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "schoolId", "role", "displayName", "active", "suspended", "createdAt", "updatedAt"]
+    },
+    "SchoolRegistryEntry": {
+      "title": "SchoolRegistryEntry",
+      "description": "Non-PII school lookup record keyed by unique 11-digit UDISE Code for teacher registration and joining.",
+      "type": "object",
+      "properties": {
+        "udiseCode": { "type": "string", "pattern": "^[0-9]{11}$" },
+        "schoolName": { "type": "string", "maxLength": 120 },
+        "schoolNameOr": { "type": "string", "maxLength": 140 },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["udiseCode", "schoolName", "academicYear", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "SharedSchoolModuleDoc": {
+      "title": "SharedSchoolModuleDoc",
+      "description": "Shared real-time JSON document stored under a school tenant subcollection for multi-teacher synchronization.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "docKey": { "type": "string", "maxLength": 128 },
+        "payloadJson": { "type": "string", "maxLength": 900000 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "docKey", "payloadJson", "updatedByUid", "updatedAt"]
+    },
+    "SchoolChapter": {
+      "title": "SchoolChapter",
+      "description": "Teacher-authored Panchapadi v1.1 chapter plan with Draft->Review->Published workflow.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 32 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "chapterTitleEn": { "type": "string", "maxLength": 200 },
+        "chapterTitleOr": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["draft", "review", "published"] },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "loCodes": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "className", "subject", "chapterTitleEn", "status", "authorUid", "createdAt", "updatedAt"]
+    },
+    "StudentProgress": {
+      "title": "StudentProgress",
+      "description": "Student chapter learning progress and cached joyful learning completion state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "completed": { "type": "boolean" },
+        "bestQuizScore": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "schoolId", "chapterId", "completed", "bestQuizScore", "createdAt", "updatedAt"]
+    },
+    "SchoolAuditLog": {
+      "title": "SchoolAuditLog",
+      "description": "Immutable append-only security and governance audit trail for a school tenant.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "enum": ["student", "teacher", "admin", "developer"] },
+        "action": { "type": "string", "maxLength": 80 },
+        "target": { "type": "string", "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 400 },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "actorUid", "actorRole", "action", "target", "details", "timestamp"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Top-level verified user RBAC profile stored at /users/{uid} with anti-escalation rules and preferred language.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 180 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["student", "teacher", "admin", "developer"] },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "teacherId": { "type": "string", "maxLength": 64 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "grade": { "type": "string", "maxLength": 32 },
+        "class": { "type": "string", "maxLength": 32 },
+        "section": { "type": "string", "maxLength": 16 },
+        "rollNo": { "type": "string", "maxLength": 20 },
+        "userId": { "type": "string", "maxLength": 64 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "inactive", "suspended"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "preferredLanguage": { "type": "string", "enum": ["en", "hi", "or"] },
+        "emailVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "schoolId", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "SchoolTeacher": {
+      "title": "SchoolTeacher",
+      "description": "Teacher record strictly linked under schools/{schoolId}/teachers/{teacherId}.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "maxLength": 64 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 180 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacherId", "schoolId", "uid", "displayName", "active", "createdAt", "updatedAt"]
+    },
+    "LinkedStudent": {
+      "title": "LinkedStudent",
+      "description": "Student record strictly linked under schools/{schoolId}/teachers/{teacherId}/students/{studentId}.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 64 },
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "teacherId": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "grade": { "type": "string", "maxLength": 32 },
+        "section": { "type": "string", "maxLength": 16 },
+        "rollNumber": { "type": "string", "maxLength": 12 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentId", "schoolId", "teacherId", "uid", "fullName", "grade", "section", "rollNumber", "active", "createdAt", "updatedAt"]
+    },
+    "ScopedAssignment": {
+      "title": "ScopedAssignment",
+      "description": "Homework or assignment strictly isolated under schools/{schoolId}/teachers/{teacherId}/students/{studentId}/assignments/{assignmentId}.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64 },
+        "teacherId": { "type": "string", "maxLength": 64 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 200 },
+        "dueDate": { "type": "string", "maxLength": 16 },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "teacherId", "studentId", "subject", "title", "dueDate", "completed", "createdAt", "updatedAt"]
+    },
+    "KnowledgeIndexEntry": {
+      "title": "KnowledgeIndexEntry",
+      "description": "Developer-managed textbook chapter indexing metadata (writes locked to isDeveloper()).",
+      "type": "object",
+      "properties": {
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 40 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "chapterName": { "type": "string", "maxLength": 200 },
+        "chunkCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chapterId", "className", "subject", "chapterName", "chunkCount", "updatedAt"]
+    },
+    "DirectPdfVaultEntry": {
+      "title": "DirectPdfVaultEntry",
+      "description": "Permanently stored directly uploaded PDF metadata and auto-parsed Class/Subject/Chapter TOC (raw PDF bytes stay in internal disk vault; zero external sync).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "maxLength": 220 },
+        "fileSizeBytes": { "type": "integer" },
+        "sha256": { "type": "string", "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 40 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "chapterName": { "type": "string", "maxLength": 220 },
+        "language": { "type": "string", "enum": ["or", "hi", "en"] },
+        "pageCount": { "type": "integer" },
+        "ingestionStatus": { "type": "string", "enum": ["READY", "PENDING", "INDEXING", "QUEUED_QUOTA_PAUSED", "ERROR"] },
+        "chapterList": { "type": "array", "items": { "type": "object" } },
+        "immutable": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fileName", "fileSizeBytes", "className", "subject", "chapterName", "language", "ingestionStatus", "updatedAt"]
+    },
+    "SystemConfig": {
+      "title": "SystemConfig",
+      "description": "Developer-exclusive system prompt prefixes and RAG retrieval configuration.",
+      "type": "object",
+      "properties": {
+        "ragTopK": { "type": "integer" },
+        "strictLanguageEnforcement": { "type": "boolean" },
+        "systemPromptOr": { "type": "string", "maxLength": 2000 },
+        "systemPromptHi": { "type": "string", "maxLength": 2000 },
+        "systemPromptEn": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ragTopK", "strictLanguageEnforcement", "updatedAt"]
+    },
     "TeacherProfile": {
       "title": "TeacherProfile",
       "description": "Authenticated teacher profile isolated under their own Firebase Auth UID.",
@@ -291,7 +552,7 @@
     },
     "OmrExam": {
       "title": "OmrExam",
-      "description": "Teacher-managed OMR Examination linked to a Class & Section with 20-100 MCQs and per-set (A-D) Master Answer Keys.",
+      "description": "Teacher-managed OMR Examination linked to a Class & Section with 1-100 MCQs and optional per-set (A-D) Master Answer Keys.",
       "type": "object",
       "properties": {
         "teacherId": {
@@ -305,6 +566,16 @@
           "minLength": 1,
           "maxLength": 120,
           "description": "Exam name such as Unit Test 1 or Half-Yearly."
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional subject label for the exam."
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional section label for the exam."
         },
         "examDate": {
           "type": "string",
@@ -325,7 +596,24 @@
         },
         "questionCount": {
           "type": "integer",
-          "description": "Number of MCQ questions (20 to 100)."
+          "description": "Number of MCQ questions (1 to 100)."
+        },
+        "marksPerQuestion": {
+          "type": "number",
+          "description": "Marks awarded per correct answer (0.25 to 10, default 1)."
+        },
+        "negativeMarks": {
+          "type": "number",
+          "description": "Optional marks deducted per wrong answer (0 to 5, default 0)."
+        },
+        "useSetCodes": {
+          "type": "boolean",
+          "description": "Optional toggle enabling Set Codes (A, B, C, D) for Master Key validation."
+        },
+        "enabledSetCodes": {
+          "type": "array",
+          "maxItems": 4,
+          "description": "Exact selected Set Codes (A, B, C, D). Empty array keeps the set code block blank."
         },
         "rollDigits": {
           "type": "integer",
@@ -344,6 +632,20 @@
         "examGraceQuestions": {
           "type": "array",
           "description": "Optional list of question numbers awarded exam-wide +1 grace marks (max 100)."
+        },
+        "savedKeySets": {
+          "type": "array",
+          "maxItems": 4,
+          "description": "Set Codes (A, B, C, D) whose Master Answer Keys have been explicitly saved and locked independently from exam setup."
+        },
+        "isLocked": {
+          "type": "boolean",
+          "description": "True when the teacher explicitly clicked Save Exam to lock exam setup parameters."
+        },
+        "savedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp of the last explicit Save Exam confirmation."
         },
         "createdAt": {
           "type": "string",
@@ -1534,6 +1836,134 @@
         "solvedExpressionIds", "earnedBadgeIds", "formulaSprintBest",
         "mirrorLevelsCleared", "helpfulMessagesCount", "createdAt", "updatedAt"
       ]
+    },
+    "SchoolClassDoc": {
+      "title": "SchoolClassDoc",
+      "description": "Centralized school-scoped Master Class & Section roster synced across Attendance, OMR, and Subject Evaluation.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "section": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "rollDigits": { "type": "integer" },
+        "students": { "type": "array", "description": "Master student list for this class/section (max 300)." },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "classId", "className", "section", "students", "updatedAt"]
+    },
+    "SchoolEvaluationResult": {
+      "title": "SchoolEvaluationResult",
+      "description": "Bi-directional unified OMR or Subjective evaluation score linked directly to a student UID/Roll No and schoolId.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 64 },
+        "rollNo": { "type": "string", "maxLength": 24 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "class": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "section": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "classSectionId": { "type": "string", "maxLength": 128 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "examTitle": { "type": "string", "maxLength": 140 },
+        "type": { "type": "string", "enum": ["OMR", "SUBJECTIVE"] },
+        "marksObtained": { "type": "number" },
+        "maxMarks": { "type": "number" },
+        "percentage": { "type": "number" },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "studentUid", "rollNo", "studentName", "class", "section", "subject", "examId", "type", "marksObtained", "maxMarks", "timestamp", "updatedAt"]
+    },
+    "StudentLeaderboardProfile": {
+      "title": "Student Leaderboard Profile",
+      "description": "Public non-PII gamification stats for leaderboard rankings and username friend lookup.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "grade": { "type": "string" },
+        "section": { "type": "string" },
+        "totalPoints": { "type": "integer" },
+        "testsCompleted": { "type": "integer" },
+        "currentStreak": { "type": "integer" },
+        "bestStreak": { "type": "integer" },
+        "lastActiveDate": { "type": "string" },
+        "activeDates": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "schoolId", "totalPoints", "testsCompleted", "currentStreak", "bestStreak", "lastActiveDate", "activeDates", "createdAt", "updatedAt"]
+    },
+    "StudentSyllabusChapter": {
+      "title": "Student Syllabus Chapter",
+      "description": "Student-provided syllabus chapter feeding daily generated tests.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "subject": { "type": "string" },
+        "chapterTitle": { "type": "string" },
+        "topics": { "type": "string" },
+        "grade": { "type": "string" },
+        "orderIndex": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "subject", "chapterTitle", "orderIndex", "createdAt", "updatedAt"]
+    },
+    "StudentTestAttempt": {
+      "title": "Student Test Attempt",
+      "description": "Completed daily or chapter practice test attempt with earned points.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "dateIso": { "type": "string" },
+        "testType": { "type": "string", "enum": ["daily", "practice"] },
+        "subject": { "type": "string" },
+        "chapterTitle": { "type": "string" },
+        "totalQuestions": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "percentage": { "type": "integer" },
+        "pointsEarned": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "dateIso", "testType", "subject", "chapterTitle", "totalQuestions", "correctCount", "percentage", "pointsEarned", "createdAt"]
+    },
+    "StudentFriendLink": {
+      "title": "Student Friend Link",
+      "description": "Reference link to a friend's public non-PII leaderboard profile.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "friendUid": { "type": "string" },
+        "friendUsername": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "friendUid", "friendUsername", "createdAt"]
+    },
+    "MasterSyllabusChapter": {
+      "title": "Master Syllabus Chapter",
+      "description": "Developer-managed class, subject, and allotted-month syllabus synced to students.",
+      "type": "object",
+      "properties": {
+        "className": { "type": "string" },
+        "subject": { "type": "string" },
+        "chapterNumber": { "type": "integer" },
+        "chapterTitle": { "type": "string" },
+        "topics": { "type": "string" },
+        "allottedMonth": { "type": "integer" },
+        "academicYear": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["className", "subject", "chapterNumber", "chapterTitle", "allottedMonth", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1551,7 +1981,7 @@
     },
     "/teachers/{teacherId}/exams/{examId}": {
       "schema": { "$ref": "#/entities/OmrExam" },
-      "description": "Exam definitions linked to Classes & Sections with 20-100 MCQs and Set A-D Master Answer Keys."
+      "description": "Exam definitions linked to Classes & Sections with 1-100 MCQs and optional Set A-D Master Answer Keys."
     },
     "/teachers/{teacherId}/omrResults/{resultId}": {
       "schema": { "$ref": "#/entities/OmrScanResult" },
@@ -1660,6 +2090,118 @@
     "/studyLibraryResources/{resourceId}": {
       "schema": { "$ref": "#/entities/StudyLibraryResource" },
       "description": "Admin-managed Smart Study Library multi-format chapter resources publicly readable by students."
+    },
+    "/schools/{schoolId}/config/{configId}": {
+      "schema": { "$ref": "#/entities/SchoolConfig" },
+      "description": "Multi-tenant school branding and module feature flag documents."
+    },
+    "/schools/{schoolId}/users/{uid}": {
+      "schema": { "$ref": "#/entities/SchoolUser" },
+      "description": "Tenant-isolated RBAC user directory with strict PII protection."
+    },
+    "/schools/{schoolId}/curriculum/{gradeId}/subjects/{subjectId}/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/SchoolChapter" },
+      "description": "Panchapadi v1.1 lesson plans and published chapter summaries scoped by school."
+    },
+    "/schools/{schoolId}/students/{uid}/progress/{chapterId}": {
+      "schema": { "$ref": "#/entities/StudentProgress" },
+      "description": "Owner-isolated student progress records readable by school teachers and admins."
+    },
+    "/schools/{schoolId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SchoolAuditLog" },
+      "description": "Immutable append-only school governance audit log."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Primary RBAC profile enforcing 4 roles (student, teacher, admin, developer) and anti-escalation."
+    },
+    "/knowledgeIndex/{docId}": {
+      "schema": { "$ref": "#/entities/KnowledgeIndexEntry" },
+      "description": "Textbook ingestion index metadata (read by signed-in users, write strictly by verified developer)."
+    },
+    "/knowledgeChunks/{docId}": {
+      "schema": { "$ref": "#/entities/KnowledgeIndexEntry" },
+      "description": "Indexed textbook chunks (read by signed-in users, write strictly by verified developer)."
+    },
+    "/systemConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SystemConfig" },
+      "description": "Developer-exclusive system prompt and AI configuration."
+    },
+    "/schools/{schoolId}/teachers/{teacherId}": {
+      "schema": { "$ref": "#/entities/SchoolTeacher" },
+      "description": "School-linked teacher records enforcing schoolId -> teacherId ownership."
+    },
+    "/schools/{schoolId}/teachers/{teacherId}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/LinkedStudent" },
+      "description": "Student roster strictly isolated to parent schoolId and teacherId."
+    },
+    "/schools/{schoolId}/teachers/{teacherId}/students/{studentId}/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/ScopedAssignment" },
+      "description": "Assignments strictly isolated to the linked schoolId -> teacherId -> studentId chain."
+    },
+    "/schools/{schoolId}/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClassDoc" },
+      "description": "Centralized school-scoped Master Class & Section roster readable by school members and managed by school teachers/admins."
+    },
+    "/schools/{schoolId}/evaluationResults/{resultId}": {
+      "schema": { "$ref": "#/entities/SchoolEvaluationResult" },
+      "description": "Unified OMR and Subjective evaluation results synced bi-directionally to student UIDs/roll numbers within the school."
+    },
+    "/direct_pdf_vault/{docId}": {
+      "schema": { "$ref": "#/entities/DirectPdfVaultEntry" },
+      "description": "Permanent internal directly uploaded PDF metadata & TOC registry (universal read for 100% chapter visibility, Developer-only writes)."
+    },
+    "/studentLeaderboard/{uid}": {
+      "schema": { "$ref": "#/entities/StudentLeaderboardProfile" },
+      "description": "Non-PII student gamification profile (username, points, streak, tests completed) readable by signed-in users for leaderboard and friend search; owner-writable only."
+    },
+    "/studentProfiles/{uid}/syllabus/{chapterId}": {
+      "schema": { "$ref": "#/entities/StudentSyllabusChapter" },
+      "description": "Owner-isolated student-provided syllabus chapters feeding daily generated tests."
+    },
+    "/studentProfiles/{uid}/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/StudentTestAttempt" },
+      "description": "Owner-isolated daily and practice test attempt records with earned points."
+    },
+    "/studentProfiles/{uid}/friends/{friendUid}": {
+      "schema": { "$ref": "#/entities/StudentFriendLink" },
+      "description": "Owner-isolated friend links referencing non-PII studentLeaderboard profiles for streak and point comparisons."
+    },
+    "/masterSyllabus/{entryId}": {
+      "schema": { "$ref": "#/entities/MasterSyllabusChapter" },
+      "description": "Developer-authored class, subject, and allotted-month syllabus schedule readable by all signed-in users and writable strictly by the verified developer."
+    },
+    "/schoolRegistry/{udiseCode}": {
+      "schema": { "$ref": "#/entities/SchoolRegistryEntry" },
+      "description": "Non-PII school directory keyed by unique 11-digit UDISE Code for checking registration status and joining existing school workspaces."
+    },
+    "/schools/{schoolId}/attendance/{docId}": {
+      "schema": { "$ref": "#/entities/SharedSchoolModuleDoc" },
+      "description": "Shared daily student attendance and holiday records synced in real time across all teachers in the school."
+    },
+    "/schools/{schoolId}/mdm/{docId}": {
+      "schema": { "$ref": "#/entities/SharedSchoolModuleDoc" },
+      "description": "Shared Mid-Day Meal configuration, daily attendance counts, and stock records synced across school teachers."
+    },
+    "/schools/{schoolId}/omrExams/{docId}": {
+      "schema": { "$ref": "#/entities/SharedSchoolModuleDoc" },
+      "description": "Shared OMR exam definitions and master answer keys synced across school teachers."
+    },
+    "/schools/{schoolId}/omrResults/{docId}": {
+      "schema": { "$ref": "#/entities/SharedSchoolModuleDoc" },
+      "description": "Shared scanned OMR results synced across school teachers."
+    },
+    "/schools/{schoolId}/subjectiveEvals/{docId}": {
+      "schema": { "$ref": "#/entities/SharedSchoolModuleDoc" },
+      "description": "Shared subjective answer evaluation records synced across school teachers."
+    },
+    "/schools/{schoolId}/progressCards/{docId}": {
+      "schema": { "$ref": "#/entities/SharedSchoolModuleDoc" },
+      "description": "Shared progress card records and term scores synced across school teachers."
+    },
+    "/schools/{schoolId}/moduleState/{docId}": {
+      "schema": { "$ref": "#/entities/SharedSchoolModuleDoc" },
+      "description": "Shared school operations state (timetable, substitution, smart bell, circulars) synced across school teachers."
     }
   }
 }

@@ -23,10 +23,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Sahayata Hub (ସହାୟତା ହବ୍)',
-          short_name: 'Sahayata Hub',
+          name: 'School Sahayak (ସ୍କୁଲ୍ ସହାୟକ)',
+          short_name: 'School Sahayak',
           description:
-            'Sahayata Hub: Bilingual English & Odia AI welfare platform for farmers, students, visually impaired & elderly citizens, weather alerts, and sign language communication.',
+            'School Sahayak: Trilingual English, Hindi & Odia school platform with Student Hub, Teacher Hub, and Admin provisioning.',
           theme_color: '#0b6238',
           background_color: '#0b6238',
           display: 'standalone',
@@ -103,12 +103,12 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /\/sounds\/.*\.wav$/i,
+              urlPattern: /\/sounds\/.*\.(?:wav|mp3)$/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'sahayata-alarm-assets-v1',
+                cacheName: 'learner-hub-bell-assets-v2',
                 expiration: {
-                  maxEntries: 15,
+                  maxEntries: 60,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
                 },
                 cacheableResponse: {

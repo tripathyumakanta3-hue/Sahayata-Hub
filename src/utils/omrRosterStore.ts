@@ -4,6 +4,10 @@ import type {
   OmrRosterStudent,
   RollDigitCount,
 } from '../types';
+import {
+  broadcastEcosystemSync,
+  mirrorMasterRosterToSmartGate,
+} from './schoolMasterSync';
 
 const STORAGE_KEY_ROSTERS = 'sahayata_hub_omr_class_rosters_v1';
 
@@ -41,63 +45,7 @@ export function formatClassSectionLabel(cls: Pick<OmrClassSection, 'className' |
 }
 
 export function buildDefaultClassRosters(): OmrClassSection[] {
-  const now = new Date().toISOString();
-  return [
-    {
-      id: 'cls-10-a',
-      className: 'Class 10',
-      section: 'A',
-      academicYear: '2026-27',
-      rollDigits: 2,
-      createdAt: now,
-      updatedAt: now,
-      students: [
-        { id: 'st-10a-01', rollNumber: '01', name: 'Ananya Mohanty', guardianName: 'Prakash Mohanty', parentContact: '+91 94370 11001' },
-        { id: 'st-10a-02', rollNumber: '02', name: 'Subham Panda', guardianName: 'Ramesh Panda', parentContact: '+91 94370 11002' },
-        { id: 'st-10a-03', rollNumber: '03', name: 'Lipsa Behera', guardianName: 'Bijay Behera', parentContact: '+91 94370 11003' },
-        { id: 'st-10a-04', rollNumber: '04', name: 'Rohan Nayak', guardianName: 'Suresh Nayak', parentContact: '+91 94370 11004' },
-        { id: 'st-10a-05', rollNumber: '05', name: 'Swati Dash', guardianName: 'Kishore Dash', parentContact: '+91 94370 11005' },
-        { id: 'st-10a-06', rollNumber: '06', name: 'Debasis Sahoo', guardianName: 'Manoj Sahoo', parentContact: '+91 94370 11006' },
-        { id: 'st-10a-07', rollNumber: '07', name: 'Priyanka Tripathy', guardianName: 'Ashok Tripathy', parentContact: '+91 94370 11007' },
-        { id: 'st-10a-08', rollNumber: '08', name: 'Biswajit Swain', guardianName: 'Dillip Swain', parentContact: '+91 94370 11008' },
-        { id: 'st-10a-09', rollNumber: '09', name: 'Smruti Rout', guardianName: 'Harish Rout', parentContact: '+91 94370 11009' },
-        { id: 'st-10a-10', rollNumber: '10', name: 'Aditya Jena', guardianName: 'Santosh Jena', parentContact: '+91 94370 11010' },
-      ],
-    },
-    {
-      id: 'cls-10-b',
-      className: 'Class 10',
-      section: 'B',
-      academicYear: '2026-27',
-      rollDigits: 3,
-      createdAt: now,
-      updatedAt: now,
-      students: [
-        { id: 'st-10b-101', rollNumber: '101', name: 'Sandeep Mishra', guardianName: 'Rajendra Mishra', parentContact: '+91 94371 22101' },
-        { id: 'st-10b-102', rollNumber: '102', name: 'Ritika Parida', guardianName: 'Narendra Parida', parentContact: '+91 94371 22102' },
-        { id: 'st-10b-103', rollNumber: '103', name: 'Chinmaya Patra', guardianName: 'Gopal Patra', parentContact: '+91 94371 22103' },
-        { id: 'st-10b-104', rollNumber: '104', name: 'Monalisa Barik', guardianName: 'Sarat Barik', parentContact: '+91 94371 22104' },
-        { id: 'st-10b-105', rollNumber: '105', name: 'Tapaswini Lenka', guardianName: 'Kailash Lenka', parentContact: '+91 94371 22105' },
-        { id: 'st-10b-106', rollNumber: '106', name: 'Satyajit Kar', guardianName: 'Pradeep Kar', parentContact: '+91 94371 22106' },
-      ],
-    },
-    {
-      id: 'cls-9-a',
-      className: 'Class 9',
-      section: 'A',
-      academicYear: '2026-27',
-      rollDigits: 5,
-      createdAt: now,
-      updatedAt: now,
-      students: [
-        { id: 'st-9a-26001', rollNumber: '26001', name: 'Arpita Mahapatra', guardianName: 'Bikash Mahapatra', parentContact: '+91 94372 33001' },
-        { id: 'st-9a-26002', rollNumber: '26002', name: 'Soumya Ranjan Das', guardianName: 'Bhabani Das', parentContact: '+91 94372 33002' },
-        { id: 'st-9a-26003', rollNumber: '26003', name: 'Jyotirmayee Senapati', guardianName: 'Nabin Senapati', parentContact: '+91 94372 33003' },
-        { id: 'st-9a-26004', rollNumber: '26004', name: 'Om Prakash Mallick', guardianName: 'Rabi Mallick', parentContact: '+91 94372 33004' },
-        { id: 'st-9a-26005', rollNumber: '26005', name: 'Pritish Kumar Sahu', guardianName: 'Basanta Sahu', parentContact: '+91 94372 33005' },
-      ],
-    },
-  ];
+  return [];
 }
 
 function sanitizeRosterList(raw: unknown): OmrClassSection[] {
@@ -155,6 +103,8 @@ export function loadLocalClassRosters(): OmrClassSection[] {
 export function saveLocalClassRosters(rosters: OmrClassSection[]): void {
   try {
     localStorage.setItem(STORAGE_KEY_ROSTERS, JSON.stringify(rosters));
+    mirrorMasterRosterToSmartGate(rosters);
+    broadcastEcosystemSync('roster', { source: 'omr-roster-store' });
   } catch {
     // Ignore storage quota issues
   }

@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx-js-style';
+import { broadcastEcosystemSync } from './schoolMasterSync';
 
 export type SubjectCode = 'FLO' | 'SLE' | 'TLHS' | 'MTH' | 'GSC' | 'SSC';
 
@@ -1353,9 +1354,11 @@ export function saveReportCardState(data: ParsedWorkbookData | null): void {
   try {
     if (!data) {
       localStorage.removeItem(STORAGE_KEY_REPORT_CARD);
+      broadcastEcosystemSync('reportcard', { source: 'report-card-clear' });
       return;
     }
     localStorage.setItem(STORAGE_KEY_REPORT_CARD, JSON.stringify(data));
+    broadcastEcosystemSync('reportcard', { source: 'report-card-save' });
   } catch {
     // Ignore quota errors (e.g. very large logo)
   }
@@ -1465,7 +1468,7 @@ export function buildWorkbookFromSavedOmrResults(): ParsedWorkbookData | null {
     const section = parts[1] || 'Sec A';
 
     const metadata: SchoolMetadata = {
-      schoolName: 'Govt. Nodal High School (OMR Synced)',
+      schoolName: 'School Sahayak',
       address: 'Odisha, India',
       phone: '',
       email: '',

@@ -492,7 +492,7 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-bold text-slate-900">
+                      <p className="break-words text-sm font-bold text-slate-900">
                         {formatClassSectionLabel(cls)}
                       </p>
                       <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-600">
@@ -800,11 +800,11 @@ export const ClassRosterManager: React.FC<ClassRosterManagerProps> = ({
                 </div>
               </div>
 
-              {/* Student Roster Table */}
+              {/* Student Roster Table (Full natural flow, no nested scrollbox) */}
               <div className="mt-4 overflow-hidden rounded-xl border border-slate-200">
-                <div className="max-h-[400px] overflow-y-auto">
+                <div>
                   <table className="w-full border-collapse text-left text-sm">
-                    <thead className="sticky top-0 z-10 bg-slate-100 text-xs font-bold uppercase tracking-wide text-slate-600">
+                    <thead className="bg-slate-100 text-xs font-bold text-slate-700">
                       <tr>
                         <th className="w-24 px-3 py-2.5">{isOr ? 'ରୋଲ୍ ନଂ' : 'Roll No.'}</th>
                         <th className="px-3 py-2.5">{isOr ? 'ଛାତ୍ରଙ୍କ ନାମ' : 'Student Name'}</th>

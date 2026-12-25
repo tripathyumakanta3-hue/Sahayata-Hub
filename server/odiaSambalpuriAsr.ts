@@ -1,7 +1,6 @@
 import { Type } from '@google/genai';
 import {
   generateContentWithFallback,
-  getAiClient,
   stripDataUrlPrefix,
 } from './gemini.ts';
 
@@ -339,7 +338,7 @@ function cleanAsrNoisePlaceholders(raw: string): string {
   return stripped;
 }
 
-function normalizeGeminiAudioMime(rawMime: string): string {
+export function normalizeGeminiAudioMime(rawMime: string): string {
   const base = (rawMime || '').split(';')[0].trim().toLowerCase();
   if (base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'video/mp4') return 'audio/mp4';
   if (base === 'video/webm') return 'audio/webm';
@@ -378,62 +377,41 @@ export async function transcribeOdiaSambalpuriAudio(params: {
   const cleanMime = normalizeGeminiAudioMime(stripped.mimeType || mimeType || 'audio/webm');
 
   const acousticPrompt = buildAcousticAsrPrompt(preferredLanguage);
-  const ai = getAiClient();
   let stage1Transcript = '';
 
-  // Stage 1A: Primary Gemini multimodal audio transcription (gemini-3.5-transcribe with inlineData)
+  // Stage 1A: Ultra-low-latency multimodal audio transcription via gemini-2.5-flash (thinkingBudget: 0)
+  // Handles Odia, Sambalpuri, Hindi, and English audio (including quiet mobile / 16kbps Opus clips) in ~0.8-1.5s
   try {
-    const resp = await ai.models.generateContent({
-      model: 'gemini-3.5-transcribe',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: cleanMime,
-              data: stripped.data,
+    const fastResp = await generateContentWithFallback(
+      {
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: cleanMime,
+                data: stripped.data,
+              },
             },
-          },
-          { text: acousticPrompt },
-        ],
+            {
+              text:
+                acousticPrompt +
+                '\nListen carefully to the entire recording—even soft, brief, or low-bitrate mobile speech—and return ONLY the clean verbatim transcript in its native script (Odia Unicode for Odia/Sambalpuri, Devanagari for Hindi, Latin for English). If the audio contains only silence or noise with no words, return an empty string.',
+            },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingBudget: 0 },
+        },
       },
-    });
-    stage1Transcript = cleanAsrNoisePlaceholders(resp.text || '');
+      ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite']
+    );
+    stage1Transcript = cleanAsrNoisePlaceholders(fastResp.text || '');
   } catch (err) {
-    console.warn('[OdiaSambalpuriASR] gemini-3.5-transcribe fallback triggered:', err instanceof Error ? err.message : err);
+    console.warn('[OdiaSambalpuriASR] gemini-2.5-flash primary ASR fallback triggered:', err instanceof Error ? err.message : err);
     stage1Transcript = '';
   }
 
-  // Stage 1B: Direct Gemini multimodal generateContent with inlineData fallback (handles quiet/short Android WebView WebM/MP4/OGG clips across Odia, Sambalpuri, Hindi & English)
-  if (!stage1Transcript) {
-    try {
-      const multimodalResp = await generateContentWithFallback(
-        {
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: cleanMime,
-                  data: stripped.data,
-                },
-              },
-              {
-                text:
-                  acousticPrompt +
-                  '\nCarefully listen to the entire audio recording—even if the speaker’s voice is soft, brief, or recorded on a mobile microphone—and transcribe every spoken word accurately in its native script (Odia Unicode script for Odia/Sambalpuri, Devanagari for Hindi, Latin for English). Do not reject quiet speech. Only return an empty string if there is truly zero human voice in the clip.',
-              },
-            ],
-          },
-        },
-        ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.6-flash']
-      );
-      stage1Transcript = cleanAsrNoisePlaceholders(multimodalResp.text || '');
-    } catch (err) {
-      console.error('[OdiaSambalpuriASR] Multimodal fallback failed:', err instanceof Error ? err.message : err);
-      stage1Transcript = '';
-    }
-  }
-
-  // Stage 1C: Fall back to optional hint if provided
+  // Stage 1B: Fall back to optional hint if provided
   if (!stage1Transcript && browserTranscriptHint.trim()) {
     stage1Transcript = browserTranscriptHint.trim();
   }
@@ -467,7 +445,7 @@ export async function transcribeOdiaSambalpuriAudio(params: {
     localAnalysis.isSambalpuriLexical ||
     localAnalysis.isRomanizedOdiaOrSambalpuri;
 
-  // Fast path: if user explicitly chose a non-Odia language (e.g. en-IN, hi-IN) and transcript has zero Odia/Sambalpuri cues
+  // Fast path 1: Explicit non-Odia language with zero Odia/Sambalpuri cues
   if (!odiaPriority && EXPLICIT_NON_ODIA_LABELS[preferredLanguage]) {
     return {
       transcript: stage1Transcript,
@@ -475,8 +453,46 @@ export async function transcribeOdiaSambalpuriAudio(params: {
       normalizedOdia: stage1Transcript,
       detectedDialect: preferredLanguage === 'hi-IN' ? 'hindi' : preferredLanguage === 'en-IN' ? 'english' : 'other',
       detectedLanguage: preferredLanguage,
-      confidence: 0.92,
+      confidence: 0.94,
       glossaryMatches: [],
+      scriptCorrected: false,
+      asrEngine: 'odia-sambalpuri-tuned-v1',
+    };
+  }
+
+  // Fast path 2: Transcript is ALREADY clean native Odia Unicode (zero Devanagari/Bengali drift) or clean English/Hindi in auto mode.
+  // Avoids a slow second LLM round-trip while deterministically normalizing Sambalpuri lexicon words for instant tool execution!
+  const needsScriptCorrection =
+    odiaPriority &&
+    (localAnalysis.hasDevanagariOrBengali ||
+      localAnalysis.isRomanizedOdiaOrSambalpuri ||
+      (!localAnalysis.isOdiaScript && isOdiaFamilyPreference(preferredLanguage)));
+
+  if (!needsScriptCorrection) {
+    let deterministicOdia = stage1Transcript;
+    for (const m of localAnalysis.matchedTerms) {
+      if (m.sambalpuri !== m.odia) {
+        deterministicOdia = deterministicOdia.split(m.sambalpuri).join(m.odia);
+      }
+    }
+    const detectedDialect: DetectedDialectCode = localAnalysis.isSambalpuriLexical
+      ? 'sambalpuri'
+      : localAnalysis.suggestedDialect;
+    const detectedLanguage =
+      detectedDialect === 'sambalpuri'
+        ? 'sbp-IN'
+        : detectedDialect === 'odia' || detectedDialect === 'odia_english_mixed'
+          ? 'or-IN'
+          : localAnalysis.suggestedLangCode;
+
+    return {
+      transcript: stage1Transcript,
+      rawTranscript: stage1Transcript,
+      normalizedOdia: deterministicOdia,
+      detectedDialect,
+      detectedLanguage,
+      confidence: 0.95,
+      glossaryMatches: localAnalysis.matchedTerms.slice(0, 8),
       scriptCorrected: false,
       asrEngine: 'odia-sambalpuri-tuned-v1',
     };
@@ -505,9 +521,10 @@ export async function transcribeOdiaSambalpuriAudio(params: {
         config: {
           responseMimeType: 'application/json',
           responseSchema: ASR_NORMALIZATION_SCHEMA,
+          thinkingConfig: { thinkingBudget: 0 },
         },
       },
-      ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.6-flash']
+      ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen']
     );
 
     const parsed = JSON.parse((normResp.text || '{}').trim()) as Partial<OdiaSambalpuriAsrResult>;
@@ -592,32 +609,27 @@ export function buildOdiaNativeSystemPromptBlock(params: {
   const { enforceOdiaNative, detectedDialect, isSambalpuriTone, targetLangName } = params;
 
   const sambalpuriCheatSheet =
-    `SAMBALPURI (KOSLI) ↔ STANDARD ODIA NATIVE PARSING LEXICON:\n` +
-    `- ଜୁହାର = ନମସ୍କାର | କାଣା/କାଏଁ = କ'ଣ | କେନ୍ତା = କେମିତି | କେନେ = କେଉଁଠି | କେତେବେଲେ = କେତେବେଳେ | କାଏଁଯେ = କାହିଁକି\n` +
-    `- ମୁଇଁ = ମୁଁ | ତୁଇ = ତୁମେ | ମୋର୍ = ମୋର | ତୁମର୍ = ତୁମର | ଅଛେ = ଅଛି | ନାଇଁ = ନାହିଁ | ହେବା/ହେସି = ହେବ | ଆଉ = ଏବଂ\n` +
-    `- କରିଦେ = କରିଦିଅ | କହିଦେ = କହିଦିଅ | ଖୋଲିଦେ = ଖୋଲିଦିଅ | ଖେତ୍ = ଜମି | ଧାନ୍ = ଧାନ | ପାଏନ୍ = ପାଣି | ଦାମ୍ = ଦର | ବଛର୍ = ବର୍ଷ | ସୁଧ୍ = ସୁଧ | ସାର୍ = ସାର | ଏକର୍ = ଏକର | ଡିସିମିଲ୍ = ଡିସିମିଲ୍\n`;
+    `Sambalpuri↔Odia key: ଜୁହାର୍=ନମସ୍କାର, କାଣା=କ'ଣ, ହେନ୍ତା=ଏପରି, କେନ୍ତା=କେମିତି, ବଢିଆ=ଭଲ, ଆମର୍=ଆମର, ମୋର୍=ମୋର, ତୁଇ=ତୁମେ, ମୁଇଁ=ମୁଁ, ଅଛେ=ଅଛି, ନାଇଁ=ନାହିଁ, କରମା=କରିବା, ଯିମା=ଯିବା, ଖାଏମା=ଖାଇବା, ହେବା/ହେସି=ହେବ, କରିଦେ=କରିଦିଅ, ଖୋଲିଦେ=ଖୋଲିଦିଅ।\n`;
 
   if (!enforceOdiaNative) {
     return (
-      `LANGUAGE & DIALECT IDENTITY GUARD:\n` +
-      `- Target response language: ${targetLangName}.\n` +
-      `- Note: Even in multilingual mode, NEVER misclassify Odia (ଓଡ଼ିଆ) or Sambalpuri (ସମ୍ବଲପୁରୀ) words as Hindi, Bengali, or Assamese. If the user writes or speaks Odia or Sambalpuri (including Romanized Odia/Sambalpuri like "Juhar", "mor jami kete decimal heba"), immediately parse it natively as Odia/Sambalpuri and reply strictly in Odia Unicode script (ଓଡ଼ିଆ).\n` +
-      sambalpuriCheatSheet
+      `LANGUAGE LOCK: Reply in ${targetLangName}. Never misclassify Odia/Sambalpuri as Hindi or Bengali; if spoken/written in Odia or Sambalpuri, reply in Odia Unicode script (ଓଡ଼ିଆ).\n`
     );
   }
 
   const toneDirective = isSambalpuriTone
-    ? `The user spoke/wrote in Sambalpuri / Western Odisha dialect (${detectedDialect}). Respond strictly in Odia Unicode script (ଓଡ଼ିଆ, U+0B00–U+0B7F) with warm, respectful, crystal-clear Odia accented with gentle Western Odisha warmth (e.g. starting with "ଜୁହାର!" when greeting) so rural Odisha users understand effortlessly.`
-    : `Respond strictly in clean, natural, idiomatic Standard Odia Unicode script (ଓଡ଼ିଆ, U+0B00–U+0B7F).`;
+    ? `STRICT SAMBALPURI (KOSLI) MODE — NON-NEGOTIABLE:
+- Respond STRICTLY in authentic Western Odisha Sambalpuri vocabulary, colloquial contractions, and spoken rhythm in Odia Unicode (U+0B00–U+0B7F).
+- Use natural contractions & everyday idioms: ଜୁହାର୍, କାଣା, ହେନ୍ତା, କେନ୍ତା ଅଛ, ବଢିଆ, ଆମର୍, ମୋର୍, ତୁଇ/ଆପଣ, ମୁଇଁ, ଅଛେ, ନାଇଁ, କରମା, ଯିମା, ଖାଏମା, ହେବା/ହେସି, କରିଦେ, ଖୋଲିଦେ, ହଁ ବୋ/ଗା, କେନ୍ତା ଲାଗଲା?
+- Structure questions with gentle phrase-final lift phrasing and everyday verbs in brisk rhythmic Sambalpuri cadence.
+- AVOID formal Cuttack/Puri Standard Odia (no କ'ଣ, ଏପରି, କେମିତି, ନମସ୍କାର, ଭଲ, କରିବା, ଯିବା, ଖାଇବା, ଅଛି, ନାହିଁ).`
+    : `STRICT STANDARD ODIA MODE:
+- Respond in pure, crisp, warm conversational Standard Odia (ଶୁଦ୍ଧ ଓଡ଼ିଆ) in Odia Unicode (U+0B00–U+0B7F).
+- Keep clean syllable-timed phrasing with accurate inherent schwa (ଅ) words and clear aspiration contrasts (କ/ଖ, ଗ/ଘ, ଚ/ଛ, ଜ/ଝ, ଟ/ଠ, ତ/ଥ, ଦ/ଧ, ପ/ଫ, ବ/ଭ).`;
 
   return (
-    `STRICT NATIVE ODIA & SAMBALPURI PARSING, PROCESSING & RESPONSE DIRECTIVE (NON-NEGOTIABLE):\n` +
-    `1. LANGUAGE IDENTIFICATION LOCK: The user's input is Odia or Sambalpuri (Kosli — Western Odisha dialect) transcribed by the Odia-Sambalpuri Tuned ASR engine. NEVER misidentify, reinterpret, or translate it as Hindi, Bengali, Assamese, or English.\n` +
-    `2. NATIVE PARSING & TOOL MAPPING: Parse all Odia and Sambalpuri sentences, Romanized Odia/Sambalpuri words, Odia numerals (୦-୯), and English numerals (0-9) natively. Extract exact numeric parameters (principal, rate, years, acres, decimals, quintals, district, crop, leave days) and call the appropriate function tool(s) immediately without asking unnecessary clarifying questions.\n` +
-    `3. STRICT ODIA UNICODE OUTPUT: ${toneDirective}\n` +
-    `4. ZERO SCRIPT BLEED: NEVER output Hindi Devanagari (हिन्दी) or Bengali (বাংলা) characters. Do NOT reply in English prose—only keep short standard abbreviations (FD, RD, SIP, BMI, NPK, DAP, ₹, %) when natural in spoken Odia.\n` +
-    `5. COMPLETE SPOKEN ODIA ARTICULATION: When narrating tool outputs (which return structured English/numeric fields), translate and articulate EVERY SINGLE calculated figure, currency value, unit conversion, buyer name/price, numbered step (ପଦକ୍ଷେପ ୧, ପଦକ୍ଷେପ ୨...), and generated official document (ଶୀର୍ଷକ, ପ୍ରତି, ବିଷୟ, ସମ୍ପୂର୍ଣ୍ଣ ଦରଖାସ୍ତ ଏବଂ ପରବର୍ତ୍ତୀ ପଦକ୍ଷେପ) completely in natural spoken Odia!\n` +
-    `6. OFFICIAL DOCUMENTS IN ODIA: Whenever calling generate_official_document in Odia/Sambalpuri mode, write title, recipient, subject, body, and nextSteps cleanly in formal Odia Unicode script (ଓଡ଼ିଆ).\n` +
+    `${toneDirective}\n` +
+    `RULES: Fast fluid delivery (short clauses, minimal pauses). Parse Odia/Sambalpuri numerals (୦-୯, 0-9). Zero Hindi/Bengali bleed. Keep only short acronyms (MDM, FD, ₹, %). ` +
     sambalpuriCheatSheet
   );
 }
@@ -647,9 +659,12 @@ export async function enforceOdiaScriptOutput(text: string, isSambalpuriTone: bo
           `Convert the following assistant response strictly into natural, clear, spoken Odia Unicode script (ଓଡ଼ିଆ, U+0B00–U+0B7F)` +
           `${isSambalpuriTone ? ' with warm Western Odisha friendliness' : ''}. ` +
           `Remove ANY Hindi/Devanagari or Bengali characters and translate all English sentences into natural Odia while preserving EVERY number, rupee amount (₹), percentage, unit, step, and proper noun accurately. ` +
-          `Output ONLY clean spoken Odia prose without markdown symbols (*, #, **).\n\nText:\n${clean}`,
+          `Keep it concise (1-2 short natural spoken sentences unless reading a document). Output ONLY clean spoken Odia prose without markdown symbols (*, #, **).\n\nText:\n${clean}`,
+        config: {
+          thinkingConfig: { thinkingBudget: 0 },
+        },
       },
-      ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+      ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite']
     );
     const fixed = (resp.text || '').trim();
     return /[\u0B00-\u0B7F]/.test(fixed) ? fixed : clean;

@@ -184,7 +184,7 @@ export function MdmLaddooAndStock({
                 <p className="text-sm text-slate-600">
                   {isOr
                     ? 'ମଙ୍ଗଳବାର, ଗୁରୁବାର ଓ ଶନିବାର ଉପସ୍ଥାନ ଅନୁଯାୟୀ ଲଡ଼ୁ ପରିମାଣ ଓ ପାଚିକା ପାରିଶ୍ରମିକ (₹0.26/ଲଡ଼ୁ) ସ୍ୱୟଂଚାଳିତ ଭାବେ ହିସାବ ହୁଏ।'
-                    : 'Synced automatically with Tuesday, Thursday, and Saturday attendance across all four sections (34.04g / ₹3.24 ingredients + ₹0.26 CCH per laddoo).'}
+                    : `Synced automatically with Tuesday, Thursday, and Saturday attendance across ${enabledSections.length} active ${enabledSections.length === 1 ? 'section' : 'sections'} (34.04g / ₹3.24 ingredients + ₹0.26 CCH per laddoo).`}
                 </p>
               </div>
               <div className="text-sm font-mono-tabular font-bold text-emerald-900">
@@ -955,7 +955,8 @@ export function MdmLaddooAndStock({
                     })}
                   <tr className="bg-slate-100 font-bold text-slate-950">
                     <td className="border border-slate-300 p-2 font-sans" colSpan={2}>
-                      GRAND TOTAL RICE STOCK ({enabledSections.length} SECTIONS)
+                      GRAND TOTAL RICE STOCK ({enabledSections.length}{' '}
+                      {enabledSections.length === 1 ? 'SECTION' : 'SECTIONS'})
                     </td>
                     <td className="border border-slate-300 p-2 text-right">
                       {riceStock.grandTotal.openingKg.toFixed(3)}

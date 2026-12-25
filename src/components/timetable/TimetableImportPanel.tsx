@@ -450,7 +450,7 @@ export function TimetableImportPanel({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".xlsx,.xls,.csv,.tsv,.json,.pdf,image/jpeg,image/png,image/webp"
+              accept=".xlsx,.xls,.csv,.tsv,.json,.pdf,image/*"
               onChange={(e) => void handleFileChange(e)}
               className="hidden"
             />

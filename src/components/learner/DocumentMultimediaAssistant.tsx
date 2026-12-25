@@ -47,6 +47,13 @@ import {
 } from '../../utils/speech';
 import { downloadPlayablePresentation } from '../../utils/learnerExports';
 import { ReadAloudButton } from '../ReadAloudButton';
+import {
+  formatPdfBytes,
+  MAX_PDF_BYTES,
+  streamPdfIntoChunks,
+  validatePdfFile,
+  type PdfStreamProgress,
+} from '../../utils/pdfStreamIngestor';
 
 interface DocumentMultimediaAssistantProps {
   lang: Language;
@@ -64,33 +71,6 @@ interface UploadedAttachment {
 
 const STORAGE_KEY_SAVED_PACKS = 'sahayata_multimedia_study_packs_v1';
 const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5] as const;
-
-const SAMPLE_CLASS10_CHAPTER = `Class 10 Science — Chapter: Electricity (BSE Odisha / NCERT)
-
-1. Electric Current and Circuit:
-Electric current (I) is the rate of flow of electric charge (Q) through a conductor cross-section in time (t).
-Formula: I = Q / t. SI unit of electric current is Ampere (A). 1 Ampere = 1 Coulomb / 1 second.
-Electric current is measured using an Ammeter connected in series in a circuit.
-
-2. Electric Potential Difference (Voltage):
-Potential difference (V) between two points in a current-carrying circuit is the work done (W) to move a unit charge (Q) from one point to the other.
-Formula: V = W / Q. SI unit is Volt (V). 1 Volt = 1 Joule / 1 Coulomb.
-Measured by a Voltmeter connected in parallel across the two points.
-
-3. Ohm's Law & Resistance:
-At constant temperature, the electric current flowing through a metallic conductor is directly proportional to the potential difference across its ends.
-Formula: V = I * R, where R is Resistance (SI unit: Ohm, Ω).
-Resistance depends on length (l), cross-sectional area (A), nature of material (resistivity ρ), and temperature:
-Formula: R = ρ * (l / A).
-
-4. Resistors in Series & Parallel:
-- Series combination: Same current flows through each resistor. Equivalent resistance Rs = R1 + R2 + R3.
-- Parallel combination: Same voltage across each branch. 1/Rp = 1/R1 + 1/R2 + 1/R3. Household circuits use parallel connections so each appliance works independently at 220V.
-
-5. Heating Effect of Electric Current (Joule's Law) & Power:
-Heat produced in a resistor: H = I² * R * t. Used in electric iron, toaster, electric kettle, and fuse wire.
-Electric Power: P = V * I = I² * R = V² / R (SI unit: Watt, W).
-Commercial unit of electrical energy: 1 kWh (1 unit) = 3.6 × 10⁶ Joules.`;
 
 function getSlideThemeStyles(theme: MultimediaSlideTheme): {
   canvas: string;
@@ -176,6 +156,7 @@ export function DocumentMultimediaAssistant({
   );
   const [isDragging, setIsDragging] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [pdfProgress, setPdfProgress] = useState<PdfStreamProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Study pack result & recent history
@@ -290,34 +271,60 @@ export function DocumentMultimediaAssistant({
     }
 
     for (const file of files.slice(0, remainingSlots)) {
-      if (file.size > 16 * 1024 * 1024) {
-        setError(
-          isOr
-            ? `"${file.name}" 16 MB ରୁ ବଡ଼ ଅଛି। ଦୟାକରି ଛୋଟ ଫାଇଲ୍ ବାଛନ୍ତୁ।`
-            : `"${file.name}" exceeds the 16 MB limit. Please pick a smaller file.`
-        );
-        continue;
-      }
-
       if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () =>
-            typeof reader.result === 'string'
-              ? resolve(reader.result)
-              : reject(new Error('Could not read PDF'));
-          reader.onerror = () => reject(new Error('Could not read PDF'));
-          reader.readAsDataURL(file);
-        }).catch(() => '');
+        const validation = validatePdfFile(file);
+        if (!validation.ok) {
+          setError(isOr ? validation.errorOr || 'ଅମାନ୍ୟ PDF ଫାଇଲ୍।' : validation.errorEn || 'Invalid PDF file.');
+          continue;
+        }
 
-        if (dataUrl) {
-          nextItems.push({
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            name: file.name,
-            kind: 'pdf',
-            sizeKb: Math.max(1, Math.round(file.size / 1024)),
-            dataUrl,
+        const MAX_TEXT_WINDOW = 28000;
+        let collectedChars = 0;
+        let snippetParts: string[] = [];
+
+        try {
+          const result = await streamPdfIntoChunks({
+            file,
+            chapterName: file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() || 'Chapter PDF',
+            onProgress: (prog) => setPdfProgress(prog),
+            onFlushBatch: async (chunks) => {
+              for (const chunk of chunks) {
+                if (collectedChars >= MAX_TEXT_WINDOW) break;
+                const remaining = MAX_TEXT_WINDOW - collectedChars;
+                const slice = chunk.content.slice(0, remaining);
+                snippetParts.push(slice);
+                collectedChars += slice.length + 2;
+              }
+            },
           });
+
+          const extractedWindow = snippetParts.join('\n\n').trim();
+          snippetParts = [];
+
+          if (extractedWindow) {
+            setRawText((prev) =>
+              (prev ? `${prev}\n\n${extractedWindow}` : extractedWindow).slice(0, MAX_TEXT_WINDOW)
+            );
+            setShowPasteBox(true);
+            setError(
+              result.totalChunks > 0
+                ? null
+                : isOr
+                ? 'PDF ରୁ କୌଣସି ପାଠ ମିଳିଲା ନାହିଁ।'
+                : 'No readable text found in PDF.'
+            );
+          }
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : isOr
+              ? `"${file.name}" PDF ଷ୍ଟ୍ରିମିଂ ବିଫଳ ହେଲା।`
+              : `Could not stream PDF "${file.name}".`
+          );
+        } finally {
+          snippetParts = [];
+          setPdfProgress(null);
         }
       } else if (file.type.startsWith('image/')) {
         try {
@@ -381,14 +388,6 @@ export function DocumentMultimediaAssistant({
     }
   };
 
-  const handleLoadSampleChapter = () => {
-    stopAllPlayback();
-    setAttachments([]);
-    setRawText(SAMPLE_CLASS10_CHAPTER);
-    setShowPasteBox(true);
-    setClassLevel('Class 10');
-    setError(null);
-  };
 
   const handleProcessDocument = async () => {
     if (attachments.length === 0 && !rawText.trim()) return;
@@ -707,15 +706,6 @@ export function DocumentMultimediaAssistant({
                 : 'Upload multi-page PDFs or textbook page images to extract Class 9 & 10 concepts, formulas, a conversational tutor audio overview, and an auto-advancing 5–8 slide visual presentation.'}
             </p>
           </div>
-
-          <button
-            type="button"
-            onClick={handleLoadSampleChapter}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs sm:text-sm font-bold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px] self-start"
-          >
-            <Sparkles className="w-4 h-4 shrink-0" />
-            <span>{isOr ? 'ନମୁନା ଦଶମ ବିଜ୍ଞାନ ଅଧ୍ୟାୟ' : 'Load Sample Class 10 Chapter'}</span>
-          </button>
         </div>
 
         {/* Language Toggle + Class 9/10 Selector Row */}
@@ -825,10 +815,29 @@ export function DocumentMultimediaAssistant({
               </p>
               <p className="text-xs sm:text-sm text-slate-500">
                 {isOr
-                  ? 'ସର୍ବାଧିକ ୬ଟି ଫାଇଲ୍ (PDF, JPG, PNG · ପ୍ରତି ଫାଇଲ୍ ୧୬ MB ପର୍ଯ୍ୟନ୍ତ)'
-                  : 'Up to 6 files (PDF, JPG, PNG, WebP · up to 16 MB each) · Supports multi-page chapters'}
+                  ? `ସର୍ବାଧିକ ୬ଟି ଫାଇଲ୍ (PDF ${formatPdfBytes(MAX_PDF_BYTES)} ପର୍ଯ୍ୟନ୍ତ ଷ୍ଟ୍ରିମିଂ, JPG, PNG)`
+                  : `Up to 6 files (PDFs up to ${formatPdfBytes(MAX_PDF_BYTES)} streamed page-by-page · JPG, PNG, WebP)`}
               </p>
             </div>
+            {pdfProgress && (
+              <div className="max-w-md mx-auto rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-left space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-sky-900 tabular-nums">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    {isOr ? 'PDF ପୃଷ୍ଠା ଷ୍ଟ୍ରିମିଂ ଚାଲିଛି...' : 'Streaming PDF pages...'}
+                  </span>
+                  <span>
+                    {pdfProgress.processedPages}/{pdfProgress.totalPages || '…'} ({pdfProgress.percent}%)
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-sky-200 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-700 transition-all duration-150"
+                    style={{ width: `${Math.max(4, pdfProgress.percent)}%` }}
+                  />
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
               <button
                 type="button"

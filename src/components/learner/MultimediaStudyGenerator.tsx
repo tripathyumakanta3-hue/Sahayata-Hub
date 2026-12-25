@@ -30,6 +30,13 @@ import type { Language, MultimediaSlideTheme, StudyKitResult } from '../../types
 import { CameraUploadBox } from '../CameraUploadBox';
 import { ReadAloudButton } from '../ReadAloudButton';
 import {
+  formatPdfBytes,
+  MAX_PDF_BYTES,
+  streamPdfIntoChunks,
+  validatePdfFile,
+  type PdfStreamProgress,
+} from '../../utils/pdfStreamIngestor';
+import {
   compressFileForUpload,
   DOUBT_SOLVER_JPEG_QUALITY,
   DOUBT_SOLVER_MAX_WIDTH,
@@ -150,6 +157,7 @@ export function MultimediaStudyGenerator({
   const [activeFormat, setActiveFormat] = useState<StudioFormat>('slides');
   const [generatingFormat, setGeneratingFormat] = useState<StudioFormat | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pdfProgress, setPdfProgress] = useState<PdfStreamProgress | null>(null);
 
   const [slidesData, setSlidesData] = useState<GeneratedSlidesData | null>(null);
   const [notesData, setNotesData] = useState<GeneratedNotesData | null>(null);
@@ -254,12 +262,55 @@ export function MultimediaStudyGenerator({
       const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
       const isImg = file.type.startsWith('image/');
       if (!isPdf && !isImg) continue;
-      if (isPdf && file.size > 12 * 1024 * 1024) {
-        setError(
-          isOr
-            ? 'PDF ଫାଇଲ୍ 12 MB ରୁ କମ୍ ହେବା ଆବଶ୍ୟକ।'
-            : 'PDF file must be under 12 MB for fast processing.'
-        );
+      if (isPdf) {
+        const validation = validatePdfFile(file);
+        if (!validation.ok) {
+          setError(
+            isOr
+              ? validation.errorOr || `PDF ଫାଇଲ୍ ${formatPdfBytes(MAX_PDF_BYTES)} ରୁ କମ୍ ହେବା ଆବଶ୍ୟକ।`
+              : validation.errorEn || `PDF file must be under ${formatPdfBytes(MAX_PDF_BYTES)}.`
+          );
+          continue;
+        }
+        const MAX_TEXT_WINDOW = 19000;
+        let collected = 0;
+        let parts: string[] = [];
+        try {
+          await streamPdfIntoChunks({
+            file,
+            chapterName: file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() || 'Study PDF',
+            onProgress: (prog) => setPdfProgress(prog),
+            onFlushBatch: async (chunks) => {
+              for (const chunk of chunks) {
+                if (collected >= MAX_TEXT_WINDOW) break;
+                const slice = chunk.content.slice(0, MAX_TEXT_WINDOW - collected);
+                parts.push(slice);
+                collected += slice.length + 2;
+              }
+            },
+          });
+          const merged = parts.join('\n\n').trim();
+          parts = [];
+          if (merged) {
+            setPastedText((prev) =>
+              (prev ? `${prev}\n\n${merged}` : merged).slice(0, MAX_TEXT_WINDOW)
+            );
+            if (!topic.trim()) {
+              setTopic(file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 120));
+            }
+          }
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : isOr
+              ? 'PDF ଷ୍ଟ୍ରିମିଂରେ ତ୍ରୁଟି ହେଲା।'
+              : 'Could not stream the selected PDF.'
+          );
+        } finally {
+          parts = [];
+          setPdfProgress(null);
+        }
         continue;
       }
       try {
@@ -271,7 +322,7 @@ export function MultimediaStudyGenerator({
         added.push({
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name: file.name,
-          kind: isPdf ? 'pdf' : 'image',
+          kind: 'image',
           sizeKb: Math.max(1, Math.round((dataUrl.length * 0.75) / 1024)),
           dataUrl,
         });
@@ -539,8 +590,21 @@ export function MultimediaStudyGenerator({
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs sm:text-sm font-semibold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
             >
               <FileUp className="w-4 h-4 text-emerald-700 shrink-0" />
-              <span>{isOr ? 'PDF / ଫଟୋ ଅପଲୋଡ୍' : 'Upload PDF / Page Image'}</span>
+              <span>
+                {isOr
+                  ? `PDF (50 MB ପର୍ଯ୍ୟନ୍ତ) / ଫଟୋ`
+                  : `Upload PDF (up to ${formatPdfBytes(MAX_PDF_BYTES)}) / Image`}
+              </span>
             </button>
+
+            {pdfProgress && (
+              <div className="inline-flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900 tabular-nums">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>
+                  {pdfProgress.processedPages}/{pdfProgress.totalPages || '…'} ({pdfProgress.percent}%)
+                </span>
+              </div>
+            )}
 
             <button
               type="button"

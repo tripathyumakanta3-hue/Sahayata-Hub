@@ -20,11 +20,16 @@ import {
 import type { Language } from '../types';
 import { ReadAloudButton } from '../components/ReadAloudButton';
 import {
+  ConcentrationModePanel,
+  type ConcentrationToolShortcut,
+} from '../components/learner/ConcentrationModePanel';
+import {
   daysBetweenDateKeys,
   formatTime12Hour,
   getLocalDateKey,
   getLocalTimeHHMM,
   getNotificationPermissionState,
+  isConcentrationModeActive,
   loadPlannerTasks,
   loadPomodoroStats,
   playStudyChime,
@@ -40,6 +45,7 @@ import {
 
 interface StudentPlannerProps {
   lang: Language;
+  onOpenTool?: (toolId: ConcentrationToolShortcut['id']) => void;
 }
 
 type FilterView = 'today' | 'exams' | 'all' | 'completed';
@@ -194,8 +200,8 @@ const COPY = {
   },
 };
 
-export function StudentPlanner({ lang }: StudentPlannerProps) {
-  const c = COPY[lang];
+export function StudentPlanner({ lang, onOpenTool }: StudentPlannerProps) {
+  const c = lang === 'or' ? COPY.or : COPY.en;
   const todayKey = getLocalDateKey();
 
   // Tasks & persistence
@@ -220,6 +226,9 @@ export function StudentPlanner({ lang }: StudentPlannerProps) {
     body: string;
     taskId?: string;
   } | null>(null);
+  const [queuedAlerts, setQueuedAlerts] = useState<
+    Array<{ title: string; body: string; taskId?: string }>
+  >([]);
 
   // Pomodoro timer state
   const [timerMode, setTimerMode] = useState<TimerMode>('study');
@@ -265,7 +274,6 @@ export function StudentPlanner({ lang }: StudentPlannerProps) {
       );
 
       const first = dueTasks[0];
-      playStudyChime('reminder');
       const alertTitle =
         lang === 'or'
           ? `ଅଧ୍ୟୟନ ସମୟ: ${first.title}`
@@ -275,6 +283,16 @@ export function StudentPlanner({ lang }: StudentPlannerProps) {
           ? `${first.subject} · ନିର୍ଦ୍ଧାରିତ ସମୟ ${formatTime12Hour(first.targetTime)}`
           : `${first.subject} · Scheduled for ${formatTime12Hour(first.targetTime)}`;
 
+      // Automatically suppress chime/alerts during active Concentration Mode and queue them
+      if (isConcentrationModeActive()) {
+        setQueuedAlerts((prev) => [
+          ...prev,
+          { title: alertTitle, body: alertBody, taskId: first.id },
+        ]);
+        return;
+      }
+
+      playStudyChime('reminder');
       sendBrowserNotification(alertTitle, alertBody);
       setActiveAlert({
         title: alertTitle,
@@ -661,6 +679,32 @@ export function StudentPlanner({ lang }: StudentPlannerProps) {
           </div>
         </div>
       </section>
+
+      {/* Enhanced Concentration Mode (Timer + 1–3 Permitted Apps + Distraction Blocking) */}
+      <ConcentrationModePanel
+        lang={lang}
+        defaultFocusGoal={
+          pendingTasksForFocus.find((t) => t.id === focusTaskId)?.title ||
+          pendingTasksForFocus[0]?.title ||
+          ''
+        }
+        queuedAlertCount={queuedAlerts.length}
+        onOpenPermittedTool={onOpenTool}
+        onSessionCompleted={(minutesFocused) => {
+          const today = getLocalDateKey();
+          setPomodoroStats((stats) => ({
+            date: today,
+            completedSessions: (stats.date === today ? stats.completedSessions : 0) + 1,
+            focusedMinutes: (stats.date === today ? stats.focusedMinutes : 0) + minutesFocused,
+          }));
+        }}
+        onLockStateChange={(locked) => {
+          if (!locked && queuedAlerts.length > 0) {
+            setActiveAlert(queuedAlerts[0]);
+            setQueuedAlerts([]);
+          }
+        }}
+      />
 
       {/* Main 2-Column Workspace: Left = Add Task + Task List, Right = Pomodoro Study Timer */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

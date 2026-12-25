@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Building2,
   CheckSquare,
@@ -11,6 +11,10 @@ import {
   ArrowRight,
   CheckCircle2,
   ChefHat,
+  Lock,
+  Save,
+  Unlock,
+  AlertTriangle,
 } from 'lucide-react';
 import type { Language } from '../../types';
 import {
@@ -24,6 +28,7 @@ import {
   type CchMember,
   type EnrolmentBreakdown,
   type MdmSectionId,
+  type MdmSetupLockMeta,
   type MdmStoreState,
   type SectionNormConfig,
 } from '../../utils/mdmEngine';
@@ -31,20 +36,112 @@ import {
 interface MdmSchoolSetupProps {
   lang: Language;
   state: MdmStoreState;
+  currentRole: string;
+  currentUserName: string;
+  currentSchoolId: string;
   onUpdateState: (updater: (prev: MdmStoreState) => MdmStoreState) => void;
+  onSaveLockedSetup: (draftState: MdmStoreState, lockMeta: MdmSetupLockMeta) => void;
   onChangeMonthYear: (year: number, month: number) => void;
   onProceedToToday: () => void;
+  onOpenPrimarySchoolSetup?: () => void;
 }
 
 export function MdmSchoolSetup({
   lang,
-  state,
-  onUpdateState,
+  state: savedState,
+  currentRole,
+  currentUserName,
+  currentSchoolId,
+  onSaveLockedSetup,
   onChangeMonthYear,
   onProceedToToday,
+  onOpenPrimarySchoolSetup,
 }: MdmSchoolSetupProps) {
   const isOr = lang === 'or';
   const [resetBanner, setResetBanner] = useState(false);
+  const [draftState, setDraftState] = useState<MdmStoreState>(savedState);
+  const [isDirty, setIsDirty] = useState(false);
+  const [editUnlocked, setEditUnlocked] = useState(() => !savedState.setupLock?.locked);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [unsavedWarning, setUnsavedWarning] = useState(false);
+
+  const lockMeta = savedState.setupLock;
+  const isLocked = Boolean(lockMeta?.locked) && !editUnlocked;
+  const canUnlock =
+    !lockMeta?.locked ||
+    currentRole === 'developer' ||
+    currentRole === 'admin' ||
+    currentRole === lockMeta.lockedByRole;
+
+  const state = isLocked ? savedState : draftState;
+
+  // Always keep sections, enrolment totals, school name & UDISE live-synced from primary School Setup
+  // without overwriting local MDM operational edits (cook/CCH details, bank account, funds, norms, etc.)
+  useEffect(() => {
+    setDraftState((prev) => {
+      const sameSections =
+        JSON.stringify(prev.enabledSections) === JSON.stringify(savedState.enabledSections);
+      const sameEnrolment =
+        JSON.stringify(prev.enrolment) === JSON.stringify(savedState.enrolment);
+      const sameSchool =
+        prev.profile.schoolName === savedState.profile.schoolName &&
+        prev.profile.udiseCode === savedState.profile.udiseCode;
+      if (sameSections && sameEnrolment && sameSchool) return prev;
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          schoolName: savedState.profile.schoolName,
+          udiseCode: savedState.profile.udiseCode,
+        },
+        enabledSections: savedState.enabledSections,
+        enrolment: savedState.enrolment,
+      };
+    });
+  }, [savedState.enabledSections, savedState.enrolment, savedState.profile.schoolName, savedState.profile.udiseCode]);
+
+  const onUpdateState = (updater: (prev: MdmStoreState) => MdmStoreState) => {
+    if (isLocked) return;
+    setDraftState((prev) => updater(prev));
+    setIsDirty(true);
+    setUnsavedWarning(false);
+  };
+
+  const handleMandatorySave = () => {
+    const schoolId =
+      draftState.profile.udiseCode?.trim() || currentSchoolId || 'default-school';
+    if (!draftState.profile.schoolName.trim()) {
+      setSaveNotice(
+        isOr ? 'ଦୟାକରି ବିଦ୍ୟାଳୟର ନାମ ଦିଅନ୍ତୁ।' : 'Please enter the School Name before saving.'
+      );
+      return;
+    }
+    const nextLock: MdmSetupLockMeta = {
+      locked: true,
+      schoolId,
+      lockedByRole: currentRole,
+      lockedByName: currentUserName,
+      lockedAt: new Date().toISOString(),
+    };
+    onSaveLockedSetup(draftState, nextLock);
+    setIsDirty(false);
+    setUnsavedWarning(false);
+    setEditUnlocked(false);
+    setSaveNotice(
+      isOr
+        ? `ସେଟଅପ୍ ସଫଳତାର ସହ ସେଭ୍ ଓ School ID (${schoolId}) ରେ ଲକ୍ ହେଲା।`
+        : `School setup saved and locked to School ID (${schoolId}).`
+    );
+    window.setTimeout(() => setSaveNotice(null), 4000);
+  };
+
+  const handleProceedClick = () => {
+    if (isDirty) {
+      setUnsavedWarning(true);
+      return;
+    }
+    onProceedToToday();
+  };
 
   const enabledSections = getEnabledSections(state);
   const enabledCount = enabledSections.length;
@@ -226,33 +323,105 @@ export function MdmSchoolSetup({
 
   return (
     <div className="space-y-6">
-      {/* Step Header + Proceed CTA */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="text-xs font-bold uppercase tracking-wider text-emerald-800">
-            {isOr ? 'ସୋପାନ ୧ · ବିଦ୍ୟାଳୟ ମାଷ୍ଟର ସେଟଅପ୍' : 'Step 1 of 2 · School Master Setup'}
+      {/* Step Header + Mandatory Save & Lock Controls */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-xs font-bold uppercase tracking-wider text-emerald-800 flex items-center gap-2">
+              <span>{isOr ? 'ସୋପାନ ୧ · ବିଦ୍ୟାଳୟ ମାଷ୍ଟର ସେଟଅପ୍' : 'Step 1 of 2 · School Master Setup'}</span>
+              {lockMeta?.locked && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-900 px-2.5 py-0.5 text-[11px] font-extrabold">
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>{isOr ? 'ଲକ୍ ହୋଇଛି' : 'Locked'}: {lockMeta.schoolId}</span>
+                </span>
+              )}
+            </div>
+            <h3 className="text-lg sm:text-xl font-bold text-slate-950">
+              {isOr
+                ? 'ବିଦ୍ୟାଳୟ ବିବରଣୀ, ସକ୍ରିୟ ବିଭାଗ, ନିୟମ ଓ ପାଚିକା ତାଲିକା'
+                : 'School Setup & Editable Master Settings'}
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-600">
+              {isOr
+                ? 'ସେଟଅପ୍ ସୁରକ୍ଷିତ ରଖିବା ପାଇଁ "Save" ବଟନ୍ କ୍ଲିକ୍ କରନ୍ତୁ। ଥରେ ସେଭ୍ ହେଲେ ଏହା ସେହି School ID ରେ ଲକ୍ ରହିବ।'
+                : 'Click "Save" to permanently lock this setup to the School ID and prevent accidental overrides by other roles.'}
+            </p>
           </div>
-          <h3 className="text-lg sm:text-xl font-bold text-slate-950">
-            {isOr
-              ? 'ବିଦ୍ୟାଳୟ ବିବରଣୀ, ସକ୍ରିୟ ବିଭାଗ, ନିୟମ ଓ ପାଚିକା ତାଲିକା'
-              : 'School Setup & Editable Master Settings'}
-          </h3>
-          <p className="text-xs sm:text-sm text-slate-600">
-            {isOr
-              ? 'ସମସ୍ତ ପରିବର୍ତ୍ତନ ସ୍ୱୟଂଚାଳିତ ଭାବେ ବ୍ରାଉଜର୍‌ରେ (localStorage) ସେଭ୍ ହୁଏ ଏବଂ ଦୈନିକ ଉପସ୍ଥାନ ଓ MDCF ବିଲ୍ ସହିତ ସଂଯୁକ୍ତ ରହେ।'
-              : 'All changes save automatically in localStorage and immediately configure Today’s Attendance, Monthly Register, Rice Stock, and Official MDCF Bills.'}
-          </p>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isLocked ? (
+              canUnlock ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftState(savedState);
+                    setEditUnlocked(true);
+                    setIsDirty(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 px-4 py-2.5 text-sm font-bold cursor-pointer min-h-[44px]"
+                >
+                  <Unlock className="w-4 h-4 shrink-0" />
+                  <span>{isOr ? 'ଅନଲକ୍ ଓ ସମ୍ପାଦନ' : 'Unlock & Edit'}</span>
+                </button>
+              ) : null
+            ) : (
+              <button
+                type="button"
+                onClick={handleMandatorySave}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-5 py-2.5 text-sm font-extrabold cursor-pointer min-h-[44px] shadow-sm"
+              >
+                <Save className="w-4 h-4 shrink-0" />
+                <span>{isOr ? 'Save (ସେଭ୍ ଓ ଲକ୍)' : 'Save & Lock Setup'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleProceedClick}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-900 text-white px-5 py-2.5 text-sm font-semibold hover:bg-emerald-950 whitespace-nowrap cursor-pointer min-h-[44px]"
+            >
+              <span>{isOr ? 'ଆଜିର ଉପସ୍ଥାନକୁ ଯାଆନ୍ତୁ' : "Go to Today's Attendance"}</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
+            </button>
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onProceedToToday}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-800 text-white px-5 py-3 text-sm font-semibold hover:bg-emerald-900 whitespace-nowrap cursor-pointer min-h-[44px] shrink-0"
-        >
-          <span>{isOr ? 'ଆଜିର ଉପସ୍ଥାନକୁ ଯାଆନ୍ତୁ' : "Go to Today's Attendance"}</span>
-          <ArrowRight className="w-4 h-4 shrink-0" />
-        </button>
+        {saveNotice && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs sm:text-sm font-bold text-emerald-900 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{saveNotice}</span>
+          </div>
+        )}
+
+        {unsavedWarning && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs sm:text-sm font-bold text-amber-950 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              {isOr
+                ? 'ଅସଂରକ୍ଷିତ ପରିବର୍ତ୍ତନ ଅଛି। ଆଗକୁ ଯିବା ପୂର୍ବରୁ ଦୟାକରି "Save" ବଟନ୍ କ୍ଲିକ୍ କରନ୍ତୁ।'
+                : 'You have unsaved changes. Please click "Save & Lock Setup" before proceeding.'}
+            </span>
+          </div>
+        )}
+
+        {isLocked && lockMeta && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700 flex flex-wrap items-center gap-2">
+            <Lock className="w-4 h-4 text-emerald-800 shrink-0" />
+            <span>
+              {isOr
+                ? `ଏହି ବିଦ୍ୟାଳୟ ସେଟଅପ୍ School ID (${lockMeta.schoolId}) ରେ ${lockMeta.lockedByName} (${lockMeta.lockedByRole}) ଙ୍କ ଦ୍ୱାରା ଲକ୍ ହୋଇଛି।`
+                : `Locked to School ID ${lockMeta.schoolId} by ${lockMeta.lockedByName} (${lockMeta.lockedByRole}).`}
+            </span>
+            {!canUnlock && (
+              <span className="text-red-700 font-bold">
+                {isOr ? '· ଅନ୍ୟ ଭୂମିକା ପାଇଁ ସମ୍ପାଦନ ବନ୍ଦ।' : '· Read-only for your role.'}
+              </span>
+            )}
+          </div>
+        )}
       </section>
+
+      <fieldset disabled={isLocked} className={`space-y-6 ${isLocked ? 'opacity-80' : ''}`}>
 
       {/* 1. SCHOOL & OFFICIAL DETAILS */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
@@ -440,48 +609,53 @@ export function MdmSchoolSetup({
         </div>
       </section>
 
-      {/* 2. AVAILABLE SECTIONS SELECTOR */}
+      {/* 2. ACTIVE SECTIONS (LIVE-SYNCED FROM PRIMARY SCHOOL SETUP) */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
           <div>
             <h4 className="text-base font-bold text-slate-950">
-              {isOr ? '୨. ବିଦ୍ୟାଳୟରେ ଉପଲବ୍ଧ ବିଭାଗ ଚୟନ' : '2. Available Sections Selector'}
+              {isOr ? '୨. ବିଦ୍ୟାଳୟରେ ସକ୍ରିୟ ବିଭାଗ (ସ୍କୁଲ୍ ସେଟଅପ୍ ସହିତ ସିଙ୍କ୍)' : '2. Active MDM Sections (Synced from School Setup)'}
             </h4>
             <p className="text-xs text-slate-600">
               {isOr
-                ? 'କେବଳ ଚୟନିତ ବିଭାଗଗୁଡ଼ିକ ଆଜିର ଉପସ୍ଥାନ, ମାସିକ ରେଜିଷ୍ଟର୍, ଚାଉଳ ଷ୍ଟକ୍ ଓ MDCF ବିଲ୍‌ରେ ଦେଖାଯିବ।'
-                : 'Enable only the sections present in your school — disabled sections are hidden from daily attendance, stock, and billing tables.'}
+                ? 'ବିଭାଗ ଓ ନାମଲେଖା ସଂଖ୍ୟା ମୁଖ୍ୟ "ସ୍କୁଲ୍ ସେଟଅପ୍" ରୁ ସ୍ୱୟଂଚାଳିତ ଭାବେ ସିଙ୍କ୍ ହୁଏ। ରୋଷେୟା/CCH, ବ୍ୟାଙ୍କ ଓ ଅନ୍ୟାନ୍ୟ ତଥ୍ୟ ସୁରକ୍ଷିତ ରହେ।'
+                : 'Active sections and enrollment counts are live-bound to primary School Setup. All MDM metadata (cook/CCH details, bank account, funds, rates) is preserved.'}
             </p>
           </div>
-          <span className="text-xs font-mono-tabular font-bold text-emerald-900">
-            {enabledCount} / 4 {isOr ? 'ସକ୍ରିୟ' : 'Active'}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-xs font-mono-tabular font-bold text-emerald-900">
+              {MDM_SECTIONS.filter((s) => state.enabledSections[s.id]).length} / 4 {isOr ? 'ସକ୍ରିୟ' : 'Active'}
+            </span>
+            {onOpenPrimarySchoolSetup && (
+              <button
+                type="button"
+                onClick={onOpenPrimarySchoolSetup}
+                className="rounded-lg border border-emerald-700 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-3 py-1.5 text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                {isOr ? 'ସ୍କୁଲ୍ ସେଟଅପ୍‌ରେ ବଦଳାନ୍ତୁ' : 'Edit in School Setup'}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {MDM_SECTIONS.map((sec) => {
             const checked = Boolean(state.enabledSections[sec.id]);
-            const isLastRemaining = checked && enabledCount <= 1;
-            const norm = state.sectionNorms[sec.id];
+            const enrolled = getTotalEnrolment(state.enrolment[sec.id]);
             return (
-              <button
+              <div
                 key={sec.id}
-                type="button"
-                role="checkbox"
-                aria-checked={checked}
-                disabled={isLastRemaining}
-                onClick={() => toggleSection(sec.id)}
-                className={`text-left rounded-xl border p-4 transition-colors flex items-start gap-3 min-h-[76px] ${
+                className={`text-left rounded-xl border p-4 flex items-start gap-3 min-h-[76px] ${
                   checked
                     ? 'border-emerald-700 bg-emerald-50/70 text-slate-950'
-                    : 'border-slate-200 bg-slate-50/70 text-slate-500 hover:border-slate-300'
-                } ${isLastRemaining ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+                    : 'border-slate-200 bg-slate-50/70 text-slate-400'
+                }`}
               >
                 <span className="mt-0.5 shrink-0">
                   {checked ? (
                     <CheckSquare className="w-5 h-5 text-emerald-800" />
                   ) : (
-                    <Square className="w-5 h-5 text-slate-400" />
+                    <Square className="w-5 h-5 text-slate-300" />
                   )}
                 </span>
                 <span className="space-y-0.5">
@@ -489,10 +663,14 @@ export function MdmSchoolSetup({
                     {isOr ? sec.labelOr : sec.labelEn}
                   </span>
                   <span className="block text-xs font-mono-tabular text-slate-600">
-                    Rice {norm.riceG}g · ₹{norm.cookingCostPerStudentRs.toFixed(2)}/day
+                    {checked
+                      ? `${isOr ? 'ନାମଲେଖା' : 'Enrolled'}: ${enrolled}`
+                      : isOr
+                      ? 'ସକ୍ରିୟ ନାହିଁ'
+                      : 'Not in School Setup'}
                   </span>
                 </span>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -908,21 +1086,39 @@ export function MdmSchoolSetup({
         </div>
       </section>
 
-      {/* Bottom Primary Step Transition CTA */}
+      </fieldset>
+
+      {/* Bottom Mandatory Save + Step Transition CTA */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 sm:p-5">
         <div className="text-xs sm:text-sm font-semibold text-emerald-950">
-          {isOr
-            ? 'ସେଟଅପ୍ ସ୍ୱୟଂଚାଳିତ ଭାବେ ସେଭ୍ ହୋଇଛି। ପରବର୍ତ୍ତୀ ପଦକ୍ଷେପରେ ଆଜିର ଉପସ୍ଥାନ ଭରନ୍ତୁ।'
-            : 'Setup saved automatically. Continue to Step 2 to enter today’s attendance and auto-calculate quantities & costs.'}
+          {isLocked
+            ? isOr
+              ? `School ID (${lockMeta?.schoolId}) ରେ ସେଟଅପ୍ ସୁରକ୍ଷିତ ଓ ଲକ୍ ଅଛି।`
+              : `Setup is saved and locked to School ID (${lockMeta?.schoolId}).`
+            : isOr
+            ? 'ଆଗକୁ ଯିବା ପୂର୍ବରୁ ବାଧ୍ୟତାମୂଳକ ଭାବେ "Save & Lock Setup" କ୍ଲିକ୍ କରନ୍ତୁ।'
+            : 'Click "Save & Lock Setup" to lock your changes to this School ID before proceeding.'}
         </div>
-        <button
-          type="button"
-          onClick={onProceedToToday}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-800 text-white px-5 py-3 text-sm font-semibold hover:bg-emerald-900 whitespace-nowrap cursor-pointer min-h-[44px] shrink-0"
-        >
-          <span>{isOr ? 'ସୋପାନ ୨: ଆଜିର ଉପସ୍ଥାନ' : "Step 2: Today's Attendance"}</span>
-          <ArrowRight className="w-4 h-4 shrink-0" />
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!isLocked && (
+            <button
+              type="button"
+              onClick={handleMandatorySave}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-5 py-3 text-sm font-extrabold whitespace-nowrap cursor-pointer min-h-[44px]"
+            >
+              <Save className="w-4 h-4 shrink-0" />
+              <span>{isOr ? 'Save (ସେଭ୍ ଓ ଲକ୍)' : 'Save & Lock Setup'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleProceedClick}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-900 text-white px-5 py-3 text-sm font-semibold hover:bg-emerald-950 whitespace-nowrap cursor-pointer min-h-[44px]"
+          >
+            <span>{isOr ? 'ସୋପାନ ୨: ଆଜିର ଉପସ୍ଥାନ' : "Step 2: Today's Attendance"}</span>
+            <ArrowRight className="w-4 h-4 shrink-0" />
+          </button>
+        </div>
       </div>
     </div>
   );

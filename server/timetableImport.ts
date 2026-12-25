@@ -195,7 +195,7 @@ async function fetchPublicTimetableUrl(rawUrl: string): Promise<{
         redirect: 'manual',
         signal: controller.signal,
         headers: {
-          'User-Agent': 'SahayataHub-TimetableSync/1.0',
+          'User-Agent': 'SchoolSahayak-TimetableSync/1.0',
           Accept: 'text/csv, application/json, text/plain, text/html, application/pdf, image/*;q=0.8',
         },
       });

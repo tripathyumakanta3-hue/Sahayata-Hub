@@ -3,6 +3,12 @@ import {
   isMediaRecorderAsrSupported,
   MediaRecorderGeminiRecognizer,
 } from './geminiMediaRecorderAsr';
+import {
+  getMitraNeuralSpeechBridge,
+  getMitraVoiceProfile,
+  isBrowserOnline,
+  resolveMitraAnnouncementLang,
+} from './mitraVoiceProfile';
 
 export type TtsLangCode = 'or-IN' | 'hi-IN' | 'en-IN';
 
@@ -289,66 +295,52 @@ function transliterateOdiaToPhonetic(text: string): string {
 export function isSpeechSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
-    ('speechSynthesis' in window || typeof Audio !== 'undefined')
+    (typeof Audio !== 'undefined' ||
+      ('speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'))
   );
 }
 
 export function isWebSpeechSupported(): boolean {
-  return typeof window !== 'undefined' && 'speechSynthesis' in window;
+  return (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window &&
+    typeof SpeechSynthesisUtterance !== 'undefined'
+  );
 }
-
-// ============================================================================
-// VOICE DISCOVERY & PRIORITY SCORING
-// ============================================================================
-
-let cachedVoices: SpeechSynthesisVoice[] = [];
-let voicesReadyPromise: Promise<SpeechSynthesisVoice[]> | null = null;
 
 function loadVoices(): SpeechSynthesisVoice[] {
   if (!isWebSpeechSupported()) return [];
-  const list = window.speechSynthesis.getVoices();
-  if (list.length > 0) {
-    cachedVoices = list;
+  try {
+    return window.speechSynthesis.getVoices() || [];
+  } catch {
+    return [];
   }
-  return cachedVoices;
 }
 
-function waitForVoices(timeoutMs = 350): Promise<SpeechSynthesisVoice[]> {
-  if (!isWebSpeechSupported()) return Promise.resolve([]);
-  const existing = loadVoices();
-  if (existing.length > 0) return Promise.resolve(existing);
-  if (voicesReadyPromise) return voicesReadyPromise;
-
-  voicesReadyPromise = new Promise((resolve) => {
+function waitForVoices(timeoutMs = 1200): Promise<SpeechSynthesisVoice[]> {
+  const immediate = loadVoices();
+  if (immediate.length > 0 || !isWebSpeechSupported()) {
+    return Promise.resolve(immediate);
+  }
+  return new Promise((resolve) => {
     let settled = false;
     const finish = () => {
       if (settled) return;
       settled = true;
-      voicesReadyPromise = null;
+      window.clearTimeout(timer);
+      try {
+        window.speechSynthesis.onvoiceschanged = null;
+      } catch {
+        // Ignore
+      }
       resolve(loadVoices());
     };
-
-    const handler = () => {
-      if (window.speechSynthesis.getVoices().length > 0) {
-        window.speechSynthesis.removeEventListener?.('voiceschanged', handler);
-        finish();
-      }
-    };
-
-    window.speechSynthesis.addEventListener?.('voiceschanged', handler);
-    window.setTimeout(() => {
-      window.speechSynthesis.removeEventListener?.('voiceschanged', handler);
+    const timer = window.setTimeout(finish, timeoutMs);
+    try {
+      window.speechSynthesis.onvoiceschanged = finish;
+    } catch {
       finish();
-    }, timeoutMs);
-  });
-
-  return voicesReadyPromise;
-}
-
-if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-  loadVoices();
-  window.speechSynthesis.addEventListener?.('voiceschanged', () => {
-    loadVoices();
+    }
   });
 }
 
@@ -629,13 +621,12 @@ function cleanupAudioElement(): void {
 }
 
 export function isSpeakingActive(): boolean {
-  const webSpeaking =
-    isWebSpeechSupported() &&
-    (window.speechSynthesis.speaking || window.speechSynthesis.pending);
-  return isAudioPlaying || isWebSpeechQueueActive || webSpeaking;
+  return isAudioPlaying || isWebSpeechQueueActive;
 }
 
-export function stopSpeaking(): void {
+let isStoppingNeuralBridge = false;
+
+export function stopSpeaking(skipNeuralStop = false): void {
   activeSessionId += 1;
   isWebSpeechQueueActive = false;
   if (activeAbortController) {
@@ -647,11 +638,24 @@ export function stopSpeaking(): void {
     activeAbortController = null;
   }
   cleanupAudioElement();
-  if (isWebSpeechSupported()) {
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
     } catch {
       // Ignore
+    }
+  }
+  if (!skipNeuralStop && !isStoppingNeuralBridge) {
+    const bridge = getMitraNeuralSpeechBridge();
+    if (bridge) {
+      isStoppingNeuralBridge = true;
+      try {
+        bridge.stop();
+      } catch {
+        // Ignore bridge stop errors
+      } finally {
+        isStoppingNeuralBridge = false;
+      }
     }
   }
 }
@@ -661,15 +665,23 @@ async function fetchNeuralTtsWav(
   lang: Language,
   signal: AbortSignal
 ): Promise<string | null> {
-  const cacheKey = `${lang}:${text}`;
+  if (!isBrowserOnline()) return null;
+  const profile = getMitraVoiceProfile();
+  const resolvedLang = resolveMitraAnnouncementLang(text, lang, profile);
+  const cacheKey = `${profile.voicePersona}:${resolvedLang}:${profile.prosodyMode}:${text}`;
   const cached = neuralTtsCache.get(cacheKey);
   if (cached) return cached;
 
   try {
-    const res = await fetch('/api/tts', {
+    const res = await fetch('/api/voice-assistant/speak', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, lang }),
+      body: JSON.stringify({
+        text,
+        language: resolvedLang,
+        voiceName: profile.voicePersona,
+        prosodyMode: profile.prosodyMode,
+      }),
       signal,
     });
     if (!res.ok) return null;
@@ -763,134 +775,6 @@ function playBase64Wav(
   });
 }
 
-function speakChunksViaWebSpeech(
-  chunks: SpeechChunk[],
-  voices: SpeechSynthesisVoice[],
-  sessionId: number,
-  options: {
-    forcePhoneticFallbackForOdia: boolean;
-    callbacks?: SpeakCallbacks;
-  }
-): void {
-  if (!isWebSpeechSupported() || chunks.length === 0) {
-    options.callbacks?.onEnd?.();
-    return;
-  }
-
-  const odiaVoice = findBestOdiaVoice(voices);
-  const hindiVoice = findBestHindiVoice(voices);
-  const indianEnVoice = findBestIndianEnglishVoice(voices);
-  let hasStarted = false;
-  let currentIdx = 0;
-  isWebSpeechQueueActive = true;
-
-  const speakNext = () => {
-    if (sessionId !== activeSessionId) {
-      isWebSpeechQueueActive = false;
-      return;
-    }
-
-    if (currentIdx >= chunks.length) {
-      isWebSpeechQueueActive = false;
-      options.callbacks?.onEnd?.();
-      return;
-    }
-
-    const chunk = chunks[currentIdx];
-    currentIdx += 1;
-
-    let spokenText = chunk.text;
-    let usedFallback = false;
-    const utterance = new SpeechSynthesisUtterance();
-
-    const speedMultiplier = clampPlaybackRate(options.callbacks?.playbackRate);
-
-    if (chunk.langCode === 'or-IN') {
-      if (odiaVoice && !options.forcePhoneticFallbackForOdia) {
-        utterance.voice = odiaVoice;
-        utterance.lang = 'or-IN';
-        utterance.rate = clampPlaybackRate(0.93 * speedMultiplier);
-      } else {
-        // Offline/no-voice-pack fallback: transliterate Odia phonetically so Indian-English voice reads clearly
-        spokenText = containsOdiaScript(chunk.text)
-          ? transliterateOdiaToPhonetic(chunk.text)
-          : chunk.text;
-        if (indianEnVoice) {
-          utterance.voice = indianEnVoice;
-        }
-        utterance.lang = 'en-IN';
-        utterance.rate = clampPlaybackRate(0.92 * speedMultiplier);
-        usedFallback = true;
-      }
-    } else if (chunk.langCode === 'hi-IN') {
-      if (hindiVoice) {
-        utterance.voice = hindiVoice;
-      } else if (indianEnVoice) {
-        utterance.voice = indianEnVoice;
-      }
-      utterance.lang = 'hi-IN';
-      utterance.rate = clampPlaybackRate(0.95 * speedMultiplier);
-    } else {
-      if (indianEnVoice) {
-        utterance.voice = indianEnVoice;
-      }
-      utterance.lang = 'en-IN';
-      utterance.rate = clampPlaybackRate(0.96 * speedMultiplier);
-    }
-
-    utterance.text = spokenText;
-    utterance.pitch = 1.0;
-
-    utterance.onstart = () => {
-      if (sessionId !== activeSessionId) return;
-      if (!hasStarted) {
-        hasStarted = true;
-        options.callbacks?.onStart?.({
-          usedIndianEnglishFallback: usedFallback,
-          usedNeuralOdia: false,
-          langCode: chunk.langCode,
-        });
-      }
-    };
-
-    utterance.onend = () => {
-      if (sessionId !== activeSessionId) {
-        isWebSpeechQueueActive = false;
-        return;
-      }
-      speakNext();
-    };
-
-    utterance.onerror = (ev) => {
-      if (sessionId !== activeSessionId) {
-        isWebSpeechQueueActive = false;
-        return;
-      }
-      // Ignore intentional cancellations
-      if (ev.error === 'canceled' || ev.error === 'interrupted') {
-        isWebSpeechQueueActive = false;
-        return;
-      }
-      // Continue remaining chunks if a single chunk glitches, or signal error if nothing started
-      if (currentIdx < chunks.length) {
-        speakNext();
-      } else {
-        isWebSpeechQueueActive = false;
-        if (!hasStarted) {
-          options.callbacks?.onError?.();
-        } else {
-          options.callbacks?.onEnd?.();
-        }
-      }
-    };
-
-    window.speechSynthesis.speak(utterance);
-  };
-
-  window.speechSynthesis.cancel();
-  speakNext();
-}
-
 export interface SpeakStartInfo {
   usedIndianEnglishFallback: boolean;
   usedNeuralOdia?: boolean;
@@ -899,6 +783,8 @@ export interface SpeakStartInfo {
 
 export interface SpeakCallbacks {
   playbackRate?: number;
+  forceOfflineFallback?: boolean;
+  engine?: 'neural' | 'system';
   onLoading?: () => void;
   onStart?: (info: SpeakStartInfo) => void;
   onEnd?: () => void;
@@ -912,12 +798,97 @@ export interface SpeakResult {
 }
 
 /**
- * Crystal-clear bilingual Text-to-Speech engine used across all Sahayata Hub modules.
- * - Dynamically tags Odia text as 'or-IN' and English text as 'en-IN'
- * - Normalizes math symbols, currency, percentages, units, and Odia numerals
- * - Prioritizes native 'or-IN' and 'en-IN' Web Speech voices
- * - Automatically streams native Odia audio via /api/tts when a browser lacks an 'or-IN' voice pack
- * - Gracefully falls back to phonetic Odia pronunciation if completely offline without an 'or-IN' pack
+ * Standard device/OS Web Speech API TTS helper for system notifications,
+ * bell announcements, and offline fallback playback.
+ */
+export function speakViaSystemTts(
+  text: string,
+  lang: Language,
+  callbacks?: SpeakCallbacks
+): SpeakResult {
+  const primaryLangCode = resolveTtsLangCode(text, lang);
+  const normalized = normalizeTextForSpeech(text, primaryLangCode);
+
+  if (!normalized || !isWebSpeechSupported()) {
+    callbacks?.onError?.();
+    return {
+      started: false,
+      usedIndianEnglishFallback: false,
+      langCode: primaryLangCode,
+    };
+  }
+
+  stopSpeaking(true);
+  const sessionId = activeSessionId;
+  isWebSpeechQueueActive = true;
+
+  void (async () => {
+    const voices = await waitForVoices(900);
+    if (sessionId !== activeSessionId) return;
+
+    let selectedVoice: SpeechSynthesisVoice | undefined;
+    let usedIndianEnglishFallback = false;
+
+    if (primaryLangCode === 'or-IN') {
+      selectedVoice = findBestOdiaVoice(voices);
+      if (!selectedVoice) {
+        selectedVoice = findBestIndianEnglishVoice(voices);
+        usedIndianEnglishFallback = Boolean(selectedVoice);
+      }
+    } else if (primaryLangCode === 'hi-IN') {
+      selectedVoice = findBestHindiVoice(voices) ?? findBestIndianEnglishVoice(voices);
+    } else {
+      selectedVoice = findBestIndianEnglishVoice(voices);
+    }
+
+    const utterance = new SpeechSynthesisUtterance(normalized);
+    utterance.lang = selectedVoice?.lang || primaryLangCode;
+    if (selectedVoice) utterance.voice = selectedVoice;
+    utterance.rate =
+      typeof callbacks?.playbackRate === 'number' && Number.isFinite(callbacks.playbackRate)
+        ? Math.max(0.75, Math.min(1.45, callbacks.playbackRate))
+        : 1.0;
+
+    utterance.onstart = () => {
+      if (sessionId !== activeSessionId) return;
+      callbacks?.onStart?.({
+        usedIndianEnglishFallback,
+        usedNeuralOdia: false,
+        langCode: primaryLangCode,
+      });
+    };
+    utterance.onend = () => {
+      if (sessionId !== activeSessionId) return;
+      isWebSpeechQueueActive = false;
+      callbacks?.onEnd?.();
+    };
+    utterance.onerror = () => {
+      if (sessionId !== activeSessionId) return;
+      isWebSpeechQueueActive = false;
+      callbacks?.onError?.();
+    };
+
+    try {
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      isWebSpeechQueueActive = false;
+      callbacks?.onError?.();
+    }
+  })();
+
+  return {
+    started: true,
+    usedIndianEnglishFallback: false,
+    langCode: primaryLangCode,
+  };
+}
+
+/**
+ * Unified Text-to-Speech entry point across all app modules.
+ * - Keeps standard device/OS speechSynthesis active for system notifications,
+ *   bell announcements, and offline fallback (`engine: 'system'` or `forceOfflineFallback`).
+ * - Routes app-specific verbal responses through Sahayak AI's live Gemini neural
+ *   voice engine by default, degrading gracefully to standard TTS if unreachable.
  */
 export function speakText(
   text: string,
@@ -937,20 +908,50 @@ export function speakText(
     return { started: false, usedIndianEnglishFallback: false, langCode: primaryLangCode };
   }
 
-  // Cancel any prior speech cleanly before starting
-  stopSpeaking();
-  const sessionId = activeSessionId;
+  // Explicit system/device TTS routing for notifications, bells, or offline playback
+  if (callbacks?.forceOfflineFallback || callbacks?.engine === 'system') {
+    return speakViaSystemTts(normalized, lang, callbacks);
+  }
 
-  const chunks = buildLanguageChunks(text, lang);
-  const hasOdiaChunk = chunks.some((c) => c.langCode === 'or-IN');
-  const currentVoices = loadVoices();
-  const hasNativeOdiaNow = Boolean(findBestOdiaVoice(currentVoices));
+  const profile = getMitraVoiceProfile();
+  const resolvedLang = resolveMitraAnnouncementLang(normalized, lang, profile);
+  const effectiveRate =
+    typeof callbacks?.playbackRate === 'number' && Number.isFinite(callbacks.playbackRate)
+      ? callbacks.playbackRate
+      : profile.playbackRate;
 
-  // Fast synchronous path when voices are already loaded AND (English OR native Odia voice installed)
-  if (currentVoices.length > 0 && (!hasOdiaChunk || hasNativeOdiaNow)) {
-    speakChunksViaWebSpeech(chunks, currentVoices, sessionId, {
-      forcePhoneticFallbackForOdia: false,
-      callbacks,
+  const neuralBridge = getMitraNeuralSpeechBridge();
+  if (neuralBridge) {
+    stopSpeaking(true);
+    neuralBridge.speak({
+      text: normalized,
+      appLang: lang,
+      resolvedLang,
+      profile,
+      callbacks: {
+        playbackRate: effectiveRate,
+        onLoading: callbacks?.onLoading,
+        onStart: (engine, langCode) => {
+          callbacks?.onStart?.({
+            usedIndianEnglishFallback: false,
+            usedNeuralOdia: engine === 'neural',
+            langCode:
+              langCode.startsWith('or') || langCode.startsWith('sbp')
+                ? 'or-IN'
+                : langCode.startsWith('hi')
+                  ? 'hi-IN'
+                  : 'en-IN',
+          });
+        },
+        onEnd: callbacks?.onEnd,
+        onError: () => {
+          // Graceful fallback to standard device TTS if neural pipeline fails
+          const fallback = speakViaSystemTts(normalized, lang, callbacks);
+          if (!fallback.started) {
+            callbacks?.onError?.();
+          }
+        },
+      },
     });
     return {
       started: true,
@@ -959,41 +960,24 @@ export function speakText(
     };
   }
 
-  // Asynchronous path: wait briefly for browser voices, then prefer native Odia voice -> neural Odia WAV -> phonetic fallback
+  // Direct Gemini neural route if called before bridge registration, with system TTS fallback
+  stopSpeaking(true);
+  const sessionId = activeSessionId;
   void (async () => {
-    const voices = await waitForVoices(320);
-    if (sessionId !== activeSessionId) return;
-
-    const nativeOdia = findBestOdiaVoice(voices);
-
-    if (!hasOdiaChunk || nativeOdia) {
-      speakChunksViaWebSpeech(chunks, voices, sessionId, {
-        forcePhoneticFallbackForOdia: false,
-        callbacks,
-      });
-      return;
-    }
-
-    // No native 'or-IN' voice installed on this device -> synthesize crystal-clear native Odia via /api/tts
     callbacks?.onLoading?.();
     const controller = new AbortController();
     activeAbortController = controller;
-
-    const wavBase64 = await fetchNeuralTtsWav(normalized, 'or', controller.signal);
+    const wavBase64 = await fetchNeuralTtsWav(normalized, lang, controller.signal);
     if (sessionId !== activeSessionId) return;
-
     if (wavBase64) {
-      const played = await playBase64Wav(wavBase64, sessionId, callbacks);
+      const played = await playBase64Wav(wavBase64, sessionId, {
+        ...callbacks,
+        playbackRate: effectiveRate,
+      });
       if (played || sessionId !== activeSessionId) return;
     }
-
-    // Offline or API fallback: phonetic Odia via Indian-English voice (never silent or garbled)
-    if (isWebSpeechSupported()) {
-      speakChunksViaWebSpeech(chunks, voices, sessionId, {
-        forcePhoneticFallbackForOdia: true,
-        callbacks,
-      });
-    } else {
+    const fallback = speakViaSystemTts(normalized, lang, callbacks);
+    if (!fallback.started) {
       callbacks?.onError?.();
     }
   })();

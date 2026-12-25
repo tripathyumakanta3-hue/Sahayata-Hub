@@ -13,8 +13,18 @@
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
+    "@types/multer": "^2.3.0",
+    "@types/papaparse": "^5.5.3",
+    "@types/three": "^0.187.0",
+    "@types/ws": "^8.18.2",
     "dotenv": "^17.2.3",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "multer": "^2.5.0",
+    "papaparse": "^5.7.2",
+    "pdfjs-dist": "^6.5.438",
+    "pptxgenjs": "^4.0.1",
+    "three": "^0.187.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

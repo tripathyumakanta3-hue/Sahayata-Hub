@@ -41,6 +41,15 @@ import {
   type SmartBellTriggerOverride,
 } from '../utils/smartBellEngine';
 import { dispatchPersistentNotification } from '../utils/backgroundAlertsService';
+import {
+  getTodayLocalIso,
+  loadActiveTimetableBundle,
+  resolveClassScheduleForDay,
+} from '../utils/classroomHubEngine';
+import {
+  normalizeBellClassLabel,
+  subscribeEcosystemSync,
+} from '../utils/schoolMasterSync';
 
 interface WakeLockSentinelLike {
   released: boolean;
@@ -131,21 +140,19 @@ export function SmartBellProvider({ children }: { children: ReactNode }) {
     setTimetableConfig(loadSavedTimetableConfig());
   }, []);
 
-  // Re-sync live whenever Master Timetable or Bell Timings are saved
+  // Re-sync live whenever Master Timetable, Bell Timings, or Master Classes change
   useEffect(() => {
     const onTimetableUpdated = () => {
       setTimetableConfig(loadSavedTimetableConfig());
     };
-    const onStorage = (e: StorageEvent) => {
-      if (!e.key || e.key.includes('timetable')) {
-        setTimetableConfig(loadSavedTimetableConfig());
-      }
-    };
+    const unsubEcosystem = subscribeEcosystemSync(
+      ['timetable', 'roster'],
+      onTimetableUpdated
+    );
     window.addEventListener('sahayata-timetable-updated', onTimetableUpdated);
-    window.addEventListener('storage', onStorage);
     return () => {
+      unsubEcosystem();
       window.removeEventListener('sahayata-timetable-updated', onTimetableUpdated);
-      window.removeEventListener('storage', onStorage);
     };
   }, []);
 
@@ -314,24 +321,65 @@ export function SmartBellProvider({ children }: { children: ReactNode }) {
       const nowSeconds =
         current.getHours() * 3600 + current.getMinutes() * 60 + current.getSeconds();
 
+      let boundPeriodMap: Map<number, { subject: string; teacherName: string; isSubstitute: boolean }> | null = null;
+      const canonicalBoundClass = normalizeBellClassLabel(activeSettings.boundClass) || activeSettings.boundClass || '';
+      if (canonicalBoundClass) {
+        const bundle = loadActiveTimetableBundle();
+        const classSchedule = resolveClassScheduleForDay({
+          config: bundle.config,
+          timetable: bundle.timetable,
+          day: todayDay,
+          className: canonicalBoundClass,
+          adjustments: bundle.adjustments,
+          kits: [],
+          dateIso: getTodayLocalIso(),
+        });
+        if (classSchedule.length > 0) {
+          boundPeriodMap = new Map(
+            classSchedule.map((p) => [
+              p.periodNumber,
+              { subject: p.subject, teacherName: p.teacherName, isSubstitute: p.isSubstitute },
+            ])
+          );
+        }
+      }
+
       for (const trigger of triggers) {
         if (!trigger.enabled) continue;
-        const targetSeconds = parseTimeToMinutes(trigger.time) * 60;
+        // Enforce Smart TV / Classroom Panel class binding: ring period bells ONLY for the bound class's schedule
+        let effectiveTrigger = trigger;
+        if (boundPeriodMap && trigger.kind === 'period' && trigger.periodNumber) {
+          const periodInfo = boundPeriodMap.get(trigger.periodNumber);
+          if (!periodInfo) continue;
+          const subj = periodInfo.subject || 'General Activity';
+          const teacher = periodInfo.teacherName || '';
+          const subTagEn = periodInfo.isSubstitute ? ' (Substitution)' : '';
+          const subTagOr = periodInfo.isSubstitute ? ' (ବିକଳ୍ପ ଶ୍ରେଣୀ)' : '';
+          effectiveTrigger = {
+            ...trigger,
+            labelEn: `${canonicalBoundClass} · Period ${trigger.periodNumber} · ${subj}`,
+            labelOr: `${canonicalBoundClass} · ପିରିୟଡ୍ ${trigger.periodNumber} · ${subj}`,
+            announcementEn: `Period ${trigger.periodNumber} for ${canonicalBoundClass}: ${subj}${teacher ? ` by ${teacher}` : ''}${subTagEn}.`,
+            announcementOr: `${canonicalBoundClass} ପାଇଁ ପିରିୟଡ୍ ${trigger.periodNumber}: ${subj}${teacher ? ` (${teacher})` : ''}${subTagOr}।`,
+            announcementHi: `${canonicalBoundClass} के लिए पीरियड ${trigger.periodNumber}: ${subj}${teacher ? ` (${teacher})` : ''}।`,
+          };
+        }
+        const targetSeconds = parseTimeToMinutes(effectiveTrigger.time) * 60;
         // Fire within a 45-second window to recover smoothly from brief CPU spikes
         if (nowSeconds >= targetSeconds && nowSeconds < targetSeconds + 45) {
-          const fireKey = `${currentDateKey}::${trigger.id}::${trigger.time}`;
+          const fireKey = `${currentDateKey}::${effectiveTrigger.id}::${effectiveTrigger.time}`;
           if (!firedKeysRef.current.has(fireKey)) {
             firedKeysRef.current.add(fireKey);
             saveFiredEventKeys(firedKeysRef.current);
             void dispatchPersistentNotification({
-              id: trigger.id,
+              id: effectiveTrigger.id,
               kind: 'smartbell',
-              title: `Smart Bell: ${trigger.labelEn}`,
-              body: `${trigger.chimeCount}× chimes · ${trigger.announcementEn}`,
-              time: trigger.time,
-              targetModule: 'learner',
+              title: `Smart Bell: ${effectiveTrigger.labelEn}`,
+              body: `${effectiveTrigger.chimeCount}× chimes · ${effectiveTrigger.announcementEn}`,
+              time: effectiveTrigger.time,
+              targetModule: 'teachers',
             });
-            void runBellPlayback(trigger, 'auto');
+            void runBellPlayback(effectiveTrigger, 'auto');
             break;
           }
         }

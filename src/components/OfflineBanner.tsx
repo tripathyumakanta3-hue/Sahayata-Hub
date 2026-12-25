@@ -38,8 +38,8 @@ export function OfflineBanner({ lang }: OfflineBannerProps) {
             <WifiOff className="w-4 h-4 shrink-0 text-amber-300" />
             <span>
               {isOr
-                ? 'ଅଫଲାଇନ୍ ମୋଡ୍ — ମୁଖ୍ୟ ପୃଷ୍ଠା, ସାର ହିସାବ, ଧାନ ବ୍ଲାଷ୍ଟ ନମୁନା, ସଙ୍କେତ ଭଣ୍ଡାର ଓ ସଂରକ୍ଷିତ ପାଣିପାଗ ତଥ୍ୟ ଉପଲବ୍ଧ ଅଛି।'
-                : 'Offline Mode — Core pages, Fertilizer Calculator, Rice Blast demo, Sign Phrasebook, and saved Weather remain accessible.'}
+                ? 'ଅଫଲାଇନ୍ ମୋଡ୍ — ଛାତ୍ର-ଶିକ୍ଷକ ସାଧନ, ସଂରକ୍ଷିତ ଉପସ୍ଥାନ, OMR, ସ୍ମାର୍ଟ ରୁଟିନ୍ ଓ ଡାଏରୀ ଉପଲବ୍ଧ ଅଛି।'
+                : 'Offline Mode — School Sahayak tools, saved Face Attendance, OMR records, Smart Routine & Diary remain accessible.'}
             </span>
           </div>
         </div>

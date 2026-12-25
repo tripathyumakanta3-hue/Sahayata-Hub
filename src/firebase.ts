@@ -1,7 +1,9 @@
 import { getApps, initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
+  setPersistence,
   signInWithPopup,
   signOut,
   type User,
@@ -27,17 +29,33 @@ function createOfflineEnabledFirestore(): Firestore {
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
+        experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    // Fallback if Firestore was already initialized (e.g., module reload) or IndexedDB is unavailable
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    // Fallback if persistentLocalCache fails (e.g., restricted iframe/IndexedDB) or Firestore was already initialized
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalAutoDetectLongPolling: true,
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
   }
 }
 
 export const db: Firestore = createOfflineEnabledFirestore();
 export const auth = getAuth(app);
+if (typeof window !== 'undefined') {
+  void setPersistence(auth, browserLocalPersistence).catch(() => {
+    // non-blocking fallback inside restricted browser frames
+  });
+}
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -105,11 +123,20 @@ export async function signOutTeacher(): Promise<void> {
 /**
  * Startup connectivity validation check required by Firebase Integration guidelines.
  */
-async function testConnection() {
+async function testConnection(hasRetried = false): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
+      if (!hasRetried && typeof window !== 'undefined') {
+        window.setTimeout(() => {
+          void testConnection(true);
+        }, 2500);
+        return;
+      }
       console.error('Please check your Firebase configuration.');
     }
   }

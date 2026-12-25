@@ -2,6 +2,7 @@ import type { OmrSetCode, RollDigitCount } from '../types';
 import {
   getCanonicalOmrLayout,
   normalizeRollDigitCount,
+  OMR_16_POINT_FIDUCIALS,
   PERIMETER_SLOTS,
   type CanonicalBubbleSpec,
   type CanonicalOmrLayout,
@@ -12,7 +13,7 @@ import {
 } from './omrLayout';
 
 export type { PerimeterSlot };
-export { PERIMETER_SLOTS };
+export { OMR_16_POINT_FIDUCIALS, PERIMETER_SLOTS };
 
 export interface Point2D {
   x: number;
@@ -31,10 +32,20 @@ export interface RegistrationDetectionResult {
   detectedMarksCount: number; // 0, 3 (1 inferred), or 4 corners
   /** Total detected perimeter registration dots out of 8 (4 corners + 4 midpoints) */
   perimeterDotCount?: number;
+  /** Total detected fiducial markers out of 16 (4 corners + 4 midpoints + 8 quarter dots) */
+  detected16PointCount?: number;
+  /** True strictly when all 16 fiducial markers are detected and aligned */
+  all16PointsLocked?: boolean;
+  /** Clear alignment rejection message when 16-point lock fails */
+  alignmentError?: string;
   /** Normalized [0..1] 8-point perimeter coordinates on the original image */
   normalizedPerimeterPoints?: Partial<Record<PerimeterSlot, Point2D>>;
   /** Pixel 8-point perimeter coordinates on the full-resolution source canvas */
   pixelPerimeterPoints?: Partial<Record<PerimeterSlot, Point2D>>;
+  /** Normalized [0..1] full 16-point perimeter coordinates on the original image */
+  normalized16Points?: Record<string, Point2D>;
+  /** Pixel full 16-point perimeter coordinates on the full-resolution source canvas */
+  pixel16Points?: Record<string, Point2D>;
   /** RMS perpendicular dot-to-line collinearity error across perimeter edges (px on work canvas) */
   dotToLineErrorPx?: number;
   /** Normalized [0..1] corner coordinates on the original uploaded image */
@@ -91,6 +102,16 @@ export interface LivePerimeterLineState {
   maxLineError: number;
 }
 
+export interface LiveFiducial16PointState {
+  id: string;
+  kind: 'corner' | 'midpoint' | 'quarter';
+  detected: boolean;
+  point: Point2D | null;
+  matched: boolean;
+  lineDistanceError: number;
+  anchorDistanceError: number;
+}
+
 export interface LiveFiducialTrackingResult {
   found: boolean;
   detectedMarksCount: number;
@@ -98,11 +119,18 @@ export interface LiveFiducialTrackingResult {
   detectedPerimeterCount: number;
   /** Total perimeter dots matched onto the 8-point alignment frame lines (0..8) */
   matchedPerimeterCount: number;
-  /** RMS normalized dot-to-line error across the 8-point frame */
+  /** Total detected fiducial markers out of the strict 16-point perimeter grid */
+  detected16PointCount: number;
+  /** Total 16-point markers locked cleanly onto target perimeter lines */
+  matched16PointCount: number;
+  /** True strictly when all 16 fiducial markers are detected on the sheet */
+  all16PointsLocked: boolean;
+  /** RMS normalized dot-to-line error across the 16-point frame */
   dotToLineErrorNorm: number;
   normalizedCorners: CornerQuad | null;
   cornerStates: Record<CornerSlot, LiveCornerTrackState>;
   perimeterStates: Record<PerimeterSlot, LivePerimeterDotState>;
+  fiducial16States: Record<string, LiveFiducial16PointState>;
   lineStates: Record<PerimeterLineSlot, LivePerimeterLineState>;
   skewAngleDeg: number;
   perspectiveSkewPercent: number;
@@ -227,6 +255,16 @@ const DST_PERIMETER_POINTS: Record<PerimeterSlot, Point2D> = {
   lm: { x: CANONICAL_PAD_X, y: CANONICAL_PAD_Y + CANONICAL_FID_H * 0.5 },
 };
 
+const DST_16_POINTS: Record<string, Point2D> = Object.fromEntries(
+  OMR_16_POINT_FIDUCIALS.map((spec) => [
+    spec.id,
+    {
+      x: CANONICAL_PAD_X + spec.nx * CANONICAL_FID_W,
+      y: CANONICAL_PAD_Y + spec.ny * CANONICAL_FID_H,
+    },
+  ])
+);
+
 interface MarkCandidate {
   cx: number;
   cy: number;
@@ -285,6 +323,33 @@ export function buildEightPointFrameFromQuad(quad: CornerQuad): Record<Perimeter
     bl: quad.bl,
     lm: { x: (quad.tl.x + quad.bl.x) * 0.5, y: (quad.tl.y + quad.bl.y) * 0.5 },
   };
+}
+
+/**
+ * Bilinearly maps any normalized canonical OMR sheet coordinate (nx, ny) ∈ [0..1]²
+ * onto a quadrilateral frame (used for 1:1 row/column overlay & 16-point anchors).
+ */
+export function mapCanonicalToQuad(nx: number, ny: number, quad: CornerQuad): Point2D {
+  const topX = quad.tl.x + (quad.tr.x - quad.tl.x) * nx;
+  const topY = quad.tl.y + (quad.tr.y - quad.tl.y) * nx;
+  const botX = quad.bl.x + (quad.br.x - quad.bl.x) * nx;
+  const botY = quad.bl.y + (quad.br.y - quad.bl.y) * nx;
+  return {
+    x: topX + (botX - topX) * ny,
+    y: topY + (botY - topY) * ny,
+  };
+}
+
+/**
+ * Computes all 16 canonical perimeter anchors (4 corners + 4 midpoints + 8 quarter dots)
+ * matching `OMR_16_POINT_FIDUCIALS` 1:1 on the given quadrilateral frame.
+ */
+export function build16PointFrameFromQuad(quad: CornerQuad): Record<string, Point2D> {
+  const out: Record<string, Point2D> = {};
+  for (const spec of OMR_16_POINT_FIDUCIALS) {
+    out[spec.id] = mapCanonicalToQuad(spec.nx, spec.ny, quad);
+  }
+  return out;
 }
 
 function buildGrayscaleAndIntegral(
@@ -407,7 +472,10 @@ function detectRegistrationMarksOnWorkCanvas(
   found: boolean;
   detectedMarksCount: number;
   perimeterDotCount?: number;
+  detected16PointCount: number;
+  all16PointsLocked: boolean;
   perimeterWork?: Partial<Record<PerimeterSlot, Point2D>>;
+  perimeter16Work?: Record<string, Point2D>;
   dotToLineErrorPx?: number;
   cornersWork: CornerQuad | null;
   partialCorners?: Partial<Record<CornerSlot, Point2D>>;
@@ -596,11 +664,13 @@ function detectRegistrationMarksOnWorkCanvas(
   assignPartial('bl', blPool);
   assignPartial('br', brPool);
 
-  if (candidates.length < 3) {
+  if (candidates.length < 4) {
     const partialCount = Object.keys(partialCorners).length;
     return {
       found: false,
       detectedMarksCount: partialCount,
+      detected16PointCount: partialCount,
+      all16PointsLocked: false,
       cornersWork: null,
       partialCorners,
       skewAngleDeg: 0,
@@ -738,6 +808,12 @@ function detectRegistrationMarksOnWorkCanvas(
       bl: cornersWork.bl,
       br: cornersWork.br,
     };
+    const perimeter16Work: Record<string, Point2D> = {
+      'c-tl': cornersWork.tl,
+      'c-tr': cornersWork.tr,
+      'c-br': cornersWork.br,
+      'c-bl': cornersWork.bl,
+    };
 
     const avgCornerRadius = Math.max(
       3.5,
@@ -748,11 +824,16 @@ function detectRegistrationMarksOnWorkCanvas(
         8
     );
 
-    const midpointSpecs: Array<{ slot: 'tm' | 'rm' | 'bm' | 'lm'; a: Point2D; b: Point2D }> = [
-      { slot: 'tm', a: cornersWork.tl, b: cornersWork.tr },
-      { slot: 'rm', a: cornersWork.tr, b: cornersWork.br },
-      { slot: 'bm', a: cornersWork.bl, b: cornersWork.br },
-      { slot: 'lm', a: cornersWork.tl, b: cornersWork.bl },
+    const midpointSpecs: Array<{
+      slot: 'tm' | 'rm' | 'bm' | 'lm';
+      id16: string;
+      a: Point2D;
+      b: Point2D;
+    }> = [
+      { slot: 'tm', id16: 't-50', a: cornersWork.tl, b: cornersWork.tr },
+      { slot: 'rm', id16: 'r-50', a: cornersWork.tr, b: cornersWork.br },
+      { slot: 'bm', id16: 'b-50', a: cornersWork.bl, b: cornersWork.br },
+      { slot: 'lm', id16: 'l-50', a: cornersWork.tl, b: cornersWork.bl },
     ];
 
     let sumSqLineErr = 0;
@@ -832,14 +913,115 @@ function detectRegistrationMarksOnWorkCanvas(
 
       if (bestMidPt) {
         perimeterWork[spec.slot] = bestMidPt;
+        perimeter16Work[spec.id16] = bestMidPt;
         const lineErr = pointToLineDistance(bestMidPt, spec.a, spec.b);
         sumSqLineErr += lineErr * lineErr;
         midDetectedCount++;
       }
     }
 
+    // Detect all 8 perimeter quarter-point alignment dots (t = 0.25 and 0.75 on all 4 edges)
+    // to strictly enforce the full 16-point perimeter fiducial grid (4 corners + 4 midpoints + 8 quarters).
+    const quarterSpecs: Array<{ id16: string; a: Point2D; b: Point2D; t: number }> = [
+      { id16: 't-25', a: cornersWork.tl, b: cornersWork.tr, t: 0.25 },
+      { id16: 't-75', a: cornersWork.tl, b: cornersWork.tr, t: 0.75 },
+      { id16: 'r-25', a: cornersWork.tr, b: cornersWork.br, t: 0.25 },
+      { id16: 'r-75', a: cornersWork.tr, b: cornersWork.br, t: 0.75 },
+      { id16: 'b-25', a: cornersWork.bl, b: cornersWork.br, t: 0.25 },
+      { id16: 'b-75', a: cornersWork.bl, b: cornersWork.br, t: 0.75 },
+      { id16: 'l-25', a: cornersWork.tl, b: cornersWork.bl, t: 0.25 },
+      { id16: 'l-75', a: cornersWork.tl, b: cornersWork.bl, t: 0.75 },
+    ];
+
+    const avgQuarterRadius = Math.max(2.0, avgCornerRadius * 0.56);
+    let quarterDetectedCount = 0;
+
+    for (const qSpec of quarterSpecs) {
+      const edgeLen = dist(qSpec.a, qSpec.b);
+      const expected: Point2D = {
+        x: qSpec.a.x + (qSpec.b.x - qSpec.a.x) * qSpec.t,
+        y: qSpec.a.y + (qSpec.b.y - qSpec.a.y) * qSpec.t,
+      };
+      const lineTol = Math.max(avgQuarterRadius * 2.2, edgeLen * 0.045);
+
+      // 1) Check connected-component candidates near expected quarter anchor
+      let matchedQuarterPt: Point2D | null = null;
+      let bestDist = Math.max(avgQuarterRadius * 3.8, edgeLen * 0.065);
+      for (const cand of candidates) {
+        if (
+          cand === bestQuad.tl ||
+          cand === bestQuad.tr ||
+          cand === bestQuad.bl ||
+          cand === bestQuad.br
+        ) {
+          continue;
+        }
+        const pt = { x: cand.cx, y: cand.cy };
+        const dExp = dist(pt, expected);
+        const dLine = pointToLineDistance(pt, qSpec.a, qSpec.b);
+        if (dExp < bestDist && dLine <= lineTol) {
+          bestDist = dExp;
+          matchedQuarterPt = pt;
+        }
+      }
+
+      // 2) Direct local intensity-weighted centroid check for crisp 4.4mm diameter quarter dots
+      if (!matchedQuarterPt) {
+        const winR = Math.max(4, Math.round(avgQuarterRadius * 2.8));
+        const x0 = Math.max(1, Math.floor(expected.x - winR));
+        const x1 = Math.min(w - 2, Math.ceil(expected.x + winR));
+        const y0 = Math.max(1, Math.floor(expected.y - winR));
+        const y1 = Math.min(h - 2, Math.ceil(expected.y + winR));
+        let sumW = 0;
+        let sumX = 0;
+        let sumY = 0;
+        let darkCount = 0;
+        let outerSum = 0;
+        let outerCount = 0;
+        for (let yy = y0; yy <= y1; yy++) {
+          const rowOff = yy * w;
+          for (let xx = x0; xx <= x1; xx++) {
+            const g = gray[rowOff + xx];
+            const dFromExp = Math.hypot(xx - expected.x, yy - expected.y);
+            if (dFromExp <= avgQuarterRadius * 1.6) {
+              if (g < 120) {
+                const weight = 145 - g;
+                sumW += weight;
+                sumX += xx * weight;
+                sumY += yy * weight;
+                darkCount++;
+              }
+            } else if (dFromExp >= avgQuarterRadius * 1.9 && dFromExp <= avgQuarterRadius * 2.8) {
+              outerSum += g;
+              outerCount++;
+            }
+          }
+        }
+        const minDarkArea = Math.max(3, Math.round(avgQuarterRadius * avgQuarterRadius * 0.45));
+        const outerMean = outerCount > 0 ? outerSum / outerCount : 200;
+        if (darkCount >= minDarkArea && sumW > 0 && outerMean >= 130) {
+          const candidatePt = { x: sumX / sumW, y: sumY / sumW };
+          const dLine = pointToLineDistance(candidatePt, qSpec.a, qSpec.b);
+          if (dLine <= lineTol) {
+            matchedQuarterPt = candidatePt;
+          }
+        }
+      }
+
+      if (matchedQuarterPt) {
+        perimeter16Work[qSpec.id16] = matchedQuarterPt;
+        const lineErr = pointToLineDistance(matchedQuarterPt, qSpec.a, qSpec.b);
+        sumSqLineErr += lineErr * lineErr;
+        quarterDetectedCount++;
+      }
+    }
+
+    const totalEdgeDots = midDetectedCount + quarterDetectedCount;
+    const detected16PointCount = 4 + totalEdgeDots;
+    const all16PointsLocked = detected16PointCount === 16;
+
     const dotToLineErrorPx =
-      midDetectedCount > 0 ? Number(Math.sqrt(sumSqLineErr / midDetectedCount).toFixed(2)) : 0;
+      totalEdgeDots > 0 ? Number(Math.sqrt(sumSqLineErr / totalEdgeDots).toFixed(2)) : 0;
 
     const topAngle =
       (Math.atan2(cornersWork.tr.y - cornersWork.tl.y, cornersWork.tr.x - cornersWork.tl.x) * 180) /
@@ -862,10 +1044,13 @@ function detectRegistrationMarksOnWorkCanvas(
     );
 
     return {
-      found: true,
+      found: all16PointsLocked,
       detectedMarksCount: 4,
       perimeterDotCount: 4 + midDetectedCount,
+      detected16PointCount,
+      all16PointsLocked,
       perimeterWork,
+      perimeter16Work,
       dotToLineErrorPx,
       cornersWork,
       partialCorners: {
@@ -876,87 +1061,17 @@ function detectRegistrationMarksOnWorkCanvas(
       },
       skewAngleDeg,
       perspectiveSkewPercent,
-      markConfidence: Math.min(99, bestQuad.confidence + (midDetectedCount >= 3 ? 2 : 0)),
+      markConfidence: all16PointsLocked ? Math.min(99, bestQuad.confidence + 2) : Math.min(72, bestQuad.confidence),
     };
   }
 
-  // Fallback: 3-corner parallelogram recovery if 1 corner square is obscured by shadow/finger
-  const topCandidates = [...candidates].sort((a, b) => b.score - a.score).slice(0, 12);
-  let bestThree: { corners: CornerQuad; score: number } | null = null;
-
-  for (let i = 0; i < topCandidates.length; i++) {
-    for (let j = i + 1; j < topCandidates.length; j++) {
-      for (let k = j + 1; k < topCandidates.length; k++) {
-        const tri = [topCandidates[i], topCandidates[j], topCandidates[k]];
-        const minA = Math.min(tri[0].area, tri[1].area, tri[2].area);
-        const maxA = Math.max(tri[0].area, tri[1].area, tri[2].area);
-        if (minA / maxA < 0.5) continue;
-
-        // Try each vertex as the right-angle corner
-        for (let r = 0; r < 3; r++) {
-          const pivot = tri[r];
-          const a = tri[(r + 1) % 3];
-          const b = tri[(r + 2) % 3];
-          const dA = dist({ x: pivot.cx, y: pivot.cy }, { x: a.cx, y: a.cy });
-          const dB = dist({ x: pivot.cx, y: pivot.cy }, { x: b.cx, y: b.cy });
-          if (Math.min(dA, dB) < minDim * 0.32) continue;
-
-          const dot = (a.cx - pivot.cx) * (b.cx - pivot.cx) + (a.cy - pivot.cy) * (b.cy - pivot.cy);
-          const cos = Math.abs(dot / (dA * dB));
-          if (cos > 0.22) continue;
-
-          const inferred: Point2D = {
-            x: a.cx + b.cx - pivot.cx,
-            y: a.cy + b.cy - pivot.cy,
-          };
-          if (inferred.x < -w * 0.05 || inferred.x > w * 1.05 || inferred.y < -h * 0.05 || inferred.y > h * 1.05) {
-            continue;
-          }
-
-          const pts: Point2D[] = [
-            { x: pivot.cx, y: pivot.cy },
-            { x: a.cx, y: a.cy },
-            { x: b.cx, y: b.cy },
-            inferred,
-          ];
-          const sortedY = [...pts].sort((p1, p2) => p1.y - p2.y);
-          const topTwo = sortedY.slice(0, 2).sort((p1, p2) => p1.x - p2.x);
-          const botTwo = sortedY.slice(2, 4).sort((p1, p2) => p1.x - p2.x);
-          const quad: CornerQuad = { tl: topTwo[0], tr: topTwo[1], bl: botTwo[0], br: botTwo[1] };
-
-          const qW = dist(quad.tl, quad.tr);
-          const qH = dist(quad.tl, quad.bl);
-          const aspect = qH / Math.max(1, qW);
-          if (aspect < 0.75 || aspect > 2.0) continue;
-
-          const score = ((pivot.score + a.score + b.score) / 3) * (1 - cos) * ((qW * qH) / imgArea);
-          if (!bestThree || score > bestThree.score) {
-            bestThree = { corners: quad, score };
-          }
-        }
-      }
-    }
-  }
-
-  if (bestThree) {
-    const c = bestThree.corners;
-    const skewAngleDeg = Number(
-      ((Math.atan2(c.tr.y - c.tl.y, c.tr.x - c.tl.x) * 180) / Math.PI).toFixed(2)
-    );
-    return {
-      found: true,
-      detectedMarksCount: 3,
-      cornersWork: c,
-      partialCorners,
-      skewAngleDeg,
-      perspectiveSkewPercent: 0,
-      markConfidence: 74,
-    };
-  }
-
+  // Strictly enforce full 16-point fiducial detection — zero 3-corner parallelogram fallback
+  const partialCount = Object.keys(partialCorners).length;
   return {
     found: false,
-    detectedMarksCount: Object.keys(partialCorners).length,
+    detectedMarksCount: partialCount,
+    detected16PointCount: partialCount,
+    all16PointsLocked: false,
     cornersWork: null,
     partialCorners,
     skewAngleDeg: 0,
@@ -1025,6 +1140,22 @@ function buildEmptyPerimeterStates(): Record<PerimeterSlot, LivePerimeterDotStat
   };
 }
 
+function buildEmptyFiducial16States(): Record<string, LiveFiducial16PointState> {
+  const out: Record<string, LiveFiducial16PointState> = {};
+  for (const spec of OMR_16_POINT_FIDUCIALS) {
+    out[spec.id] = {
+      id: spec.id,
+      kind: spec.kind,
+      detected: false,
+      point: null,
+      matched: false,
+      lineDistanceError: 1,
+      anchorDistanceError: 1,
+    };
+  }
+  return out;
+}
+
 function buildEmptyLineStates(): Record<PerimeterLineSlot, LivePerimeterLineState> {
   return {
     top: { locked: false, matchedDots: 0, maxLineError: 1 },
@@ -1050,10 +1181,14 @@ export function detectLiveFiducialsOnCanvas(
     detectedMarksCount: 0,
     detectedPerimeterCount: 0,
     matchedPerimeterCount: 0,
+    detected16PointCount: 0,
+    matched16PointCount: 0,
+    all16PointsLocked: false,
     dotToLineErrorNorm: 1,
     normalizedCorners: null,
     cornerStates: buildEmptyCornerStates(),
     perimeterStates: buildEmptyPerimeterStates(),
+    fiducial16States: buildEmptyFiducial16States(),
     lineStates: buildEmptyLineStates(),
     skewAngleDeg: 0,
     perspectiveSkewPercent: 0,
@@ -1076,10 +1211,12 @@ export function detectLiveFiducialsOnCanvas(
 
   const cornerStates = buildEmptyCornerStates();
   const perimeterStates = buildEmptyPerimeterStates();
+  const fiducial16States = buildEmptyFiducial16States();
   const lineStates = buildEmptyLineStates();
   const slots: CornerSlot[] = ['tl', 'tr', 'bl', 'br'];
 
   const targetEight = targetQuad ? buildEightPointFrameFromQuad(targetQuad) : null;
+  const targetSixteen = targetQuad ? build16PointFrameFromQuad(targetQuad) : null;
 
   // Map each perimeter dot to the target line(s) it belongs to
   const dotLineMembership: Record<PerimeterSlot, PerimeterLineSlot[]> = {
@@ -1140,18 +1277,52 @@ export function detectLiveFiducialsOnCanvas(
           lineDistanceError: lineErr,
           anchorDistanceError: offsetError,
         };
+        const cornerId16 = `c-${slot}`;
+        fiducial16States[cornerId16] = {
+          id: cornerId16,
+          kind: 'corner',
+          detected: true,
+          point: normPt,
+          matched,
+          lineDistanceError: lineErr,
+          anchorDistanceError: offsetError,
+        };
       }
     }
+    // Also expose any partial 16-point coordinates detected on a found quad before full 16/16 lock
+    if (res.perimeter16Work) {
+      for (const spec of OMR_16_POINT_FIDUCIALS) {
+        const rawPt = res.perimeter16Work[spec.id];
+        if (!rawPt) continue;
+        const normPt = { x: rawPt.x / w, y: rawPt.y / h };
+        const anchorErr = targetSixteen ? dist(normPt, targetSixteen[spec.id]) : 0;
+        const matched = !targetSixteen || anchorErr <= 0.16;
+        fiducial16States[spec.id] = {
+          id: spec.id,
+          kind: spec.kind,
+          detected: true,
+          point: normPt,
+          matched,
+          lineDistanceError: 0,
+          anchorDistanceError: anchorErr,
+        };
+      }
+    }
+    const matched16Partial = Object.values(fiducial16States).filter((s) => s.matched).length;
     return {
       ...empty,
       detectedMarksCount: detectedCount,
       detectedPerimeterCount: detectedCount,
       matchedPerimeterCount: matchedCount,
+      detected16PointCount: res.detected16PointCount,
+      matched16PointCount: matched16Partial,
+      all16PointsLocked: false,
       cornerStates,
       perimeterStates,
+      fiducial16States,
       lineStates,
       sharpnessScore,
-      alignmentScore: Math.round((detectedCount / 8) * 35),
+      alignmentScore: Math.round((res.detected16PointCount / 16) * 55),
       reasonCode: detectedCount > 0 ? 'MISSING_CORNERS' : 'SEARCHING',
     };
   }
@@ -1267,38 +1438,77 @@ export function detectLiveFiducialsOnCanvas(
     }
   }
 
-  // Evaluate direct dot-to-line lock status for each of the 4 perimeter frame lines
-  const lineDotGroups: Record<PerimeterLineSlot, [PerimeterSlot, PerimeterSlot, PerimeterSlot]> = {
-    top: ['tl', 'tm', 'tr'],
-    right: ['tr', 'rm', 'br'],
-    bottom: ['bl', 'bm', 'br'],
-    left: ['tl', 'lm', 'bl'],
+  // Direct Dot-to-Line Matching across ALL 16 perimeter fiducial points
+  const id16LineMembership: Record<string, PerimeterLineSlot[]> = {
+    'c-tl': ['top', 'left'],
+    't-25': ['top'],
+    't-50': ['top'],
+    't-75': ['top'],
+    'c-tr': ['top', 'right'],
+    'r-25': ['right'],
+    'r-50': ['right'],
+    'r-75': ['right'],
+    'c-br': ['bottom', 'right'],
+    'b-75': ['bottom'],
+    'b-50': ['bottom'],
+    'b-25': ['bottom'],
+    'c-bl': ['bottom', 'left'],
+    'l-75': ['left'],
+    'l-50': ['left'],
+    'l-25': ['left'],
+  };
+
+  let matched16PointCount = 0;
+  for (const spec of OMR_16_POINT_FIDUCIALS) {
+    const rawPt = res.perimeter16Work?.[spec.id];
+    if (!rawPt) continue;
+    const normPt: Point2D = { x: rawPt.x / w, y: rawPt.y / h };
+    const inMargin = normPt.x >= 0.015 && normPt.x <= 0.985 && normPt.y >= 0.015 && normPt.y <= 0.985;
+    const anchorErr = targetSixteen ? dist(normPt, targetSixteen[spec.id]) : 0;
+    let lineErr = 0;
+    if (targetQuad) {
+      const lines = id16LineMembership[spec.id] || [];
+      lineErr = Math.max(
+        ...lines.map((ln) => {
+          const [a, b] = getLineEndpoints(targetQuad, ln);
+          return pointToLineDistance(normPt, a, b);
+        })
+      );
+    }
+    const matched =
+      inMargin &&
+      (!targetQuad || (lineErr <= MAX_DOT_TO_LINE_ERR && anchorErr <= MAX_ANCHOR_ERR));
+    if (matched) matched16PointCount++;
+    fiducial16States[spec.id] = {
+      id: spec.id,
+      kind: spec.kind,
+      detected: true,
+      point: normPt,
+      matched,
+      lineDistanceError: lineErr,
+      anchorDistanceError: anchorErr,
+    };
+  }
+
+  // Evaluate direct dot-to-line lock status for each of the 4 perimeter frame lines (all 5 points per edge)
+  const line16Groups: Record<PerimeterLineSlot, [string, string, string, string, string]> = {
+    top: ['c-tl', 't-25', 't-50', 't-75', 'c-tr'],
+    right: ['c-tr', 'r-25', 'r-50', 'r-75', 'c-br'],
+    bottom: ['c-bl', 'b-25', 'b-50', 'b-75', 'c-br'],
+    left: ['c-tl', 'l-25', 'l-50', 'l-75', 'c-bl'],
   };
 
   let allFourLinesLocked = true;
-  const hasMidpointDotsOnSheet =
-    perimeterStates.tm.detected ||
-    perimeterStates.rm.detected ||
-    perimeterStates.bm.detected ||
-    perimeterStates.lm.detected;
 
   for (const lineKey of ['top', 'right', 'bottom', 'left'] as PerimeterLineSlot[]) {
-    const [cA, mid, cB] = lineDotGroups[lineKey];
-    const sA = perimeterStates[cA];
-    const sMid = perimeterStates[mid];
-    const sB = perimeterStates[cB];
-
-    const matchedOnLine = (sA.matched ? 1 : 0) + (sMid.matched ? 1 : 0) + (sB.matched ? 1 : 0);
-    const activeErrs = [sA, sMid, sB]
-      .filter((s) => s.detected)
-      .map((s) => s.lineDistanceError);
+    const ids = line16Groups[lineKey];
+    const states = ids.map((id) => fiducial16States[id]);
+    const matchedOnLine = states.filter((s) => s.matched).length;
+    const activeErrs = states.filter((s) => s.detected).map((s) => s.lineDistanceError);
     const maxLineError = activeErrs.length > 0 ? Math.max(...activeErrs) : 1;
 
-    // On 8-dot sheets require both corner anchors AND midpoint dot matched onto the line;
-    // on legacy 4-dot sheets (0 midpoint dots visible anywhere) require both corner anchors matched cleanly.
-    const locked = hasMidpointDotsOnSheet
-      ? sA.matched && sB.matched && sMid.matched
-      : sA.matched && sB.matched;
+    // Strictly require all 5 fiducial points on this edge matched onto the target line
+    const locked = matchedOnLine === 5;
 
     if (!locked) allFourLinesLocked = false;
     lineStates[lineKey] = {
@@ -1314,7 +1524,8 @@ export function detectLiveFiducialsOnCanvas(
       : 1;
 
   const limitingDimSpanRatio = Math.max(avgH / Math.max(1, h), avgW / Math.max(1, w));
-  const hasAllFour = res.detectedMarksCount >= 4 && res.markConfidence >= 65;
+  const hasAll16 = res.all16PointsLocked && res.detected16PointCount === 16;
+  const hasAllFour = hasAll16 && res.detectedMarksCount >= 4 && res.markConfidence >= 65;
   const tiltOk = Math.abs(res.skewAngleDeg) <= 4.0;
   const perspectiveOk = res.perspectiveSkewPercent <= 5.5 && aspectErrorPercent <= 14.0;
   const notTooClose = allInsideMargins && areaCoveragePercent <= 88;
@@ -1324,7 +1535,7 @@ export function detectLiveFiducialsOnCanvas(
   const frameAlignOk = !targetQuad || allFourLinesLocked;
 
   const isPerfectlyAligned =
-    hasAllFour && tiltOk && perspectiveOk && coverageOk && focusOk && frameAlignOk;
+    hasAllFour && hasAll16 && tiltOk && perspectiveOk && coverageOk && focusOk && frameAlignOk;
 
   let reasonCode: AlignmentReasonCode = 'LOCKED_PERFECT';
   if (!hasAllFour) {
@@ -1346,8 +1557,7 @@ export function detectLiveFiducialsOnCanvas(
   const tiltScore = Math.max(0, 1 - Math.abs(res.skewAngleDeg) / 10);
   const perspScore = Math.max(0, 1 - res.perspectiveSkewPercent / 14);
   const covScore = notTooClose ? Math.min(1, limitingDimSpanRatio / 0.65) : 0.4;
-  const dotDenominator = hasMidpointDotsOnSheet ? 8 : 4;
-  const marksScore = Math.min(1, matchedPerimeterCount / dotDenominator);
+  const marksScore = Math.min(1, res.detected16PointCount / 16);
   const lineScore = targetQuad ? Math.max(0, 1 - dotToLineErrorNorm / 0.14) : 1;
   const alignmentScore = Math.min(
     100,
@@ -1366,10 +1576,14 @@ export function detectLiveFiducialsOnCanvas(
     detectedMarksCount: res.detectedMarksCount,
     detectedPerimeterCount,
     matchedPerimeterCount,
+    detected16PointCount: res.detected16PointCount,
+    matched16PointCount,
+    all16PointsLocked: hasAll16,
     dotToLineErrorNorm,
     normalizedCorners,
     cornerStates,
     perimeterStates,
+    fiducial16States,
     lineStates,
     skewAngleDeg: res.skewAngleDeg,
     perspectiveSkewPercent: res.perspectiveSkewPercent,
@@ -1483,10 +1697,25 @@ function solveHomographyMatrix(fromQuad: CornerQuad, toQuad: CornerQuad): number
 function warpPerspectiveToCanonical(
   srcImageData: ImageData,
   srcCorners: CornerQuad,
-  srcPerimeterPoints?: Partial<Record<PerimeterSlot, Point2D>>
+  srcPerimeterPoints?: Partial<Record<PerimeterSlot, Point2D>>,
+  src16Points?: Record<string, Point2D>
 ): { canvas: HTMLCanvasElement; imageData: ImageData } | null {
   let H: number[] | null = null;
-  if (srcPerimeterPoints) {
+  if (src16Points && Object.keys(src16Points).length >= 8) {
+    const dstPts: Point2D[] = [];
+    const srcPts: Point2D[] = [];
+    for (const spec of OMR_16_POINT_FIDUCIALS) {
+      const pt = src16Points[spec.id];
+      if (pt && DST_16_POINTS[spec.id]) {
+        dstPts.push(DST_16_POINTS[spec.id]);
+        srcPts.push(pt);
+      }
+    }
+    if (dstPts.length >= 4) {
+      H = solveHomographyFromPairs(dstPts, srcPts);
+    }
+  }
+  if (!H && srcPerimeterPoints) {
     const dstPts: Point2D[] = [];
     const srcPts: Point2D[] = [];
     for (const slot of PERIMETER_SLOTS) {
@@ -2171,7 +2400,8 @@ function cropHeaderStripDataUrl(sourceCanvas: HTMLCanvasElement, topFraction = 0
 function renderSourceCornersOverlay(
   srcCanvas: HTMLCanvasElement,
   pixelCorners: CornerQuad,
-  pixelPerimeterPoints?: Partial<Record<PerimeterSlot, Point2D>>
+  pixelPerimeterPoints?: Partial<Record<PerimeterSlot, Point2D>>,
+  pixel16Points?: Record<string, Point2D>
 ): string {
   const maxW = 540;
   const scale = srcCanvas.width > maxW ? maxW / srcCanvas.width : 1;
@@ -2188,7 +2418,7 @@ function renderSourceCornersOverlay(
 
   const quadPts = [pixelCorners.tl, pixelCorners.tr, pixelCorners.br, pixelCorners.bl];
 
-  // Clean 8-point perimeter frame lines
+  // Clean 16-point perimeter frame lines
   ctx.strokeStyle = '#10b981';
   ctx.lineWidth = 2.5;
   ctx.beginPath();
@@ -2199,36 +2429,48 @@ function renderSourceCornersOverlay(
   ctx.closePath();
   ctx.stroke();
 
-  // Draw all locked perimeter registration dots (up to 8)
-  const ptsToDraw: Array<{ slot: PerimeterSlot; pt: Point2D }> = [];
-  for (const slot of PERIMETER_SLOTS) {
-    const p =
-      pixelPerimeterPoints?.[slot] ??
-      (slot === 'tl' || slot === 'tr' || slot === 'bl' || slot === 'br'
-        ? pixelCorners[slot]
-        : undefined);
-    if (p) ptsToDraw.push({ slot, pt: p });
-  }
+  // Draw all 16 locked perimeter registration markers when available
+  if (pixel16Points && Object.keys(pixel16Points).length > 0) {
+    for (const spec of OMR_16_POINT_FIDUCIALS) {
+      const p = pixel16Points[spec.id];
+      if (!p) continue;
+      const x = p.x * scale;
+      const y = p.y * scale;
+      const r = spec.kind === 'corner' ? 7 : spec.kind === 'midpoint' ? 5.5 : 4;
 
-  for (const item of ptsToDraw) {
-    const x = item.pt.x * scale;
-    const y = item.pt.y * scale;
-    const isCorner =
-      item.slot === 'tl' || item.slot === 'tr' || item.slot === 'bl' || item.slot === 'br';
-    const r = isCorner ? 7 : 5.5;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.28)';
+      ctx.fill();
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = spec.kind === 'quarter' ? 1.8 : 2.2;
+      ctx.stroke();
 
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(16, 185, 129, 0.25)';
-    ctx.fill();
-    ctx.strokeStyle = '#10b981';
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(x, y, 2.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#10b981';
-    ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x, y, spec.kind === 'quarter' ? 1.8 : 2.4, 0, Math.PI * 2);
+      ctx.fillStyle = '#10b981';
+      ctx.fill();
+    }
+  } else {
+    for (const slot of PERIMETER_SLOTS) {
+      const p =
+        pixelPerimeterPoints?.[slot] ??
+        (slot === 'tl' || slot === 'tr' || slot === 'bl' || slot === 'br'
+          ? pixelCorners[slot]
+          : undefined);
+      if (!p) continue;
+      const x = p.x * scale;
+      const y = p.y * scale;
+      const isCorner = slot === 'tl' || slot === 'tr' || slot === 'bl' || slot === 'br';
+      const r = isCorner ? 7 : 5.5;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.25)';
+      ctx.fill();
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    }
   }
 
   return canvas.toDataURL('image/jpeg', 0.82);
@@ -2433,170 +2675,155 @@ export async function processOmrSheetWithRegistrationMarks(
 
   let registration: RegistrationDetectionResult;
 
-  if (options.manualNormalizedCorners) {
-    const mc = options.manualNormalizedCorners;
-    const pixelCorners: CornerQuad = {
-      tl: { x: mc.tl.x * fullW, y: mc.tl.y * fullH },
-      tr: { x: mc.tr.x * fullW, y: mc.tr.y * fullH },
-      bl: { x: mc.bl.x * fullW, y: mc.bl.y * fullH },
-      br: { x: mc.br.x * fullW, y: mc.br.y * fullH },
-    };
-    const skewAngleDeg = Number(
-      (
-        (Math.atan2(pixelCorners.tr.y - pixelCorners.tl.y, pixelCorners.tr.x - pixelCorners.tl.x) *
-          180) /
-        Math.PI
-      ).toFixed(2)
-    );
-    const topW = dist(pixelCorners.tl, pixelCorners.tr);
-    const botW = dist(pixelCorners.bl, pixelCorners.br);
-    const perspectiveSkewPercent = Number(
-      ((Math.abs(topW - botW) / Math.max(1, Math.max(topW, botW))) * 100).toFixed(1)
-    );
+  // Strictly run full 16-point optical fiducial detection on the canvas — zero manual corner bypass or AI fallback
+  const workScale = Math.max(fullW, fullH) > 960 ? 960 / Math.max(fullW, fullH) : 1;
+  const workW = Math.max(1, Math.round(fullW * workScale));
+  const workH = Math.max(1, Math.round(fullH * workScale));
 
-    registration = {
-      found: true,
-      detectedMarksCount: 4,
-      normalizedCorners: mc,
-      pixelCorners,
-      skewAngleDeg,
-      perspectiveSkewPercent,
-      markConfidence: 100,
-    };
-  } else {
-    // Working resolution canvas (max 960px) for fast connected-component mark detection
-    const workScale = Math.max(fullW, fullH) > 960 ? 960 / Math.max(fullW, fullH) : 1;
-    const workW = Math.max(1, Math.round(fullW * workScale));
-    const workH = Math.max(1, Math.round(fullH * workScale));
+  const workCanvas = document.createElement('canvas');
+  workCanvas.width = workW;
+  workCanvas.height = workH;
+  const workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+  if (!workCtx) {
+    throw new Error('Canvas 2D context unavailable for registration detection.');
+  }
+  workCtx.drawImage(fullCanvas, 0, 0, workW, workH);
+  const workImgData = workCtx.getImageData(0, 0, workW, workH);
 
-    const workCanvas = document.createElement('canvas');
-    workCanvas.width = workW;
-    workCanvas.height = workH;
-    const workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
-    if (!workCtx) {
-      throw new Error('Canvas 2D context unavailable for registration detection.');
-    }
-    workCtx.drawImage(fullCanvas, 0, 0, workW, workH);
-    const workImgData = workCtx.getImageData(0, 0, workW, workH);
+  const detected = detectRegistrationMarksOnWorkCanvas(workImgData.data, workW, workH);
 
-    const detected = detectRegistrationMarksOnWorkCanvas(workImgData.data, workW, workH);
-
-    if (!detected.found || !detected.cornersWork) {
-      // Even without corner registration marks, still clip to the detected bubble grid bounding box
-      // and threshold to high-contrast monochrome for optimal Gemini Vision fallback accuracy & latency.
-      const fallbackPreprocessed = preprocessCanvasForGeminiVision(fullCanvas, {
-        questionCount: options.questionCount,
-        originalPayloadBytes: Math.round(dataUrl.length * 0.75),
-      });
-
-      return {
-        registration: {
-          found: false,
-          detectedMarksCount: detected.detectedMarksCount,
-          normalizedCorners: null,
-          pixelCorners: null,
-          skewAngleDeg: 0,
-          perspectiveSkewPercent: 0,
-          markConfidence: 0,
-        },
-        deskewedSheetDataUrl: null,
-        sourceOverlayDataUrl: null,
-        mappedGridOverlayDataUrl: null,
-        visionPreprocessedGrid: fallbackPreprocessed,
-        headerStripDataUrl: cropHeaderStripDataUrl(fullCanvas, 0.35),
-        gridOffsetPx: { dx: 0, dy: 0 },
-        gridLockConfidence: 0,
-        overallCertaintyPercent: 62,
-        requiresMandatoryReview: true,
-        flaggedQuestions: Array.from({ length: options.questionCount }, (_, i) => i + 1),
-        preprocessingStages: {
-          autoCroppedToFiducials: false,
-          perspectiveCorrected: false,
-          adaptiveThresholdApplied: true,
-          otsuThreshold: fallbackPreprocessed.otsuThreshold,
-        },
-        readings: [],
-        detectedRollNumber: null,
-        rollColumnReadings: [],
-        rollConfidence: 0,
-        detectedSetCode: null,
-        setCodeConfidence: 0,
-        processingMs: Math.round(performance.now() - startedAt),
-      };
-    }
-
-    const cw = detected.cornersWork;
-    const normalizedCorners: CornerQuad = {
-      tl: { x: cw.tl.x / workW, y: cw.tl.y / workH },
-      tr: { x: cw.tr.x / workW, y: cw.tr.y / workH },
-      bl: { x: cw.bl.x / workW, y: cw.bl.y / workH },
-      br: { x: cw.br.x / workW, y: cw.br.y / workH },
-    };
-    const pixelCorners: CornerQuad = {
-      tl: { x: normalizedCorners.tl.x * fullW, y: normalizedCorners.tl.y * fullH },
-      tr: { x: normalizedCorners.tr.x * fullW, y: normalizedCorners.tr.y * fullH },
-      bl: { x: normalizedCorners.bl.x * fullW, y: normalizedCorners.bl.y * fullH },
-      br: { x: normalizedCorners.br.x * fullW, y: normalizedCorners.br.y * fullH },
-    };
-
-    const normalizedPerimeterPoints: Partial<Record<PerimeterSlot, Point2D>> = {};
-    const pixelPerimeterPoints: Partial<Record<PerimeterSlot, Point2D>> = {};
-    if (detected.perimeterWork) {
-      for (const slot of PERIMETER_SLOTS) {
-        const pt = detected.perimeterWork[slot];
-        if (pt) {
-          const nx = pt.x / workW;
-          const ny = pt.y / workH;
-          normalizedPerimeterPoints[slot] = { x: nx, y: ny };
-          pixelPerimeterPoints[slot] = { x: nx * fullW, y: ny * fullH };
-        }
-      }
-    }
-
-    registration = {
-      found: true,
-      detectedMarksCount: detected.detectedMarksCount,
-      perimeterDotCount: detected.perimeterDotCount ?? detected.detectedMarksCount,
-      normalizedPerimeterPoints,
-      pixelPerimeterPoints,
-      dotToLineErrorPx: detected.dotToLineErrorPx ?? 0,
-      normalizedCorners,
-      pixelCorners,
-      skewAngleDeg: detected.skewAngleDeg,
-      perspectiveSkewPercent: detected.perspectiveSkewPercent,
-      markConfidence: detected.markConfidence,
+  if (!detected.found || !detected.cornersWork || !detected.all16PointsLocked) {
+    return {
+      registration: {
+        found: false,
+        detectedMarksCount: detected.detectedMarksCount,
+        perimeterDotCount: detected.perimeterDotCount ?? detected.detectedMarksCount,
+        detected16PointCount: detected.detected16PointCount,
+        all16PointsLocked: false,
+        alignmentError: `16-point alignment required. Keep all 4 corner squares and 12 edge markers clearly visible (${detected.detected16PointCount}/16 detected).`,
+        normalizedCorners: null,
+        pixelCorners: null,
+        skewAngleDeg: 0,
+        perspectiveSkewPercent: 0,
+        markConfidence: 0,
+      },
+      deskewedSheetDataUrl: null,
+      sourceOverlayDataUrl: null,
+      mappedGridOverlayDataUrl: null,
+      visionPreprocessedGrid: null,
+      headerStripDataUrl: null,
+      gridOffsetPx: { dx: 0, dy: 0 },
+      gridLockConfidence: 0,
+      overallCertaintyPercent: 0,
+      requiresMandatoryReview: true,
+      flaggedQuestions: [],
+      preprocessingStages: {
+        autoCroppedToFiducials: false,
+        perspectiveCorrected: false,
+        adaptiveThresholdApplied: false,
+        otsuThreshold: 0,
+      },
+      readings: [],
+      detectedRollNumber: null,
+      rollColumnReadings: [],
+      rollConfidence: 0,
+      detectedSetCode: null,
+      setCodeConfidence: 0,
+      processingMs: Math.round(performance.now() - startedAt),
     };
   }
 
-  // Stage 2: Exact 8-point least-squares projective homography perspective deskew
+  const cw = detected.cornersWork;
+  const normalizedCorners: CornerQuad = {
+    tl: { x: cw.tl.x / workW, y: cw.tl.y / workH },
+    tr: { x: cw.tr.x / workW, y: cw.tr.y / workH },
+    bl: { x: cw.bl.x / workW, y: cw.bl.y / workH },
+    br: { x: cw.br.x / workW, y: cw.br.y / workH },
+  };
+  const pixelCorners: CornerQuad = {
+    tl: { x: normalizedCorners.tl.x * fullW, y: normalizedCorners.tl.y * fullH },
+    tr: { x: normalizedCorners.tr.x * fullW, y: normalizedCorners.tr.y * fullH },
+    bl: { x: normalizedCorners.bl.x * fullW, y: normalizedCorners.bl.y * fullH },
+    br: { x: normalizedCorners.br.x * fullW, y: normalizedCorners.br.y * fullH },
+  };
+
+  const normalizedPerimeterPoints: Partial<Record<PerimeterSlot, Point2D>> = {};
+  const pixelPerimeterPoints: Partial<Record<PerimeterSlot, Point2D>> = {};
+  if (detected.perimeterWork) {
+    for (const slot of PERIMETER_SLOTS) {
+      const pt = detected.perimeterWork[slot];
+      if (pt) {
+        const nx = pt.x / workW;
+        const ny = pt.y / workH;
+        normalizedPerimeterPoints[slot] = { x: nx, y: ny };
+        pixelPerimeterPoints[slot] = { x: nx * fullW, y: ny * fullH };
+      }
+    }
+  }
+
+  const normalized16Points: Record<string, Point2D> = {};
+  const pixel16Points: Record<string, Point2D> = {};
+  if (detected.perimeter16Work) {
+    for (const spec of OMR_16_POINT_FIDUCIALS) {
+      const pt = detected.perimeter16Work[spec.id];
+      if (pt) {
+        const nx = pt.x / workW;
+        const ny = pt.y / workH;
+        normalized16Points[spec.id] = { x: nx, y: ny };
+        pixel16Points[spec.id] = { x: nx * fullW, y: ny * fullH };
+      }
+    }
+  }
+
+  registration = {
+    found: true,
+    detectedMarksCount: detected.detectedMarksCount,
+    perimeterDotCount: detected.perimeterDotCount ?? detected.detectedMarksCount,
+    detected16PointCount: detected.detected16PointCount,
+    all16PointsLocked: true,
+    normalizedPerimeterPoints,
+    pixelPerimeterPoints,
+    normalized16Points,
+    pixel16Points,
+    dotToLineErrorPx: detected.dotToLineErrorPx ?? 0,
+    normalizedCorners,
+    pixelCorners,
+    skewAngleDeg: detected.skewAngleDeg,
+    perspectiveSkewPercent: detected.perspectiveSkewPercent,
+    markConfidence: detected.markConfidence,
+  };
+
+  // Stage 2: Exact 16-point validated projective homography perspective deskew
   const fullImgData = fullCtx.getImageData(0, 0, fullW, fullH);
   const warped = warpPerspectiveToCanonical(
     fullImgData,
     registration.pixelCorners!,
-    registration.pixelPerimeterPoints
+    registration.pixelPerimeterPoints,
+    registration.pixel16Points
   );
   if (!warped) {
-    const fallbackPreprocessed = preprocessCanvasForGeminiVision(fullCanvas, {
-      questionCount: options.questionCount,
-      originalPayloadBytes: Math.round(dataUrl.length * 0.75),
-    });
     return {
-      registration: { ...registration, found: false },
+      registration: {
+        ...registration,
+        found: false,
+        all16PointsLocked: false,
+        alignmentError: 'Could not lock perspective onto the 16-point sheet grid. Re-align and rescan.',
+      },
       deskewedSheetDataUrl: null,
       sourceOverlayDataUrl: null,
       mappedGridOverlayDataUrl: null,
-      visionPreprocessedGrid: fallbackPreprocessed,
-      headerStripDataUrl: cropHeaderStripDataUrl(fullCanvas, 0.35),
+      visionPreprocessedGrid: null,
+      headerStripDataUrl: null,
       gridOffsetPx: { dx: 0, dy: 0 },
       gridLockConfidence: 0,
-      overallCertaintyPercent: 64,
+      overallCertaintyPercent: 0,
       requiresMandatoryReview: true,
-      flaggedQuestions: Array.from({ length: options.questionCount }, (_, i) => i + 1),
+      flaggedQuestions: [],
       preprocessingStages: {
         autoCroppedToFiducials: false,
         perspectiveCorrected: false,
-        adaptiveThresholdApplied: true,
-        otsuThreshold: fallbackPreprocessed.otsuThreshold,
+        adaptiveThresholdApplied: false,
+        otsuThreshold: 0,
       },
       readings: [],
       detectedRollNumber: null,
@@ -2695,7 +2922,8 @@ export async function processOmrSheetWithRegistrationMarks(
   const sourceOverlayDataUrl = renderSourceCornersOverlay(
     fullCanvas,
     registration.pixelCorners!,
-    registration.pixelPerimeterPoints
+    registration.pixelPerimeterPoints,
+    registration.pixel16Points
   );
   const mappedGridOverlayDataUrl = renderMappedGridOverlay(
     warped.canvas,
@@ -2989,7 +3217,9 @@ function detectBubbleGridBoundingBoxFromCanvas(srcCanvas: HTMLCanvasElement): Gr
  * - 41–100 questions (3–4 columns): 1024px preserves crisp Q# digits & narrow bubble gaps.
  */
 export function getOptimalGeminiVisionMaxDim(questionCount: number): number {
-  return questionCount <= 40 ? 768 : 1024;
+  if (questionCount <= 40) return 896;
+  if (questionCount <= 80) return 1152;
+  return 1280;
 }
 
 /**

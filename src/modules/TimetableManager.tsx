@@ -28,6 +28,12 @@ import {
   BellRing,
   Upload,
   Link2,
+  Share2,
+  Loader2,
+  X,
+  Check,
+  ArrowRight,
+  Save,
 } from 'lucide-react';
 import type { Language } from '../types';
 import {
@@ -37,8 +43,9 @@ import {
   DEFAULT_TIMETABLE_CONFIG,
   buildMasterMatrixColumns,
   computeDailyAdjustments,
+  downloadAdjustmentSlipPdf,
   expandPeriodLockCells,
-  exportAdjustmentSlipHtml,
+  shareAdjustmentSlipPdfOnWhatsApp,
   formatCompactClass,
   formatCompactTimeRange,
   formatMinutesToHHMM,
@@ -102,6 +109,7 @@ import {
 
 interface TimetableManagerProps {
   lang: Language;
+  initialView?: 'classGrid' | 'adjustment';
 }
 
 function getDefaultDayId(days: DayId[]): DayId {
@@ -119,7 +127,7 @@ function getDefaultDayId(days: DayId[]): DayId {
   return days[0] ?? 'mon';
 }
 
-export function TimetableManager({ lang }: TimetableManagerProps) {
+export function TimetableManager({ lang, initialView = 'classGrid' }: TimetableManagerProps) {
   const isOr = lang === 'or';
 
   const [config, setConfig] = useState<TimetableConfig>(() => loadSavedTimetableConfig());
@@ -140,7 +148,11 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
     | 'rules'
     | 'setup'
     | 'adjustment'
-  >('classGrid');
+  >(initialView);
+
+  useEffect(() => {
+    setSubView(initialView);
+  }, [initialView]);
   const [sourceInfo, setSourceInfo] = useState<TimetableSourceInfo | null>(() =>
     loadTimetableSource()
   );
@@ -222,6 +234,11 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
     const saved = loadSavedDailyAdjustments();
     return saved && saved.dateIso === getTodayLocalIso() ? saved.manualOverrides : {};
   });
+  const [adjustmentSlipBusy, setAdjustmentSlipBusy] = useState<'download' | 'share' | null>(null);
+  const [adjustmentSlipError, setAdjustmentSlipError] = useState<string | null>(null);
+  const [showSubstitutionModal, setShowSubstitutionModal] = useState(false);
+  const [draftOverrides, setDraftOverrides] = useState<Record<string, string | null>>({});
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   // Download / Export Timetable toolbar state
   const [exportMode, setExportMode] = useState<'classWise' | 'teacherWise' | 'masterConsolidated'>(
@@ -997,9 +1014,46 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
   };
 
   const handleToggleAbsent = (id: string) => {
-    setManualOverrides({});
-    setAbsentIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    setSavedNotice(null);
+    setAbsentIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleOpenSubstitutionModal = () => {
+    if (absentIds.length === 0) return;
+    setAdjustmentSlipError(null);
+    setDraftOverrides({ ...manualOverrides });
+    setShowSubstitutionModal(true);
+  };
+
+  const handleCancelSubstitutionModal = () => {
+    setDraftOverrides({ ...manualOverrides });
+    setAdjustmentSlipError(null);
+    setShowSubstitutionModal(false);
+  };
+
+  const handleConfirmSubstitutions = () => {
+    const committedOverrides = { ...draftOverrides };
+    setManualOverrides(committedOverrides);
+    const committedAdjustments = computeDailyAdjustments(
+      timetable,
+      config.teachers,
+      adjustmentDay,
+      absentIds,
+      committedOverrides
+    );
+    saveDailyAdjustmentsState({
+      dateIso: getTodayLocalIso(),
+      day: adjustmentDay,
+      absentIds,
+      manualOverrides: committedOverrides,
+      adjustments: committedAdjustments,
+      updatedAt: new Date().toISOString(),
+    });
+    setShowSubstitutionModal(false);
+    setSavedNotice(
+      isOr
+        ? `${absentIds.length} ଜଣ ଅନୁପସ୍ଥିତ ଶିକ୍ଷକଙ୍କ ପାଇଁ ${committedAdjustments.length} ଟି ସବ୍‌ଷ୍ଟିଚ୍ୟୁସନ୍ ସେଭ୍ ହେଲା।`
+        : `Saved ${committedAdjustments.length} substitution(s) for ${absentIds.length} absent teacher(s).`
     );
   };
 
@@ -1048,6 +1102,18 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
     [timetable, config.teachers, adjustmentDay, absentIds, manualOverrides]
   );
 
+  const draftAdjustments = useMemo(
+    () =>
+      computeDailyAdjustments(
+        timetable,
+        config.teachers,
+        adjustmentDay,
+        absentIds,
+        draftOverrides
+      ),
+    [timetable, config.teachers, adjustmentDay, absentIds, draftOverrides]
+  );
+
   // Sync live Daily Adjustments (Substitutes) to Classroom Smart Panel & Teacher Smartphone Companion
   useEffect(() => {
     saveDailyAdjustmentsState({
@@ -1069,10 +1135,12 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
 
   const absentTeachersList = config.teachers.filter((t) => absentIds.includes(t.id));
 
+  const activeSpeechAdjustments = showSubstitutionModal ? draftAdjustments : adjustments;
+
   const adjustmentSpeechSummary = useMemo(() => {
-    if (adjustments.length === 0) return '';
+    if (activeSpeechAdjustments.length === 0) return '';
     const dName = dayLabel(adjustmentDay, true);
-    const items = adjustments.map((a) => {
+    const items = activeSpeechAdjustments.map((a) => {
       const sub = a.assignedSubstituteId ? teacherMap.get(a.assignedSubstituteId) : null;
       if (isOr) {
         return `ପିରିୟଡ୍ ${a.periodIndex + 1}, ${a.className}: ${a.absentTeacherName} ଙ୍କ ବଦଳରେ ${
@@ -1086,7 +1154,7 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
       }`;
     });
     return `${dName}. ${items.join('. ')}`;
-  }, [adjustments, adjustmentDay, teacherMap, isOr]);
+  }, [activeSpeechAdjustments, adjustmentDay, teacherMap, isOr]);
 
   const setupClassAllocs = useMemo(
     () => config.classSubjects.filter((cs) => cs.className === setupClassTab),
@@ -1166,9 +1234,10 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
   }, [primaryScheduleProfile, isOr]);
 
   return (
-    <div className="space-y-6">
-      {/* Sub-module Header, Verification Summary & Download / Export Toolbar */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
+    <div className={subView === 'adjustment' ? 'space-y-4' : 'space-y-6'}>
+      {/* Sub-module Header, Verification Summary & Download / Export Toolbar (hidden in direct Substitution mode for zero-scroll access) */}
+      {subView !== 'adjustment' && (
+      <div className="rounded-3xl liquid-glass-elevated p-5 sm:p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-semibold">
@@ -1419,9 +1488,10 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
           </div>
         )}
       </div>
+      )}
 
-      {/* Persistent Constraint Error Banner (shown on any view when hard constraints fail) */}
-      {!liveValidation.isValid && (
+      {/* Persistent Constraint Error Banner (shown on non-substitution views when hard constraints fail) */}
+      {subView !== 'adjustment' && !liveValidation.isValid && (
         <div
           role="alert"
           className="rounded-2xl border border-red-300 bg-red-50 p-5 space-y-3"
@@ -1457,7 +1527,8 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
         </div>
       )}
 
-      {/* Segmented View Controls */}
+      {/* Segmented View Controls (hidden in direct Substitution mode for zero-scroll access) */}
+      {subView !== 'adjustment' && (
       <div
         role="tablist"
         className="flex flex-wrap gap-2 p-1.5 rounded-xl bg-slate-200/80 border border-slate-300/60 w-fit"
@@ -1545,6 +1616,7 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
           );
         })}
       </div>
+      )}
 
       {/* VIEW 1: WEEKLY CLASS TIMETABLE */}
       {subView === 'classGrid' && (() => {
@@ -5423,265 +5495,533 @@ export function TimetableManager({ lang }: TimetableManagerProps) {
         </div>
       )}
 
-      {/* VIEW 5: DAILY ADJUSTMENT (SUBSTITUTION) MANAGER */}
+      {/* VIEW 5: DAILY ADJUSTMENT (MULTI-SELECT ABSENT TEACHERS + SINGLE-SCREEN SUBSTITUTION MODAL) */}
       {subView === 'adjustment' && (
-        <div className="space-y-4">
-          {/* Active Synced Timetable Source Strip for Adjustment Class */}
-          <div className="rounded-2xl border border-slate-200 bg-white px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Link2 className="w-4 h-4 text-emerald-700 shrink-0" />
-              <div className="min-w-0">
-                <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                  {sourceInfo && sourceInfo.kind !== 'generated'
-                    ? isOr
-                      ? `ଆପଣଙ୍କ ସ୍କୁଲ୍ ସମୟସାରଣୀ ସହିତ ସିଙ୍କ୍: ${config.schoolName} (${sourceInfo.label})`
-                      : `Synced to Your School Timetable: ${config.schoolName} (${sourceInfo.label})`
-                    : isOr
-                    ? `ବର୍ତ୍ତମାନ ସକ୍ରିୟ ସମୟସାରଣୀ: ${config.schoolName}`
-                    : `Active Timetable Source: ${config.schoolName}`}
-                </p>
-                <p className="text-xs text-slate-600">
-                  {isOr
-                    ? `${config.teachers.length} ଶିକ୍ଷକ · ${config.classes.length} ଶ୍ରେଣୀ · ଆପଣଙ୍କ ପ୍ରକୃତ ସମୟସାରଣୀ ଅପଲୋଡ୍ କିମ୍ବା ଲିଙ୍କ୍ କଲେ ବିକଳ୍ପ ଶିକ୍ଷକ ତାଲିକା ସଠିକ୍ ଭାବେ କାମ କରିବ।`
-                    : `${config.teachers.length} teachers · ${config.classes.length} classes · Upload or link your school’s actual timetable so substitutions match real free periods.`}
+        <div className="space-y-3 pb-20">
+          {/* Immediate Top Card: Multi-Select Absent Teachers (no popup on click) */}
+          <section className="max-w-5xl mx-auto rounded-3xl liquid-glass-elevated p-3.5 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-900/10 pb-2.5">
+              <div className="space-y-0.5 min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="w-8 h-8 rounded-xl bg-orange-600 text-white inline-flex items-center justify-center shrink-0">
+                    <UserCheck className="w-4 h-4" />
+                  </span>
+                  <h3 className="text-base sm:text-lg font-extrabold text-slate-950 truncate">
+                    {isOr ? 'ଆଜି ଅନୁପସ୍ଥିତ ଶିକ୍ଷକ ଚିହ୍ନଟ କରନ୍ତୁ' : 'Select Absent Teachers Today'}
+                  </h3>
+                </div>
+                <p className="text-xs font-medium text-slate-600 flex items-center gap-1.5 pl-10">
+                  <Link2 className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                  <span className="truncate">
+                    {isOr
+                      ? `${dayLabel(adjustmentDay, true)} · ${config.teachers.length} ଜଣ ଶିକ୍ଷକ · ଏକାଧିକ ବାଛି 'ଆଗକୁ ବଢ଼ନ୍ତୁ' ଦବାନ୍ତୁ`
+                      : `${dayLabel(adjustmentDay, true)} · ${config.teachers.length} teachers · Tap to select one or more, then click Proceed`}
+                  </span>
                 </p>
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSubView('import')}
-              className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-950 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
-            >
-              <Upload className="w-3.5 h-3.5 shrink-0" />
-              <span>{isOr ? 'ସମୟସାରଣୀ ଅପଲୋଡ୍ / ଲିଙ୍କ୍' : 'Upload / Link Timetable'}</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Select Day + Absent Teachers Today */}
-          <section className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-6 space-y-5">
-            <div className="space-y-2">
-              <label className="block text-sm font-bold text-slate-900">
-                {isOr ? 'ଆଜିର ଦିନ ବାଛନ୍ତୁ' : 'Select Working Day'}
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {timetable.days.map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => {
-                      setAdjustmentDay(d);
-                      setManualOverrides({});
-                    }}
-                    className={`px-3.5 py-2 rounded-lg text-sm font-semibold border cursor-pointer min-h-[40px] ${
-                      adjustmentDay === d
-                        ? 'bg-emerald-800 text-white border-emerald-900'
-                        : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {dayLabel(d)}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="border-t border-slate-200 pt-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-base font-bold text-slate-900">
-                  {isOr ? 'ଆଜି ଅନୁପସ୍ଥିତ ଶିକ୍ଷକ (Absent Teachers Today)' : 'Absent Teachers Today'}
-                </h3>
+              <div className="flex items-center gap-2 shrink-0">
                 {absentIds.length > 0 && (
                   <button
                     type="button"
                     onClick={() => {
                       setAbsentIds([]);
                       setManualOverrides({});
+                      setDraftOverrides({});
+                      setSavedNotice(null);
+                      setShowSubstitutionModal(false);
                     }}
-                    className="text-xs font-semibold text-red-700 hover:underline cursor-pointer"
+                    className="rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 py-1.5 text-xs font-bold cursor-pointer"
                   >
-                    {isOr ? 'ସବୁ ସଫା କରନ୍ତୁ' : 'Clear Selection'}
+                    {isOr ? 'ସଫା କରନ୍ତୁ' : 'Clear'}
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setSubView('classGrid')}
+                  className="rounded-xl liquid-glass-control hover:bg-white text-slate-800 px-3 py-1.5 text-xs font-bold cursor-pointer"
+                >
+                  {isOr ? 'ପୂର୍ଣ୍ଣ ସମୟସାରଣୀ' : 'Full Timetable'}
+                </button>
               </div>
+            </div>
 
-              <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-                {config.teachers.map((teacher) => {
-                  const isAbsent = absentIds.includes(teacher.id);
-                  const periodsToday =
-                    timetable.teacherGrid[teacher.id]?.[adjustmentDay]?.filter(Boolean).length ?? 0;
+            {savedNotice && (
+              <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>{savedNotice}</span>
+              </div>
+            )}
 
-                  return (
-                    <label
-                      key={teacher.id}
-                      className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 cursor-pointer transition-colors ${
-                        isAbsent
-                          ? 'border-red-500 bg-red-50 text-red-950'
-                          : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-900'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={isAbsent}
-                          onChange={() => handleToggleAbsent(teacher.id)}
-                          className="w-5 h-5 rounded accent-red-700 shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="font-bold text-sm sm:text-base truncate">{teacher.name}</p>
-                          <p className="text-xs text-slate-600 truncate">
-                            {teacher.subject} · {periodsToday}{' '}
-                            {isOr ? 'ପିରିୟଡ୍ ଆଜି' : 'periods today'}
-                          </p>
-                        </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {config.teachers.map((teacher) => {
+                const isAbsent = absentIds.includes(teacher.id);
+                const periodsToday =
+                  timetable.teacherGrid[teacher.id]?.[adjustmentDay]?.filter(Boolean).length ?? 0;
+
+                return (
+                  <button
+                    key={teacher.id}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isAbsent}
+                    onClick={() => handleToggleAbsent(teacher.id)}
+                    className={`w-full text-left flex items-center justify-between gap-2.5 rounded-2xl border p-3 cursor-pointer transition-all select-none ${
+                      isAbsent
+                        ? 'border-rose-500 bg-rose-50 ring-2 ring-rose-500/20 text-rose-950 shadow-xs'
+                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50 text-slate-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                          isAbsent
+                            ? 'bg-rose-600 border-rose-600 text-white'
+                            : 'bg-white border-slate-300 text-transparent'
+                        }`}
+                      >
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-bold text-sm truncate leading-tight">{teacher.name}</p>
+                        <p
+                          className={`text-[11px] truncate leading-tight mt-0.5 ${
+                            isAbsent ? 'text-rose-800 font-medium' : 'text-slate-600'
+                          }`}
+                        >
+                          {teacher.subject} · {periodsToday}{' '}
+                          {isOr ? 'ପିରିୟଡ୍' : periodsToday === 1 ? 'pd' : 'pds'}
+                        </p>
                       </div>
-                    </label>
-                  );
-                })}
-              </div>
+                    </div>
+                    {isAbsent && (
+                      <span className="text-[10px] font-extrabold uppercase tracking-wide text-rose-700 bg-rose-100 border border-rose-200 px-1.5 py-0.5 rounded-md shrink-0">
+                        {isOr ? 'ଅନୁପସ୍ଥିତ' : 'Absent'}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </section>
 
-          {/* Right: Automated Substitution Table + One-Click Print/Export Slip */}
-          <section className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 pb-4">
-              <div>
-                <h3 className="text-xl font-bold text-slate-900">
-                  {isOr ? 'ସ୍ୱୟଂଚାଳିତ ବିକଳ୍ପ ଶିକ୍ଷକ ତାଲିକା' : 'Auto-Assigned Substitution Plan'}
-                </h3>
-                <p className="text-sm text-slate-600 mt-0.5">
-                  {isOr
-                    ? 'ଉପଲବ୍ଧତା ଯାଞ୍ଚ କରି ସମାନ ଶ୍ରେଣୀ ପଢ଼ାଉଥିବା ଓ ସବୁଠାରୁ କମ୍ ପିରିୟଡ୍ ଥିବା ଖାଲି ଶିକ୍ଷକଙ୍କୁ ପ୍ରାଥମିକତା ଦିଆଯାଇଛି।'
-                    : 'Respects teacher availability while prioritizing free teachers who teach the same class and have the fewest periods today.'}
+          {/* Sticky Bottom Proceed Bar showing selected teacher count */}
+          <div className="sticky bottom-3 z-30 max-w-5xl mx-auto pt-1">
+            <div className="rounded-2xl border border-slate-200/90 bg-white/95 backdrop-blur-md shadow-xl px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                  {absentIds.length === 0
+                    ? isOr
+                      ? 'କୌଣସି ଶିକ୍ଷକ ବଛାଯାଇନାହାଁନ୍ତି'
+                      : 'No teachers selected'
+                    : isOr
+                    ? `${absentIds.length} ଜଣ ଅନୁପସ୍ଥିତ · ${adjustments.length} ପିରିୟଡ୍`
+                    : `${absentIds.length} selected · ${adjustments.length} period${adjustments.length === 1 ? '' : 's'} to assign`}
                 </p>
+                {absentIds.length > 0 && (
+                  <p className="text-[11px] text-slate-600 truncate">
+                    {absentTeachersList.map((t) => t.name).join(', ')}
+                  </p>
+                )}
               </div>
+              <button
+                type="button"
+                disabled={absentIds.length === 0}
+                onClick={handleOpenSubstitutionModal}
+                className="inline-flex items-center gap-2 rounded-xl bg-slate-950 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-white px-5 py-2.5 text-sm font-bold cursor-pointer shrink-0 transition-colors"
+              >
+                <span>
+                  {isOr
+                    ? `ଆଗକୁ ବଢ଼ନ୍ତୁ (${absentIds.length})`
+                    : `Proceed (${absentIds.length})`}
+                </span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            </div>
+          </div>
 
-              {adjustments.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <ReadAloudButton text={adjustmentSpeechSummary} lang={lang} />
+          {/* SINGLE-SCREEN SUBSTITUTION MODAL (FULL-SCREEN ON MOBILE, ZERO-SCROLL GRID ON DESKTOP) */}
+          {showSubstitutionModal && absentIds.length > 0 && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={isOr ? 'ସବ୍‌ଷ୍ଟିଚ୍ୟୁସନ୍ ପ୍ଲାନ୍' : 'Substitution Plan'}
+              className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-0 sm:p-3"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) handleCancelSubstitutionModal();
+              }}
+            >
+              <div className="w-full h-full sm:w-[96vw] sm:h-auto sm:max-w-7xl sm:max-h-[96vh] rounded-none sm:rounded-2xl bg-white border-0 sm:border sm:border-slate-300 shadow-2xl flex flex-col overflow-hidden">
+                {/* Compact Modal Header */}
+                <header className="flex items-center justify-between gap-2 px-3.5 py-2.5 sm:py-2 border-b border-slate-200 bg-slate-50 shrink-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-8 h-8 sm:w-7 sm:h-7 rounded-lg bg-orange-600 text-white inline-flex items-center justify-center shrink-0">
+                      <UserCheck className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                        <h3 className="text-sm sm:text-base font-extrabold text-slate-950 leading-tight">
+                          {isOr ? 'ସବ୍‌ଷ୍ଟିଚ୍ୟୁସନ୍ ପ୍ଲାନ୍' : 'Substitution Assignment'}
+                        </h3>
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200 whitespace-nowrap">
+                          {absentIds.length} {isOr ? 'ଅନୁପସ୍ଥିତ' : 'Absent'} · {draftAdjustments.length}{' '}
+                          {isOr ? 'ପିରିୟଡ୍' : 'Slots'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-snug mt-0.5 sm:truncate">
+                        {dayLabel(adjustmentDay, true)} · {absentTeachersList.map((t) => t.name).join(', ')}
+                      </p>
+                    </div>
+                  </div>
                   <button
                     type="button"
-                    onClick={() =>
-                      exportAdjustmentSlipHtml({
-                        schoolName: config.schoolName,
-                        day: adjustmentDay,
-                        absentTeachers: absentTeachersList,
-                        adjustments,
-                        teachers: config.teachers,
-                        lang,
-                      })
-                    }
-                    className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer min-h-[44px]"
+                    onClick={handleCancelSubstitutionModal}
+                    aria-label={isOr ? 'ବନ୍ଦ କରନ୍ତୁ' : 'Close'}
+                    className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 inline-flex items-center justify-center cursor-pointer shrink-0"
                   >
-                    <Printer className="w-4 h-4 shrink-0" />
-                    <span>
-                      {isOr ? 'ପ୍ରିଣ୍ଟ / ଏକ୍ସପୋର୍ଟ ସ୍ଲିପ୍' : 'Print / Export Adjustment Slip'}
-                    </span>
+                    <X className="w-4 h-4" />
                   </button>
-                </div>
-              )}
-            </div>
+                </header>
 
-            {absentIds.length === 0 ? (
-              <div className="py-12 text-center space-y-2 max-w-md mx-auto">
-                <UserCheck className="w-10 h-10 text-emerald-700 mx-auto" />
-                <p className="text-base font-semibold text-slate-900">
-                  {isOr ? 'କୌଣସି ଅନୁପସ୍ଥିତ ଶିକ୍ଷକ ବଛାଯାଇନାହିଁ' : 'No Absent Teachers Selected'}
-                </p>
-                <p className="text-sm text-slate-600">
-                  {isOr
-                    ? 'ବାମ ପଟ ତାଲିକାରୁ ଜଣେ କିମ୍ବା ଏକାଧିକ ଅନୁପସ୍ଥିତ ଶିକ୍ଷକଙ୍କୁ ବାଛନ୍ତୁ — ତୁରନ୍ତ ଖାଲି ଥିବା ଉପଯୁକ୍ତ ଶିକ୍ଷକଙ୍କ ତାଲିକା ପ୍ରସ୍ତୁତ ହୋଇଯିବ।'
-                    : 'Check one or more absent teachers on the left to automatically scan today’s timetable and assign free substitute teachers.'}
-                </p>
-              </div>
-            ) : adjustments.length === 0 ? (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5 text-sm sm:text-base font-medium text-emerald-950">
-                {isOr
-                  ? `${dayLabel(adjustmentDay, true)} ଦିନ ବଛାଯାଇଥିବା ଶିକ୍ଷକଙ୍କର କୌଣସି ଶ୍ରେଣୀ ପିରିୟଡ୍ ନାହିଁ।`
-                  : `Selected absent teacher(s) have no scheduled periods on ${dayLabel(adjustmentDay, true)}.`}
-              </div>
-            ) : (
-              <div className="overflow-x-auto rounded-xl border border-slate-200">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-xs sm:text-sm font-bold text-slate-700">
-                      <th className="py-3 px-3">{isOr ? 'ପିରିୟଡ୍' : 'Period'}</th>
-                      <th className="py-3 px-3">{isOr ? 'ଶ୍ରେଣୀ' : 'Class'}</th>
-                      <th className="py-3 px-3">{isOr ? 'ଅନୁପସ୍ଥିତ' : 'Absent Teacher'}</th>
-                      <th className="py-3 px-3">{isOr ? 'ବିକଳ୍ପ ଶିକ୍ଷକ (Substitute)' : 'Assigned Substitute'}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 text-sm">
-                    {adjustments.map((adj) => {
-                      const chosenCand = adj.candidates.find(
-                        (c) => c.teacherId === adj.assignedSubstituteId
-                      );
-                      return (
-                        <tr key={adj.slotKey} className="bg-white">
-                          <td className="py-3.5 px-3 font-mono-tabular font-bold text-slate-900 whitespace-nowrap">
-                            P{adj.periodIndex + 1}
-                          </td>
-                          <td className="py-3.5 px-3 font-bold text-slate-900 whitespace-nowrap">
-                            {adj.className}
-                          </td>
-                          <td className="py-3.5 px-3">
-                            <p className="font-semibold text-slate-900">{adj.absentTeacherName}</p>
-                            <p className="text-xs text-slate-500">{adj.subject}</p>
-                          </td>
-                          <td className="py-3.5 px-3 space-y-1.5">
-                            {adj.candidates.length > 0 ? (
-                              <>
+                {/* Responsive Content Area: readable full-width cards on mobile, zero-scroll grid/table on desktop */}
+                <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden p-3 sm:p-2.5 flex flex-col gap-2 bg-white">
+                  {adjustmentSlipError && (
+                    <div className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-900 flex items-center gap-1.5 shrink-0">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-red-700" />
+                      <span>{adjustmentSlipError}</span>
+                    </div>
+                  )}
+
+                  {draftAdjustments.length === 0 ? (
+                    <div className="flex-1 flex items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs sm:text-sm font-semibold text-emerald-950 text-center">
+                      {isOr
+                        ? `${dayLabel(adjustmentDay, true)} ଦିନ ବଛାଯାଇଥିବା ଶିକ୍ଷକଙ୍କର କୌଣସି ଶ୍ରେଣୀ ପିରିୟଡ୍ ନାହିଁ।`
+                        : `Selected absent teacher(s) have no scheduled periods on ${dayLabel(adjustmentDay, true)}.`}
+                    </div>
+                  ) : (
+                    <>
+                      {/* Mobile Full-Width Stacked Cards — every teacher name & dropdown 100% visible */}
+                      <div className="md:hidden space-y-2.5 pb-2">
+                        {draftAdjustments.map((adj) => {
+                          const chosenCand = adj.candidates.find(
+                            (c) => c.teacherId === adj.assignedSubstituteId
+                          );
+                          return (
+                            <div
+                              key={`m-${adj.slotKey}`}
+                              className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="font-mono-tabular font-extrabold text-white bg-slate-900 px-2 py-0.5 rounded-md text-xs shrink-0">
+                                    P{adj.periodIndex + 1}
+                                  </span>
+                                  <span className="font-extrabold text-sm text-slate-950">
+                                    {adj.className}
+                                  </span>
+                                  <span className="text-xs font-medium text-slate-600">
+                                    · {adj.subject}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                                <span className="font-bold">{isOr ? 'ଅନୁପସ୍ଥିତ: ' : 'Absent: '}</span>
+                                <span className="font-semibold break-words">{adj.absentTeacherName}</span>
+                              </div>
+
+                              <div className="space-y-1">
+                                <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                                  {isOr ? 'ବିକଳ୍ପ ଶିକ୍ଷକ ବାଛନ୍ତୁ' : 'Substitute Teacher'}
+                                </label>
+                                {adj.candidates.length > 0 ? (
+                                  <>
+                                    <select
+                                      value={adj.assignedSubstituteId ?? ''}
+                                      onChange={(e) =>
+                                        setDraftOverrides((prev) => ({
+                                          ...prev,
+                                          [adj.slotKey]: e.target.value || null,
+                                        }))
+                                      }
+                                      className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                                    >
+                                      {adj.candidates.map((cand) => (
+                                        <option key={cand.teacherId} value={cand.teacherId}>
+                                          {cand.teacherName} ({cand.subject}) · {cand.periodsOnDay}
+                                          {isOr ? ' ପିରିୟଡ୍' : ' pds'}
+                                          {cand.teachesSameClass
+                                            ? isOr
+                                              ? ' ★ ସମାନ ଶ୍ରେଣୀ'
+                                              : ' ★ Same Class'
+                                            : ''}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {chosenCand && (
+                                      <p className="text-[11px] font-semibold text-emerald-800">
+                                        {chosenCand.teachesSameClass
+                                          ? isOr
+                                            ? `ସମାନ ଶ୍ରେଣୀ ଶିକ୍ଷକ · ଆଜି ${chosenCand.periodsOnDay} ପିରିୟଡ୍`
+                                            : `Teaches ${adj.className} · ${chosenCand.periodsOnDay} periods today`
+                                          : isOr
+                                          ? `ଆଜି ${chosenCand.periodsOnDay} ପିରିୟଡ୍`
+                                          : `${chosenCand.periodsOnDay} periods today`}
+                                      </p>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 w-full">
+                                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                                    {isOr ? 'ଏହି ପିରିୟଡରେ ଖାଲି ଶିକ୍ଷକ ନାହାନ୍ତି' : 'No free teacher available'}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Desktop Zero-Scroll Table (<=12 slots) or Multi-Column Grid (>12 slots) */}
+                      {draftAdjustments.length <= 12 ? (
+                        <div className="hidden md:block flex-1 min-h-0 overflow-hidden rounded-xl border border-slate-200">
+                          <table className="w-full text-left border-collapse table-fixed">
+                            <thead>
+                              <tr className="bg-slate-100 border-b border-slate-200 text-[11px] font-extrabold uppercase tracking-wide text-slate-700">
+                                <th className="py-1.5 px-2 w-[62px]">{isOr ? 'ପିରି.' : 'Period'}</th>
+                                <th className="py-1.5 px-2 w-[90px]">{isOr ? 'ଶ୍ରେଣୀ' : 'Class'}</th>
+                                <th className="py-1.5 px-2 w-[17%]">{isOr ? 'ବିଷୟ' : 'Subject'}</th>
+                                <th className="py-1.5 px-2 w-[23%]">{isOr ? 'ଅନୁପସ୍ଥିତ ଶିକ୍ଷକ' : 'Absent Teacher'}</th>
+                                <th className="py-1.5 px-2">{isOr ? 'ବିକଳ୍ପ ଶିକ୍ଷକ (Substitute)' : 'Substitute Teacher'}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 text-xs">
+                              {draftAdjustments.map((adj) => {
+                                const chosenCand = adj.candidates.find(
+                                  (c) => c.teacherId === adj.assignedSubstituteId
+                                );
+                                return (
+                                  <tr key={adj.slotKey} className="bg-white hover:bg-slate-50/70">
+                                    <td className="py-1 px-2 font-mono-tabular font-extrabold text-slate-900 whitespace-nowrap">
+                                      P{adj.periodIndex + 1}
+                                    </td>
+                                    <td className="py-1 px-2 font-bold text-slate-900">
+                                      {adj.className}
+                                    </td>
+                                    <td className="py-1 px-2 text-slate-700 font-medium break-words">
+                                      {adj.subject}
+                                    </td>
+                                    <td className="py-1 px-2 text-rose-800 font-semibold break-words">
+                                      {adj.absentTeacherName}
+                                    </td>
+                                    <td className="py-1 px-2">
+                                      {adj.candidates.length > 0 ? (
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <select
+                                            value={adj.assignedSubstituteId ?? ''}
+                                            onChange={(e) =>
+                                              setDraftOverrides((prev) => ({
+                                                ...prev,
+                                                [adj.slotKey]: e.target.value || null,
+                                              }))
+                                            }
+                                            className="flex-1 min-w-0 h-7 rounded-md border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                                          >
+                                            {adj.candidates.map((cand) => (
+                                              <option key={cand.teacherId} value={cand.teacherId}>
+                                                {cand.teacherName} ({cand.subject}) · {cand.periodsOnDay}
+                                                {isOr ? 'ପିରି.' : 'p'}
+                                                {cand.teachesSameClass ? ' ★' : ''}
+                                              </option>
+                                            ))}
+                                          </select>
+                                          {chosenCand && (
+                                            <span className="hidden lg:inline-flex items-center text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 whitespace-nowrap shrink-0">
+                                              {chosenCand.teachesSameClass
+                                                ? isOr
+                                                  ? 'ସମାନ ଶ୍ରେଣୀ'
+                                                  : 'Same Class'
+                                                : `${chosenCand.periodsOnDay} ${isOr ? 'ପିରି.' : 'pds'}`}
+                                            </span>
+                                          )}
+                                        </div>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800">
+                                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                          {isOr ? 'ଖାଲି ଶିକ୍ଷକ ନାହାନ୍ତି' : 'No free teacher'}
+                                        </span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <div
+                          className={`hidden md:grid flex-1 min-h-0 overflow-hidden gap-1.5 content-start ${
+                            draftAdjustments.length > 27
+                              ? 'grid-cols-3 xl:grid-cols-4'
+                              : draftAdjustments.length > 18
+                              ? 'grid-cols-2 xl:grid-cols-3'
+                              : 'grid-cols-2'
+                          }`}
+                        >
+                          {draftAdjustments.map((adj) => (
+                            <div
+                              key={adj.slotKey}
+                              className="rounded-lg border border-slate-200 bg-slate-50/70 px-2 py-1.5 flex flex-col gap-1 min-w-0"
+                            >
+                              <div className="flex items-center justify-between gap-1.5 text-[11px] leading-tight min-w-0">
+                                <div className="flex items-center gap-1 min-w-0">
+                                  <span className="font-mono-tabular font-extrabold text-white bg-slate-900 px-1 py-0.5 rounded text-[10px] leading-none shrink-0">
+                                    P{adj.periodIndex + 1}
+                                  </span>
+                                  <span className="font-extrabold text-slate-900 whitespace-nowrap">
+                                    {adj.className}
+                                  </span>
+                                  <span className="text-slate-500 truncate">· {adj.subject}</span>
+                                </div>
+                                <span className="font-semibold text-rose-800 truncate max-w-[45%] shrink-0">
+                                  {adj.absentTeacherName}
+                                </span>
+                              </div>
+                              {adj.candidates.length > 0 ? (
                                 <select
                                   value={adj.assignedSubstituteId ?? ''}
                                   onChange={(e) =>
-                                    setManualOverrides((prev) => ({
+                                    setDraftOverrides((prev) => ({
                                       ...prev,
                                       [adj.slotKey]: e.target.value || null,
                                     }))
                                   }
-                                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 min-h-[40px]"
+                                  className="w-full h-7 rounded border border-slate-300 bg-white px-1.5 text-[11px] font-semibold text-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
                                 >
                                   {adj.candidates.map((cand) => (
                                     <option key={cand.teacherId} value={cand.teacherId}>
-                                      {cand.teacherName} ({cand.subject}) — {cand.periodsOnDay}{' '}
-                                      {isOr ? 'ପିରିୟଡ୍' : 'pds'}
-                                      {cand.teachesSameClass
-                                        ? isOr
-                                          ? ' ★ ସମାନ ଶ୍ରେଣୀ'
-                                          : ' ★ Same Class'
-                                        : ''}
+                                      {cand.teacherName} ({cand.periodsOnDay}p
+                                      {cand.teachesSameClass ? ' ★' : ''})
                                     </option>
                                   ))}
                                 </select>
-                                {chosenCand && (
-                                  <p className="text-xs text-emerald-800 font-medium">
-                                    {chosenCand.teachesSameClass
-                                      ? isOr
-                                        ? `ସମାନ ଶ୍ରେଣୀ ଶିକ୍ଷକ · ଆଜି ${chosenCand.periodsOnDay} ପିରିୟଡ୍`
-                                        : `Teaches ${adj.className} · ${chosenCand.periodsOnDay} periods today`
-                                      : isOr
-                                      ? `ଖାଲି ଶିକ୍ଷକ · ଆଜି ${chosenCand.periodsOnDay} ପିରିୟଡ୍`
-                                      : `Lowest daily load · ${chosenCand.periodsOnDay} periods today`}
-                                  </p>
-                                )}
-                              </>
-                            ) : (
-                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800">
-                                <AlertTriangle className="w-4 h-4 shrink-0" />
-                                {isOr
-                                  ? 'ଏହି ପିରିୟଡରେ କୌଣସି ଖାଲି ଶିକ୍ଷକ ନାହାନ୍ତି'
-                                  : 'No free teacher available in this period'}
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 h-7">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  {isOr ? 'ଖାଲି ଶିକ୍ଷକ ନାହାନ୍ତି' : 'No free teacher'}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* Pinned Compact Modal Footer */}
+                <footer className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-t border-slate-200 bg-slate-50 shrink-0">
+                  <div className="flex items-center gap-1.5">
+                    {draftAdjustments.length > 0 && (
+                      <>
+                        <ReadAloudButton text={adjustmentSpeechSummary} lang={lang} />
+                        <button
+                          type="button"
+                          disabled={adjustmentSlipBusy !== null}
+                          onClick={async () => {
+                            setAdjustmentSlipError(null);
+                            setAdjustmentSlipBusy('share');
+                            try {
+                              await shareAdjustmentSlipPdfOnWhatsApp({
+                                schoolName: config.schoolName,
+                                day: adjustmentDay,
+                                absentTeachers: absentTeachersList,
+                                adjustments: draftAdjustments,
+                                teachers: config.teachers,
+                                lang,
+                              });
+                            } catch (err) {
+                              setAdjustmentSlipError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Failed to share Adjustment Slip PDF.'
+                              );
+                            } finally {
+                              setAdjustmentSlipBusy(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 whitespace-nowrap cursor-pointer h-8"
+                        >
+                          {adjustmentSlipBusy === 'share' ? (
+                            <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                          ) : (
+                            <Share2 className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span className="hidden sm:inline">
+                            {isOr ? 'WhatsApp PDF' : 'Share PDF'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={adjustmentSlipBusy !== null}
+                          onClick={async () => {
+                            setAdjustmentSlipError(null);
+                            setAdjustmentSlipBusy('download');
+                            try {
+                              await downloadAdjustmentSlipPdf({
+                                schoolName: config.schoolName,
+                                day: adjustmentDay,
+                                absentTeachers: absentTeachersList,
+                                adjustments: draftAdjustments,
+                                teachers: config.teachers,
+                                lang,
+                              });
+                            } catch (err) {
+                              setAdjustmentSlipError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Failed to generate Adjustment Slip PDF.'
+                              );
+                            } finally {
+                              setAdjustmentSlipBusy(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap cursor-pointer h-8"
+                        >
+                          {adjustmentSlipBusy === 'download' ? (
+                            <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span className="hidden sm:inline">
+                            {isOr ? 'PDF' : 'Download PDF'}
+                          </span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 ml-auto">
+                    <button
+                      type="button"
+                      onClick={handleCancelSubstitutionModal}
+                      className="rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 px-3.5 py-1.5 text-xs sm:text-sm font-bold cursor-pointer h-9"
+                    >
+                      {isOr ? 'ବାତିଲ୍ କରନ୍ତୁ' : 'Cancel'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmSubstitutions}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-white px-4 py-1.5 text-xs sm:text-sm font-bold cursor-pointer h-9"
+                    >
+                      <Save className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {isOr ? 'ସେଭ୍ କରନ୍ତୁ' : 'Confirm / Save Substitutions'}
+                      </span>
+                    </button>
+                  </div>
+                </footer>
               </div>
-            )}
-          </section>
-          </div>
+            </div>
+          )}
         </div>
       )}
 

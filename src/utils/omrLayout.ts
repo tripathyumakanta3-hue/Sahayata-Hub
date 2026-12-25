@@ -5,7 +5,7 @@ export type OmrOptionLetter = (typeof OMR_OPTIONS)[number];
 export const OMR_ROLL_DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
 /**
- * Shared physical & fiducial-normalized geometry for Sahayata Hub A4 OMR Sheets (20–100 Questions)
+ * Shared physical & fiducial-normalized geometry for School Sahayak A4 OMR Sheets (20–100 Questions)
  * with configurable 2–5 digit Roll Number Bubbling Grids and Question Set Code (A–D) row.
  *
  * Every coordinate is defined in millimeters on a fixed 190mm × 270mm printable sheet:
@@ -79,6 +79,44 @@ export const OMR_PERIMETER_DOTS: readonly PerimeterDotSpec[] = [
   { slot: 'bm', kind: 'midpoint', xMm: OMR_SHEET_SPEC.markCenterXMidMm, yMm: OMR_SHEET_SPEC.markCenterYBottomMm, nx: 0.5, ny: 1 },
   { slot: 'bl', kind: 'corner', xMm: OMR_SHEET_SPEC.markCenterXLeftMm, yMm: OMR_SHEET_SPEC.markCenterYBottomMm, nx: 0, ny: 1 },
   { slot: 'lm', kind: 'midpoint', xMm: OMR_SHEET_SPEC.markCenterXLeftMm, yMm: OMR_SHEET_SPEC.markCenterYMidMm, nx: 0, ny: 0.5 },
+] as const;
+
+export interface FiducialPoint16Spec {
+  id: string;
+  kind: 'corner' | 'midpoint' | 'quarter';
+  xMm: number;
+  yMm: number;
+  radiusMm: number;
+  nx: number;
+  ny: number;
+}
+
+const Q_X_LEFT = OMR_SHEET_SPEC.markCenterXLeftMm + OMR_SHEET_SPEC.fiducialWidthMm * 0.25;
+const Q_X_RIGHT = OMR_SHEET_SPEC.markCenterXLeftMm + OMR_SHEET_SPEC.fiducialWidthMm * 0.75;
+const Q_Y_TOP = OMR_SHEET_SPEC.markCenterYTopMm + OMR_SHEET_SPEC.fiducialHeightMm * 0.25;
+const Q_Y_BOTTOM = OMR_SHEET_SPEC.markCenterYTopMm + OMR_SHEET_SPEC.fiducialHeightMm * 0.75;
+
+/**
+ * Silent 16-point perimeter fiducial grid:
+ * 4 corner registration squares + 12 perimeter alignment dots (quarter & midpoint on every edge).
+ */
+export const OMR_16_POINT_FIDUCIALS: readonly FiducialPoint16Spec[] = [
+  { id: 'c-tl', kind: 'corner', xMm: OMR_SHEET_SPEC.markCenterXLeftMm, yMm: OMR_SHEET_SPEC.markCenterYTopMm, radiusMm: 0, nx: 0, ny: 0 },
+  { id: 't-25', kind: 'quarter', xMm: Q_X_LEFT, yMm: OMR_SHEET_SPEC.markCenterYTopMm, radiusMm: 2.2, nx: 0.25, ny: 0 },
+  { id: 't-50', kind: 'midpoint', xMm: OMR_SHEET_SPEC.markCenterXMidMm, yMm: OMR_SHEET_SPEC.markCenterYTopMm, radiusMm: OMR_SHEET_SPEC.perimeterDotRadiusMm, nx: 0.5, ny: 0 },
+  { id: 't-75', kind: 'quarter', xMm: Q_X_RIGHT, yMm: OMR_SHEET_SPEC.markCenterYTopMm, radiusMm: 2.2, nx: 0.75, ny: 0 },
+  { id: 'c-tr', kind: 'corner', xMm: OMR_SHEET_SPEC.markCenterXRightMm, yMm: OMR_SHEET_SPEC.markCenterYTopMm, radiusMm: 0, nx: 1, ny: 0 },
+  { id: 'r-25', kind: 'quarter', xMm: OMR_SHEET_SPEC.markCenterXRightMm, yMm: Q_Y_TOP, radiusMm: 2.2, nx: 1, ny: 0.25 },
+  { id: 'r-50', kind: 'midpoint', xMm: OMR_SHEET_SPEC.markCenterXRightMm, yMm: OMR_SHEET_SPEC.markCenterYMidMm, radiusMm: OMR_SHEET_SPEC.perimeterDotRadiusMm, nx: 1, ny: 0.5 },
+  { id: 'r-75', kind: 'quarter', xMm: OMR_SHEET_SPEC.markCenterXRightMm, yMm: Q_Y_BOTTOM, radiusMm: 2.2, nx: 1, ny: 0.75 },
+  { id: 'c-br', kind: 'corner', xMm: OMR_SHEET_SPEC.markCenterXRightMm, yMm: OMR_SHEET_SPEC.markCenterYBottomMm, radiusMm: 0, nx: 1, ny: 1 },
+  { id: 'b-75', kind: 'quarter', xMm: Q_X_RIGHT, yMm: OMR_SHEET_SPEC.markCenterYBottomMm, radiusMm: 2.2, nx: 0.75, ny: 1 },
+  { id: 'b-50', kind: 'midpoint', xMm: OMR_SHEET_SPEC.markCenterXMidMm, yMm: OMR_SHEET_SPEC.markCenterYBottomMm, radiusMm: OMR_SHEET_SPEC.perimeterDotRadiusMm, nx: 0.5, ny: 1 },
+  { id: 'b-25', kind: 'quarter', xMm: Q_X_LEFT, yMm: OMR_SHEET_SPEC.markCenterYBottomMm, radiusMm: 2.2, nx: 0.25, ny: 1 },
+  { id: 'c-bl', kind: 'corner', xMm: OMR_SHEET_SPEC.markCenterXLeftMm, yMm: OMR_SHEET_SPEC.markCenterYBottomMm, radiusMm: 0, nx: 0, ny: 1 },
+  { id: 'l-75', kind: 'quarter', xMm: OMR_SHEET_SPEC.markCenterXLeftMm, yMm: Q_Y_BOTTOM, radiusMm: 2.2, nx: 0, ny: 0.75 },
+  { id: 'l-50', kind: 'midpoint', xMm: OMR_SHEET_SPEC.markCenterXLeftMm, yMm: OMR_SHEET_SPEC.markCenterYMidMm, radiusMm: OMR_SHEET_SPEC.perimeterDotRadiusMm, nx: 0, ny: 0.5 },
+  { id: 'l-25', kind: 'quarter', xMm: OMR_SHEET_SPEC.markCenterXLeftMm, yMm: Q_Y_TOP, radiusMm: 2.2, nx: 0, ny: 0.25 },
 ] as const;
 
 export interface CanonicalBubbleSpec {
@@ -347,9 +385,10 @@ export function getCanonicalOmrLayout(
   questionCount: number,
   rollDigits: RollDigitCount = 3
 ): CanonicalOmrLayout {
-  const totalQuestions = Math.max(10, Math.min(100, Math.round(questionCount)));
+  const totalQuestions = Math.max(1, Math.min(200, Math.round(questionCount || 20)));
   const safeRollDigits = normalizeRollDigitCount(rollDigits);
-  const numCols = totalQuestions <= 40 ? 2 : totalQuestions <= 60 ? 3 : 4;
+  const numCols =
+    totalQuestions <= 40 ? 2 : totalQuestions <= 60 ? 3 : totalQuestions <= 100 ? 4 : 5;
   const rowsPerCol = Math.ceil(totalQuestions / numCols);
 
   const {
@@ -484,6 +523,7 @@ export function renderSyntheticOmrSheetDataUrl(
     classSectionLabel?: string;
     examDate?: string;
     questionSetCode?: OmrSetCode | null;
+    enabledSetCodes?: OmrSetCode[];
   }
 ): string {
   const simulateCameraSkew = options?.simulateCameraSkew ?? true;
@@ -505,7 +545,7 @@ export function renderSyntheticOmrSheetDataUrl(
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, sheetW, sheetH);
 
-  // 8-Point Perimeter Registration Marks: 4 Corner Anchors (10mm) + 4 Edge Midpoint Dots (7.2mm dia)
+  // Silent 16-Point Perimeter Registration Grid (4 corner anchors + 12 edge alignment dots)
   ctx.fillStyle = '#000000';
   const markPx = OMR_SHEET_SPEC.markSizeMm * pxPerMm;
   const offsetPx = OMR_SHEET_SPEC.markOffsetMm * pxPerMm;
@@ -514,11 +554,10 @@ export function renderSyntheticOmrSheetDataUrl(
   ctx.fillRect(offsetPx, sheetH - offsetPx - markPx, markPx, markPx); // BL
   ctx.fillRect(sheetW - offsetPx - markPx, sheetH - offsetPx - markPx, markPx, markPx); // BR
 
-  const dotRadiusPx = OMR_SHEET_SPEC.perimeterDotRadiusMm * pxPerMm;
-  for (const dot of OMR_PERIMETER_DOTS) {
-    if (dot.kind !== 'midpoint') continue;
+  for (const dot of OMR_16_POINT_FIDUCIALS) {
+    if (dot.kind === 'corner') continue;
     ctx.beginPath();
-    ctx.arc(dot.xMm * pxPerMm, dot.yMm * pxPerMm, dotRadiusPx, 0, Math.PI * 2);
+    ctx.arc(dot.xMm * pxPerMm, dot.yMm * pxPerMm, dot.radiusMm * pxPerMm, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -531,7 +570,7 @@ export function renderSyntheticOmrSheetDataUrl(
   ctx.font = '600 12px sans-serif';
   ctx.fillStyle = '#475569';
   ctx.fillText(
-    `SAHAYATA HUB · ${layout.totalQuestions}Q OMR · ${rollDigits}-DIGIT ROLL${
+    `SAHAYATA SMART SCHOOL · ${layout.totalQuestions}Q OMR · ${rollDigits}-DIGIT ROLL${
       options?.examDate ? ` · ${options.examDate}` : ''
     }`,
     16 * pxPerMm,
@@ -577,57 +616,68 @@ export function renderSyntheticOmrSheetDataUrl(
     ctx.fillText(options.examDate, 86 * pxPerMm, 57.5 * pxPerMm);
   }
 
-  // Question Set Code (A / B / C / D) Fiducial-Locked Bubble Row (y: 63.5..75.0mm)
-  const sc = layout.setCodeGrid;
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(sc.leftMm * pxPerMm, sc.topMm * pxPerMm, sc.widthMm * pxPerMm, sc.heightMm * pxPerMm);
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 1.6;
-  ctx.strokeRect(sc.leftMm * pxPerMm, sc.topMm * pxPerMm, sc.widthMm * pxPerMm, sc.heightMm * pxPerMm);
+  // Question Set Code Bubble Row — conditional rendering:
+  // When no set code option (A–D) is selected, render completely blank white space.
+  // When specific set codes are selected, render only those codes.
+  const activeSetCodes: OmrSetCode[] = Array.isArray(options?.enabledSetCodes)
+    ? options.enabledSetCodes
+    : options?.questionSetCode
+    ? [options.questionSetCode]
+    : [];
 
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(sc.leftMm * pxPerMm, sc.topMm * pxPerMm, sc.labelWidthMm * pxPerMm, sc.heightMm * pxPerMm);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 12px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(
-    'QUESTION SET',
-    (sc.leftMm + sc.labelWidthMm / 2) * pxPerMm,
-    (sc.topMm + 5.1) * pxPerMm
-  );
-  ctx.font = '600 10px monospace';
-  ctx.fillStyle = '#cbd5e1';
-  ctx.fillText(
-    'DARKEN ONE',
-    (sc.leftMm + sc.labelWidthMm / 2) * pxPerMm,
-    (sc.topMm + 9.2) * pxPerMm
-  );
+  if (activeSetCodes.length > 0) {
+    const sc = layout.setCodeGrid;
+    const filteredBubbles = sc.bubbles.filter((sb) => activeSetCodes.includes(sb.code));
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(sc.leftMm * pxPerMm, sc.topMm * pxPerMm, sc.widthMm * pxPerMm, sc.heightMm * pxPerMm);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(sc.leftMm * pxPerMm, sc.topMm * pxPerMm, sc.widthMm * pxPerMm, sc.heightMm * pxPerMm);
 
-  for (const sb of sc.bubbles) {
-    const cx = sb.xMm * pxPerMm;
-    const cy = sb.yMm * pxPerMm;
-    const r = sb.radiusMm * pxPerMm;
-    const isMarked = options?.questionSetCode === sb.code;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(sc.leftMm * pxPerMm, sc.topMm * pxPerMm, sc.labelWidthMm * pxPerMm, sc.heightMm * pxPerMm);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      'QUESTION SET',
+      (sc.leftMm + sc.labelWidthMm / 2) * pxPerMm,
+      (sc.topMm + 5.1) * pxPerMm
+    );
+    ctx.font = '600 10px monospace';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText(
+      filteredBubbles.length === 1 ? `SET ${filteredBubbles[0].code}` : 'DARKEN ONE',
+      (sc.leftMm + sc.labelWidthMm / 2) * pxPerMm,
+      (sc.topMm + 9.2) * pxPerMm
+    );
 
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    if (isMarked) {
-      ctx.fillStyle = '#0f172a';
-      ctx.fill();
-      ctx.strokeStyle = '#09090b';
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = '#ffffff';
-      ctx.fill();
-      ctx.strokeStyle = '#334155';
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
+    for (const sb of filteredBubbles) {
+      const cx = sb.xMm * pxPerMm;
+      const cy = sb.yMm * pxPerMm;
+      const r = sb.radiusMm * pxPerMm;
+      const isMarked = options?.questionSetCode === sb.code;
 
-      ctx.fillStyle = '#334155';
-      ctx.font = 'bold 14px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(sb.code, cx, cy + 5);
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      if (isMarked) {
+        ctx.fillStyle = '#0f172a';
+        ctx.fill();
+        ctx.strokeStyle = '#09090b';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+
+        ctx.fillStyle = '#334155';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(sb.code, cx, cy + 5);
+      }
     }
   }
 

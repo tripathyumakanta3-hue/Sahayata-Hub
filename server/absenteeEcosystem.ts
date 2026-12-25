@@ -121,7 +121,7 @@ function buildDefaultCirculars(): SchoolCircular[] {
     {
       id: 'circ-starter-1',
       title: 'Daily Smart Gate Attendance & 10:30 AM Parent Check-In Policy',
-      body: 'Students must scan in at the Smart Gate before 10:25 AM. At 10:30 AM, parents of any student who has not scanned in will receive a secure no-login link via SMS and the Sahayata Hub Parent Portal to share the absence reason.',
+      body: 'Students must scan in at the Smart Gate before 10:25 AM. At 10:30 AM, parents of any student who has not scanned in will receive a secure no-login link via SMS and the School Sahayak Parent Portal to share the absence reason.',
       category: 'General',
       targetAudience: 'All Classes',
       priority: 'Normal',
@@ -229,7 +229,7 @@ export function registerAbsenteeEcosystemRoutes(app: Express): void {
           ? body.dateIso
           : getTodayIsoServer();
       const schoolName =
-        sanitizeText(body.schoolName, 120) || 'Government High School (Sahayata Hub)';
+        sanitizeText(body.schoolName, 120) || 'School Sahayak';
       const triggeredBy =
         body.triggeredBy === 'auto_1030_am' ? 'auto_1030_am' : 'manual_1030_demo';
 
@@ -468,7 +468,7 @@ export function registerAbsenteeEcosystemRoutes(app: Express): void {
 
       // Call server-side Gemini (gemini-4-hydrogen -> gemini-3.5-flash-lite) for AI-driven routing
       const prompt =
-        `You are the intelligent backend routing engine for Sahayata Hub (a rural Indian / Odisha School & Parent ecosystem).\n` +
+        `You are the intelligent backend routing engine for School Sahayak (a rural Indian / Odisha School & Parent ecosystem).\n` +
         `Student ID: "${record.studentId}"\n` +
         `Student Name: "${record.studentName}"\n` +
         `Class: "${record.className}"\n` +

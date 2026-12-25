@@ -21,7 +21,6 @@ import type { Language } from '../../types';
 interface VirtualLabsAndGamesProps {
   lang: Language;
   completedLevels: number[];
-  demoUnlockedAll: boolean;
   formulaSprintBest: number;
   mirrorLevelsCleared: number;
   onFormulaBestScore: (score: number) => void;
@@ -1148,7 +1147,6 @@ function MirrorRayMiniGame({
 export function JoyfulVirtualLabsAndGames({
   lang,
   completedLevels,
-  demoUnlockedAll,
   formulaSprintBest,
   mirrorLevelsCleared,
   onFormulaBestScore,
@@ -1208,7 +1206,7 @@ export function JoyfulVirtualLabsAndGames({
   ];
 
   const isUnlocked = (reqLevel: number) =>
-    demoUnlockedAll || completedLevels.includes(reqLevel);
+    completedLevels.includes(reqLevel);
 
   const selectedMeta = items.find((i) => i.id === activeExp) ?? items[0];
   const unlockedSelected = isUnlocked(selectedMeta.reqLevel);

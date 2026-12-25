@@ -58,6 +58,16 @@ export async function queryMicrophonePermissionState(): Promise<
   return 'unknown';
 }
 
+export const LOW_BITRATE_AUDIO_BPS = 16_000;
+
+export function isEmbeddedInIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 export function pickSupportedAudioMimeType(): string {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
     return '';
@@ -70,6 +80,35 @@ export function pickSupportedAudioMimeType(): string {
     'audio/ogg',
   ];
   return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+}
+
+/**
+ * Creates a compressed low-bitrate MediaRecorder (audio/webm;codecs=opus @ 16000 bps)
+ * for instant uploads on rural/mobile connections, with safe fallbacks for Safari & Android WebViews.
+ */
+export function createCompressedAudioRecorder(
+  stream: MediaStream,
+  preferredMime = pickSupportedAudioMimeType()
+): MediaRecorder {
+  if (preferredMime) {
+    try {
+      return new MediaRecorder(stream, {
+        mimeType: preferredMime,
+        audioBitsPerSecond: LOW_BITRATE_AUDIO_BPS,
+      });
+    } catch {
+      try {
+        return new MediaRecorder(stream, { mimeType: preferredMime });
+      } catch {
+        // Fall through to default constructor
+      }
+    }
+  }
+  try {
+    return new MediaRecorder(stream, { audioBitsPerSecond: LOW_BITRATE_AUDIO_BPS });
+  } catch {
+    return new MediaRecorder(stream);
+  }
 }
 
 export function audioBlobToBase64DataUrl(blob: Blob): Promise<string> {
@@ -236,9 +275,7 @@ export class MediaRecorderGeminiRecognizer {
       this.chunks = [];
 
       const mimeType = pickSupportedAudioMimeType();
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+      const recorder = createCompressedAudioRecorder(stream, mimeType);
       this.recorder = recorder;
 
       recorder.onerror = (ev) => {

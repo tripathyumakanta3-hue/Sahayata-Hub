@@ -2,15 +2,28 @@ import type { OmrClassSection, OmrExam, OmrSetCode } from '../types';
 import { clampRollDigits, formatClassSectionLabel } from './omrRosterStore';
 
 const STORAGE_KEY_EXAMS = 'sahayata_hub_omr_exams_v1';
+const STORAGE_KEY_ACTIVE_EXAM = 'sahayata_hub_omr_active_exam_id_v1';
 
 export const OMR_SET_CODES: readonly OmrSetCode[] = ['A', 'B', 'C', 'D'] as const;
 
-export const OMR_QUESTION_PRESETS = [20, 25, 30, 40, 50, 60, 75, 80, 100] as const;
+export const OMR_QUESTION_PRESETS = [10, 20, 25, 30, 40, 50, 60, 75, 80, 100] as const;
 
 export function clampExamQuestionCount(value: number | string | undefined | null): number {
   const n = Math.round(Number(value));
   if (!Number.isFinite(n)) return 20;
-  return Math.max(20, Math.min(100, n));
+  return Math.max(1, Math.min(100, n));
+}
+
+export function clampMarksPerQuestion(value: number | string | undefined | null): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  return Math.round(Math.max(0.25, Math.min(10, n)) * 100) / 100;
+}
+
+export function clampNegativeMarks(value: number | string | undefined | null): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.round(Math.max(0, Math.min(5, n)) * 100) / 100;
 }
 
 export function normalizeSetCode(raw: unknown, fallback: OmrSetCode = 'A'): OmrSetCode {
@@ -19,6 +32,23 @@ export function normalizeSetCode(raw: unknown, fallback: OmrSetCode = 'A'): OmrS
     return str;
   }
   return fallback;
+}
+
+export function sanitizeEnabledSetCodes(
+  raw: unknown,
+  fallbackUseSetCodes?: boolean
+): OmrSetCode[] {
+  if (Array.isArray(raw)) {
+    const picked = new Set<OmrSetCode>();
+    for (const item of raw) {
+      const code = String(item ?? '').trim().toUpperCase();
+      if (code === 'A' || code === 'B' || code === 'C' || code === 'D') {
+        picked.add(code);
+      }
+    }
+    return OMR_SET_CODES.filter((c) => picked.has(c));
+  }
+  return fallbackUseSetCodes ? [...OMR_SET_CODES] : [];
 }
 
 export function getTodayIsoDate(): string {
@@ -39,7 +69,38 @@ export function normalizeExamDate(raw: unknown): string {
 
 export function parseAnswerKeyToMap(rawKey: string, maxQ = 100): Map<number, string> {
   const map = new Map<number, string>();
-  const matches = (rawKey || '').toUpperCase().matchAll(/(\d+)\s*[:=\-.\s]\s*([A-E])/g);
+  const trimmed = (rawKey || '').trim();
+  if (!trimmed) return map;
+
+  // Support JSON object/array answer keys cleanly (e.g. {"1":"A",...,"50":"D"})
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) {
+        parsed.forEach((val, idx) => {
+          const opt = String(val ?? '').trim().toUpperCase();
+          const q = idx + 1;
+          if (q >= 1 && q <= maxQ && /^[A-E]$/.test(opt)) {
+            map.set(q, opt);
+          }
+        });
+        if (map.size > 0) return map;
+      } else if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          const q = Number(k.replace(/^\D+/, ''));
+          const opt = String(v ?? '').trim().toUpperCase();
+          if (Number.isInteger(q) && q >= 1 && q <= maxQ && /^[A-E]$/.test(opt)) {
+            map.set(q, opt);
+          }
+        }
+        if (map.size > 0) return map;
+      }
+    } catch {
+      // Fall through to regex parser
+    }
+  }
+
+  const matches = trimmed.toUpperCase().matchAll(/(\d+)\s*[:=\-.\s]\s*([A-E])/g);
   for (const m of matches) {
     const q = Number(m[1]);
     const opt = m[2];
@@ -48,6 +109,15 @@ export function parseAnswerKeyToMap(rawKey: string, maxQ = 100): Map<number, str
     }
   }
   return map;
+}
+
+export function inferAnswerKeyTotalQuestions(map: ReadonlyMap<number, string>): number {
+  if (map.size === 0) return 0;
+  let maxKey = 0;
+  for (const q of map.keys()) {
+    if (q > maxKey) maxKey = q;
+  }
+  return Math.max(map.size, maxKey);
 }
 
 export function serializeAnswerKeyMap(map: Map<number, string>): string {
@@ -81,66 +151,14 @@ export function sanitizeAnswerKeys(raw: unknown): Record<OmrSetCode, string> {
   const obj = raw as Record<string, unknown>;
   for (const code of OMR_SET_CODES) {
     if (typeof obj[code] === 'string') {
-      base[code] = obj[code].trim().slice(0, 1200);
+      base[code] = obj[code].trim().slice(0, 2400);
     }
   }
   return base;
 }
 
-export function buildDefaultExams(rosters: OmrClassSection[]): OmrExam[] {
-  const now = new Date().toISOString();
-  const today = getTodayIsoDate();
-  const firstClass = rosters[0];
-  const secondClass = rosters[1] || rosters[0];
-
-  const firstClassId = firstClass?.id || '';
-  const firstClassLabel = firstClass ? formatClassSectionLabel(firstClass) : 'Class 10 - Sec A';
-  const firstRollDigits = firstClass ? clampRollDigits(firstClass.rollDigits) : 2;
-
-  const secondClassId = secondClass?.id || firstClassId;
-  const secondClassLabel = secondClass ? formatClassSectionLabel(secondClass) : firstClassLabel;
-  const secondRollDigits = secondClass ? clampRollDigits(secondClass.rollDigits) : 3;
-
-  return [
-    {
-      id: 'exam-unit-test-1',
-      name: 'Unit Test 1 — Science',
-      examDate: today,
-      classSectionId: firstClassId,
-      classSectionLabel: firstClassLabel,
-      questionCount: 20,
-      rollDigits: firstRollDigits,
-      activeSetCode: 'A',
-      answerKeys: {
-        A: generateSampleKeyForSet(20, 'A'),
-        B: generateSampleKeyForSet(20, 'B'),
-        C: generateSampleKeyForSet(20, 'C'),
-        D: generateSampleKeyForSet(20, 'D'),
-      },
-      examGraceQuestions: [],
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: 'exam-half-yearly-50q',
-      name: 'Half-Yearly Assessment',
-      examDate: today,
-      classSectionId: secondClassId,
-      classSectionLabel: secondClassLabel,
-      questionCount: 50,
-      rollDigits: secondRollDigits,
-      activeSetCode: 'A',
-      answerKeys: {
-        A: generateSampleKeyForSet(50, 'A'),
-        B: generateSampleKeyForSet(50, 'B'),
-        C: '',
-        D: '',
-      },
-      examGraceQuestions: [],
-      createdAt: now,
-      updatedAt: now,
-    },
-  ];
+export function buildDefaultExams(_rosters: OmrClassSection[]): OmrExam[] {
+  return [];
 }
 
 export function sanitizeExamList(raw: unknown): OmrExam[] {
@@ -156,17 +174,34 @@ export function sanitizeExamList(raw: unknown): OmrExam[] {
           .filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= questionCount)
           .slice(0, 100)
       : [];
+    const subject = typeof obj.subject === 'string' ? obj.subject.trim().slice(0, 80) : undefined;
+    const section = typeof obj.section === 'string' ? obj.section.trim().slice(0, 40) : undefined;
+    const enabledSetCodes = sanitizeEnabledSetCodes(obj.enabledSetCodes, obj.useSetCodes === true);
+    const useSetCodes = enabledSetCodes.length > 0;
     valid.push({
       id: String(obj.id),
       name: String(obj.name).trim().slice(0, 120),
+      ...(subject ? { subject } : {}),
+      ...(section ? { section } : {}),
       examDate: normalizeExamDate(obj.examDate),
       classSectionId: String(obj.classSectionId ?? '').trim(),
       classSectionLabel: String(obj.classSectionLabel ?? '').trim().slice(0, 80),
       questionCount,
+      marksPerQuestion: clampMarksPerQuestion(obj.marksPerQuestion),
+      negativeMarks: clampNegativeMarks(obj.negativeMarks),
       rollDigits: clampRollDigits(obj.rollDigits),
-      activeSetCode: normalizeSetCode(obj.activeSetCode, 'A'),
+      useSetCodes,
+      enabledSetCodes,
+      activeSetCode: normalizeSetCode(obj.activeSetCode, enabledSetCodes[0] || 'A'),
       answerKeys: sanitizeAnswerKeys(obj.answerKeys),
       examGraceQuestions: grace,
+      ...(Array.isArray(obj.savedKeySets)
+        ? { savedKeySets: sanitizeEnabledSetCodes(obj.savedKeySets, false) }
+        : {}),
+      ...(typeof obj.isLocked === 'boolean' ? { isLocked: obj.isLocked } : {}),
+      ...(typeof obj.savedAt === 'string' && obj.savedAt.length >= 10
+        ? { savedAt: obj.savedAt.slice(0, 40) }
+        : {}),
       createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date().toISOString(),
       updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : new Date().toISOString(),
     });
@@ -174,19 +209,17 @@ export function sanitizeExamList(raw: unknown): OmrExam[] {
   return valid;
 }
 
-export function loadLocalOmrExams(rosters: OmrClassSection[]): OmrExam[] {
+export function loadLocalOmrExams(_rosters: OmrClassSection[]): OmrExam[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_EXAMS);
     if (raw) {
       const parsed = sanitizeExamList(JSON.parse(raw));
-      if (parsed.length > 0) return parsed;
+      return parsed;
     }
   } catch {
     // Ignore storage read errors
   }
-  const seeded = buildDefaultExams(rosters);
-  saveLocalOmrExams(seeded);
-  return seeded;
+  return [];
 }
 
 export function saveLocalOmrExams(exams: OmrExam[]): void {
@@ -197,8 +230,28 @@ export function saveLocalOmrExams(exams: OmrExam[]): void {
   }
 }
 
+export function loadLocalActiveExamId(): string {
+  try {
+    return localStorage.getItem(STORAGE_KEY_ACTIVE_EXAM) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveLocalActiveExamId(examId: string): void {
+  try {
+    if (examId) {
+      localStorage.setItem(STORAGE_KEY_ACTIVE_EXAM, examId);
+    } else {
+      localStorage.removeItem(STORAGE_KEY_ACTIVE_EXAM);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function countConfiguredSets(exam: OmrExam): number {
-  return OMR_SET_CODES.filter((code) => parseAnswerKeyToMap(exam.answerKeys[code], exam.questionCount).size > 0).length;
+  return OMR_SET_CODES.filter((code) => parseAnswerKeyToMap(exam.answerKeys[code], 100).size > 0).length;
 }
 
 /**
@@ -215,7 +268,7 @@ export function resolveAnswerKeyForSet(
   usedDetectedSet: boolean;
   fellBackFromSet: OmrSetCode | null;
 } {
-  const maxQ = clampExamQuestionCount(exam.questionCount);
+  const maxQ = Math.max(100, clampExamQuestionCount(exam.questionCount));
 
   if (detectedSetCode) {
     const detectedStr = exam.answerKeys[detectedSetCode] || '';

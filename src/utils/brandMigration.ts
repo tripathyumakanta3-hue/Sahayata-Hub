@@ -23,7 +23,7 @@ const LEGACY_KEY_MAP: ReadonlyArray<readonly [string, string]> = [
 
 /**
  * One-time lossless migration from legacy pre-rebrand storage keys
- * into Sahayata Hub keys so users retain all saved schedules, MDM bills, and roles.
+ * into School Sahayak keys so users retain all saved schedules, MDM bills, and roles.
  */
 export function migrateLegacyStorageKeys(): void {
   if (typeof window === 'undefined' || !window.localStorage) return;

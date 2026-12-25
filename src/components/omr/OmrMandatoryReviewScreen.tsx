@@ -45,6 +45,9 @@ export interface PendingMandatoryReviewData {
   resolvedClassLabel?: string;
   rosterMatchStatus: OmrRosterMatchStatus;
   scanDurationMs: number;
+  detectedCount?: number;
+  missingQuestionNumbers?: number[];
+  incompleteScanWarning?: string | null;
 }
 
 export interface ApprovedMandatoryReviewPayload {
@@ -280,6 +283,20 @@ export function OmrMandatoryReviewScreen({
               : 'Full sheet confirmation required'}
           </span>
         </div>
+
+        {pending.incompleteScanWarning && (
+          <div className="rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-red-950">
+            <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-bold">
+                {isOr
+                  ? 'ଅସମ୍ପୂର୍ଣ୍ଣ OMR ସିଟ୍ ଚେତାବନୀ — ଦୟାକରି ପୁଣି ଫଟୋ ନିଅନ୍ତୁ'
+                  : 'Incomplete OMR Sheet Warning — Retake Recommended'}
+              </p>
+              <p>{pending.incompleteScanWarning}</p>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* TWO-COLUMN VERIFICATION WORKSPACE */}
@@ -321,12 +338,12 @@ export function OmrMandatoryReviewScreen({
             </button>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-950 overflow-auto max-h-[420px]">
+          <div className={`rounded-xl border border-slate-200 bg-slate-950 ${zoomed ? 'overflow-auto' : 'overflow-hidden'}`}>
             <img
               src={activeImageSrc}
               alt="Pre-processed OMR sheet for mandatory bubble verification"
               className={`block mx-auto transition-all ${
-                zoomed ? 'w-[170%] max-w-none' : 'w-full max-h-[416px] object-contain'
+                zoomed ? 'w-[170%] max-w-none' : 'w-full h-auto object-contain'
               }`}
             />
           </div>
@@ -418,7 +435,7 @@ export function OmrMandatoryReviewScreen({
                       : 'text-slate-700 hover:text-slate-950'
                   }`}
                 >
-                  {isOr ? 'ଚିହ୍ନିତ (<98%)' : 'Flagged (<98%)'} ({pending.flaggedQuestions.length})
+                  {isOr ? 'ଯାଞ୍ଚ ଆବଶ୍ୟକ' : 'Needs Review'} ({pending.flaggedQuestions.length})
                 </button>
               )}
               <button
@@ -448,8 +465,8 @@ export function OmrMandatoryReviewScreen({
             )}
           </div>
 
-          {/* Scrollable Bubble Verification Rows */}
-          <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+          {/* Bubble Verification Rows (Full natural height, no nested scrollbox) */}
+          <div className="space-y-2.5">
             {visibleQuestions.map((qNum) => {
               const selected = choices[qNum] ?? 'BLANK';
               const original = pending.originalChoices[qNum] ?? 'BLANK';
@@ -485,9 +502,13 @@ export function OmrMandatoryReviewScreen({
                       >
                         {isVerified
                           ? isOr
-                            ? '✓ ଶିକ୍ଷକ ନିଶ୍ଚିତ'
+                            ? '✓ ନିଶ୍ଚିତ'
                             : '✓ Verified'
-                          : `${conf.toFixed(1)}% ${isOr ? 'ନିଶ୍ଚିତତା' : 'certainty'}`}
+                          : isFlagged
+                          ? isOr
+                            ? 'ଯାଞ୍ଚ କରନ୍ତୁ'
+                            : 'Verify'
+                          : ''}
                       </span>
                       {selected !== original && (
                         <span className="text-[11px] text-slate-600">

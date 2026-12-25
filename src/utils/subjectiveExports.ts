@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx-js-style';
+import { broadcastEcosystemSync } from './schoolMasterSync';
 
 export type GradingStrictness = 'lenient' | 'balanced' | 'strict';
 export type DetectedScript = 'Odia' | 'Hindi' | 'English';
@@ -41,6 +42,7 @@ export interface StructuredEvaluatedStudentJson {
   max_marks: number;
   percentage: number;
   feedback_tier: FeedbackTier;
+  qualitative_feedback: string;
   question_breakdown: StructuredQuestionBreakdownJson[];
 }
 
@@ -68,6 +70,7 @@ export interface SubjectiveEvaluationRecord {
   rollNo: string;
   detectedScript?: DetectedScript;
   feedbackTier?: FeedbackTier;
+  qualitativeFeedback?: string;
   totalMarksAwarded: number;
   totalMaxMarks: number;
   percentage: number;
@@ -84,7 +87,7 @@ export interface SubjectiveEvaluationRecord {
 const STORAGE_SUBJECTIVE_KEY = 'sahayata_hub_subjective_evals_v1';
 const STORAGE_SCHOOL_NAME_KEY = 'sahayata_hub_subjective_school_name_v1';
 
-export const DEFAULT_SCHOOL_NAME = 'Ichhapur High School';
+export const DEFAULT_SCHOOL_NAME = 'School Sahayak';
 
 export function loadSavedSchoolName(): string {
   try {
@@ -122,6 +125,95 @@ export function computeFeedbackTier(pct: number): FeedbackTier {
   return 'Needs Improvement';
 }
 
+export function computeCbseQualitativeFeedback(pct: number): {
+  tier: FeedbackTier;
+  remark: string;
+} {
+  if (pct >= 90) {
+    return {
+      tier: 'Outstanding',
+      remark:
+        'Outstanding — Exemplary, board-compliant structured answer with accurate steps, terminology, and presentation.',
+    };
+  }
+  if (pct >= 75) {
+    return {
+      tier: 'Excellent',
+      remark:
+        'Excellent — Board-compliant structured answer demonstrating strong conceptual clarity and complete steps.',
+    };
+  }
+  if (pct >= 60) {
+    return {
+      tier: 'Good',
+      remark:
+        'Good — Well-attempted structured answer; refine key definitions, equations, and presentation for full marks.',
+    };
+  }
+  if (pct >= 40) {
+    return {
+      tier: 'Satisfactory',
+      remark:
+        'Satisfactory — Core concepts addressed; expand step-by-step explanations and highlight key board terms.',
+    };
+  }
+  return {
+    tier: 'Needs Improvement',
+    remark:
+      'Needs Improvement — Revisit core concepts, formulas, and board-compliant structured answer formatting.',
+  };
+}
+
+export interface RankedSubjectiveEvaluation {
+  record: SubjectiveEvaluationRecord;
+  rank: number;
+  feedbackTier: FeedbackTier;
+  qualitativeFeedback: string;
+}
+
+/**
+ * Sorts subjective evaluations in merit order (Total Marks desc, Percentage desc, Roll No asc)
+ * and assigns standard competition ranks (1, 1, 3) plus CBSE-style qualitative remarks.
+ */
+export function rankSubjectiveEvaluations(
+  records: SubjectiveEvaluationRecord[]
+): RankedSubjectiveEvaluation[] {
+  const sorted = [...records].sort((a, b) => {
+    if (b.totalMarksAwarded !== a.totalMarksAwarded) {
+      return b.totalMarksAwarded - a.totalMarksAwarded;
+    }
+    if (b.percentage !== a.percentage) {
+      return b.percentage - a.percentage;
+    }
+    return a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true });
+  });
+
+  let prevMarks: number | null = null;
+  let prevPct: number | null = null;
+  let currentRank = 0;
+
+  return sorted.map((record, idx) => {
+    const pct =
+      record.totalMaxMarks > 0
+        ? Math.round((record.totalMarksAwarded / record.totalMaxMarks) * 1000) / 10
+        : record.percentage;
+
+    if (prevMarks === null || record.totalMarksAwarded !== prevMarks || pct !== prevPct) {
+      currentRank = idx + 1;
+      prevMarks = record.totalMarksAwarded;
+      prevPct = pct;
+    }
+
+    const fb = computeCbseQualitativeFeedback(pct);
+    return {
+      record,
+      rank: currentRank,
+      feedbackTier: fb.tier,
+      qualitativeFeedback: fb.remark,
+    };
+  });
+}
+
 export function inferDetectedScript(record: Pick<SubjectiveEvaluationRecord, 'detectedScript' | 'overallSummary' | 'questions'>): DetectedScript {
   if (
     record.detectedScript === 'Odia' ||
@@ -149,6 +241,7 @@ export function recalculateEvaluationTotals(
     ) / 2;
   const percentage =
     totalMaxMarks > 0 ? Math.round((totalMarksAwarded / totalMaxMarks) * 1000) / 10 : 0;
+  const fb = computeCbseQualitativeFeedback(percentage);
 
   return {
     ...record,
@@ -156,7 +249,8 @@ export function recalculateEvaluationTotals(
     totalMaxMarks,
     percentage,
     grade: computeLetterGrade(percentage),
-    feedbackTier: computeFeedbackTier(percentage),
+    feedbackTier: fb.tier,
+    qualitativeFeedback: fb.remark,
   };
 }
 
@@ -172,17 +266,8 @@ export function buildMeritSortedBatchReport(params: {
   maxMarksOverride?: number;
   dateIso?: string;
 }): StructuredBatchReportJson {
-  const sorted = [...params.records].sort((a, b) => {
-    if (b.totalMarksAwarded !== a.totalMarksAwarded) {
-      return b.totalMarksAwarded - a.totalMarksAwarded;
-    }
-    if (b.percentage !== a.percentage) {
-      return b.percentage - a.percentage;
-    }
-    return a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true });
-  });
-
-  const first = sorted[0];
+  const ranked = rankSubjectiveEvaluations(params.records);
+  const first = ranked[0]?.record;
   const resolvedSchool =
     params.schoolName?.trim() || first?.schoolName?.trim() || DEFAULT_SCHOOL_NAME;
   const resolvedSubject = params.subject?.trim() || first?.subject?.trim() || 'Science';
@@ -195,24 +280,25 @@ export function buildMeritSortedBatchReport(params: {
       ? params.dateIso
       : new Date().toISOString().slice(0, 10);
 
-  const evaluated_students: StructuredEvaluatedStudentJson[] = sorted.map((rec, index) => {
-    const pct =
-      rec.totalMaxMarks > 0
-        ? Math.round((rec.totalMarksAwarded / rec.totalMaxMarks) * 1000) / 10
-        : rec.percentage;
-    const detectedScript = inferDetectedScript(rec);
-    const tier = computeFeedbackTier(pct);
+  const evaluated_students: StructuredEvaluatedStudentJson[] = ranked.map(
+    ({ record: rec, rank, feedbackTier, qualitativeFeedback }) => {
+      const pct =
+        rec.totalMaxMarks > 0
+          ? Math.round((rec.totalMarksAwarded / rec.totalMaxMarks) * 1000) / 10
+          : rec.percentage;
+      const detectedScript = inferDetectedScript(rec);
 
-    return {
-      rank: index + 1,
-      student_name: rec.studentName,
-      roll_no: rec.rollNo,
-      detected_script: detectedScript,
-      marks_obtained: rec.totalMarksAwarded,
-      max_marks: rec.totalMaxMarks,
-      percentage: pct,
-      feedback_tier: tier,
-      question_breakdown: rec.questions.map((q) => {
+      return {
+        rank,
+        student_name: rec.studentName,
+        roll_no: rec.rollNo,
+        detected_script: detectedScript,
+        marks_obtained: rec.totalMarksAwarded,
+        max_marks: rec.totalMaxMarks,
+        percentage: pct,
+        feedback_tier: feedbackTier,
+        qualitative_feedback: qualitativeFeedback,
+        question_breakdown: rec.questions.map((q) => {
         const mistakes =
           (q.mistakesHighlighted || '').trim() ||
           (q.missingPoints && q.missingPoints.length > 0
@@ -237,8 +323,9 @@ export function buildMeritSortedBatchReport(params: {
           how_to_get_full_marks: idealGuide,
         };
       }),
-    };
-  });
+      };
+    }
+  );
 
   return {
     exam_metadata: {
@@ -520,6 +607,7 @@ export function loadSavedSubjectiveEvaluations(): SubjectiveEvaluationRecord[] {
 export function saveSubjectiveEvaluations(records: SubjectiveEvaluationRecord[]): void {
   try {
     localStorage.setItem(STORAGE_SUBJECTIVE_KEY, JSON.stringify(records.slice(0, 60)));
+    broadcastEcosystemSync('subjective', { source: 'subjective-evaluator' });
   } catch {
     // Ignore storage quota overflow
   }
@@ -563,8 +651,15 @@ function triggerBlobDownload(blob: Blob, fileName: string): void {
 /**
  * Export a single student's question-by-question subjective evaluation to CSV.
  */
-export function exportSingleEvaluationCsv(record: SubjectiveEvaluationRecord): void {
+export function exportSingleEvaluationCsv(
+  record: SubjectiveEvaluationRecord,
+  rank?: number
+): void {
+  const fb = computeCbseQualitativeFeedback(record.percentage);
+  const rankDisplay = rank && rank > 0 ? rank : '-';
+
   const headers = [
+    'Rank',
     'Student Name',
     'Roll No',
     'Class',
@@ -576,6 +671,7 @@ export function exportSingleEvaluationCsv(record: SubjectiveEvaluationRecord): v
     'Marks Awarded',
     'Max Marks',
     'Status',
+    'CBSE Qualitative Feedback',
     'Student Response Summary',
     'Key Points Covered',
     'Missing Points',
@@ -583,6 +679,7 @@ export function exportSingleEvaluationCsv(record: SubjectiveEvaluationRecord): v
   ];
 
   const rows: Array<Array<string | number>> = record.questions.map((q) => [
+    rankDisplay,
     record.studentName,
     record.rollNo,
     record.className,
@@ -594,6 +691,7 @@ export function exportSingleEvaluationCsv(record: SubjectiveEvaluationRecord): v
     q.marksAwarded,
     q.maxMarks,
     q.status,
+    fb.remark,
     q.studentResponseSummary,
     q.keyPointsCovered.join('; '),
     q.missingPoints.join('; '),
@@ -601,6 +699,7 @@ export function exportSingleEvaluationCsv(record: SubjectiveEvaluationRecord): v
   ]);
 
   rows.push([
+    rankDisplay,
     record.studentName,
     record.rollNo,
     record.className,
@@ -611,7 +710,8 @@ export function exportSingleEvaluationCsv(record: SubjectiveEvaluationRecord): v
     '',
     record.totalMarksAwarded,
     record.totalMaxMarks,
-    record.grade,
+    fb.tier,
+    fb.remark,
     record.overallSummary,
     record.strengths.join('; '),
     '',
@@ -630,8 +730,13 @@ export function exportSingleEvaluationCsv(record: SubjectiveEvaluationRecord): v
 /**
  * Export a single student's detailed subjective evaluation to a styled multi-sheet Excel (.xlsx) workbook.
  */
-export function exportSingleEvaluationExcel(record: SubjectiveEvaluationRecord): void {
+export function exportSingleEvaluationExcel(
+  record: SubjectiveEvaluationRecord,
+  rank?: number
+): void {
   const wb = XLSX.utils.book_new();
+  const fb = computeCbseQualitativeFeedback(record.percentage);
+  const rankDisplay = rank && rank > 0 ? `#${rank}` : '-';
 
   const headerStyle = {
     font: { bold: true, color: { rgb: 'FFFFFF' }, sz: 11 },
@@ -674,12 +779,12 @@ export function exportSingleEvaluationExcel(record: SubjectiveEvaluationRecord):
 
   qRows.push([
     'TOTAL',
-    `Percentage: ${record.percentage}% | Grade: ${record.grade}`,
-    '',
+    `Rank: ${rankDisplay} | ${record.percentage}% | Grade: ${record.grade}`,
+    fb.tier,
     record.totalMarksAwarded,
     record.totalMaxMarks,
     record.grade,
-    sanitizeSpreadsheetText(record.overallSummary),
+    sanitizeSpreadsheetText(fb.remark),
     sanitizeSpreadsheetText(record.strengths.join('; ')),
     '',
     sanitizeSpreadsheetText(record.improvementPlan.join('; ')),
@@ -693,7 +798,7 @@ export function exportSingleEvaluationExcel(record: SubjectiveEvaluationRecord):
     { wch: 15 },
     { wch: 12 },
     { wch: 18 },
-    { wch: 32 },
+    { wch: 36 },
     { wch: 28 },
     { wch: 28 },
     { wch: 44 },
@@ -708,9 +813,10 @@ export function exportSingleEvaluationExcel(record: SubjectiveEvaluationRecord):
 
   XLSX.utils.book_append_sheet(wb, wsQuestions, 'Question Evaluation');
 
-  // Sheet 2: Student Summary & Action Plan
+  // Sheet 2: Student Summary & CBSE Qualitative Feedback
   const summaryRows = [
     ['Field', 'Details'],
+    ['Rank', rankDisplay],
     ['Student Name', sanitizeSpreadsheetText(record.studentName)],
     ['Roll Number', sanitizeSpreadsheetText(record.rollNo)],
     ['Class', sanitizeSpreadsheetText(record.className)],
@@ -720,13 +826,15 @@ export function exportSingleEvaluationExcel(record: SubjectiveEvaluationRecord):
     ['Total Marks', `${record.totalMarksAwarded} / ${record.totalMaxMarks}`],
     ['Percentage', `${record.percentage}%`],
     ['Grade', record.grade],
+    ['Feedback Tier', fb.tier],
+    ['CBSE Qualitative Feedback', sanitizeSpreadsheetText(fb.remark)],
     ['Overall Summary', sanitizeSpreadsheetText(record.overallSummary)],
     ['Key Strengths', sanitizeSpreadsheetText(record.strengths.join(' | '))],
     ['Improvement Plan', sanitizeSpreadsheetText(record.improvementPlan.join(' | '))],
   ];
 
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
-  wsSummary['!cols'] = [{ wch: 22 }, { wch: 68 }];
+  wsSummary['!cols'] = [{ wch: 26 }, { wch: 72 }];
   for (let c = 0; c < 2; c++) {
     const ref = XLSX.utils.encode_cell({ r: 0, c });
     if (wsSummary[ref]) wsSummary[ref].s = headerStyle;
@@ -740,51 +848,48 @@ export function exportSingleEvaluationExcel(record: SubjectiveEvaluationRecord):
 }
 
 /**
- * Export ALL evaluated students in the saved batch into one CSV register.
+ * Export ALL evaluated students in merit rank order into one live CSV register
+ * including Rank, Roll No, Student Name, Marks, Percentage, Grade, and CBSE Qualitative Feedback.
  */
 export function exportBatchEvaluationsCsv(records: SubjectiveEvaluationRecord[]): void {
   if (records.length === 0) return;
 
+  const ranked = rankSubjectiveEvaluations(records);
   const headers = [
-    'Student Name',
+    'Rank',
     'Roll No',
+    'Student Name',
     'Class',
     'Subject',
     'Exam Title',
-    'Question No',
-    'Topic',
-    'Marks Awarded',
+    'Marks Obtained',
     'Max Marks',
-    'Status',
-    'Detailed Feedback on Improvements',
-    'Student Total',
-    'Student Max',
     'Percentage (%)',
     'Grade',
+    'Feedback Tier',
+    'CBSE Qualitative Feedback',
+    'Overall Summary',
+    'Priority Improvements',
   ];
 
-  const rows: Array<Array<string | number>> = [];
-  for (const rec of records) {
-    for (const q of rec.questions) {
-      rows.push([
-        rec.studentName,
-        rec.rollNo,
-        rec.className,
-        rec.subject,
-        rec.examTitle,
-        q.questionNo,
-        q.questionTopic,
-        q.marksAwarded,
-        q.maxMarks,
-        q.status,
-        q.detailedFeedback,
-        rec.totalMarksAwarded,
-        rec.totalMaxMarks,
-        rec.percentage,
-        rec.grade,
-      ]);
-    }
-  }
+  const rows: Array<Array<string | number>> = ranked.map(
+    ({ record: rec, rank, feedbackTier, qualitativeFeedback }) => [
+      rank,
+      rec.rollNo,
+      rec.studentName,
+      rec.className,
+      rec.subject,
+      rec.examTitle,
+      rec.totalMarksAwarded,
+      rec.totalMaxMarks,
+      rec.percentage,
+      rec.grade,
+      feedbackTier,
+      qualitativeFeedback,
+      rec.overallSummary,
+      rec.improvementPlan.join('; '),
+    ]
+  );
 
   const csvContent =
     '\uFEFF' + [headers, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\n');
@@ -793,13 +898,14 @@ export function exportBatchEvaluationsCsv(records: SubjectiveEvaluationRecord[])
 }
 
 /**
- * Export ALL evaluated students into a styled 2-sheet Excel (.xlsx) workbook:
- * Sheet 1: Class Marks Register (one row per student + question columns + total/grade/feedback)
+ * Export ALL evaluated students in merit rank order into a styled 2-sheet Excel (.xlsx) workbook:
+ * Sheet 1: Class Marks Register (Rank, Roll No, Student Name, Marks, Percentage, Grade, CBSE Qualitative Feedback)
  * Sheet 2: Detailed Per-Question Feedback (every question across all students)
  */
 export function exportBatchEvaluationsExcel(records: SubjectiveEvaluationRecord[]): void {
   if (records.length === 0) return;
 
+  const ranked = rankSubjectiveEvaluations(records);
   const wb = XLSX.utils.book_new();
   const headerStyle = {
     font: { bold: true, color: { rgb: 'FFFFFF' }, sz: 11 },
@@ -807,22 +913,26 @@ export function exportBatchEvaluationsExcel(records: SubjectiveEvaluationRecord[
     alignment: { vertical: 'center', horizontal: 'left', wrapText: true },
   };
 
-  // Sheet 1: Class Marks Register
+  // Sheet 1: Class Marks Register (Merit-Ranked)
   const regHeaders = [
+    'Rank',
     'Roll No',
     'Student Name',
     'Class',
     'Subject',
     'Exam Title',
-    'Marks Awarded',
+    'Marks Obtained',
     'Max Marks',
     'Percentage (%)',
     'Grade',
+    'Feedback Tier',
+    'CBSE Qualitative Feedback',
     'Overall Summary',
     'Priority Improvements',
   ];
 
-  const regRows = records.map((rec) => [
+  const regRows = ranked.map(({ record: rec, rank, feedbackTier, qualitativeFeedback }) => [
+    rank,
     sanitizeSpreadsheetText(rec.rollNo),
     sanitizeSpreadsheetText(rec.studentName),
     sanitizeSpreadsheetText(rec.className),
@@ -832,21 +942,26 @@ export function exportBatchEvaluationsExcel(records: SubjectiveEvaluationRecord[
     rec.totalMaxMarks,
     rec.percentage,
     sanitizeSpreadsheetText(rec.grade),
+    sanitizeSpreadsheetText(feedbackTier),
+    sanitizeSpreadsheetText(qualitativeFeedback),
     sanitizeSpreadsheetText(rec.overallSummary),
     sanitizeSpreadsheetText(rec.improvementPlan.join('; ')),
   ]);
 
   const wsReg = XLSX.utils.aoa_to_sheet([regHeaders, ...regRows]);
   wsReg['!cols'] = [
+    { wch: 8 },
     { wch: 12 },
     { wch: 22 },
-    { wch: 12 },
+    { wch: 14 },
     { wch: 16 },
     { wch: 24 },
     { wch: 14 },
     { wch: 12 },
     { wch: 15 },
     { wch: 10 },
+    { wch: 18 },
+    { wch: 52 },
     { wch: 36 },
     { wch: 42 },
   ];
@@ -858,6 +973,7 @@ export function exportBatchEvaluationsExcel(records: SubjectiveEvaluationRecord[
 
   // Sheet 2: Detailed Question Feedback
   const detailHeaders = [
+    'Rank',
     'Roll No',
     'Student Name',
     'Exam Title',
@@ -866,15 +982,17 @@ export function exportBatchEvaluationsExcel(records: SubjectiveEvaluationRecord[
     'Marks Awarded',
     'Max Marks',
     'Status',
+    'CBSE Qualitative Feedback',
     'Key Points Covered',
     'Missing Points',
     'Detailed Improvement Feedback',
   ];
 
   const detailRows: Array<Array<string | number>> = [];
-  for (const rec of records) {
+  for (const { record: rec, rank, qualitativeFeedback } of ranked) {
     for (const q of rec.questions) {
       detailRows.push([
+        rank,
         sanitizeSpreadsheetText(rec.rollNo),
         sanitizeSpreadsheetText(rec.studentName),
         sanitizeSpreadsheetText(rec.examTitle),
@@ -883,6 +1001,7 @@ export function exportBatchEvaluationsExcel(records: SubjectiveEvaluationRecord[
         q.marksAwarded,
         q.maxMarks,
         sanitizeSpreadsheetText(q.status),
+        sanitizeSpreadsheetText(qualitativeFeedback),
         sanitizeSpreadsheetText(q.keyPointsCovered.join('; ')),
         sanitizeSpreadsheetText(q.missingPoints.join('; ')),
         sanitizeSpreadsheetText(q.detailedFeedback),
@@ -892,6 +1011,7 @@ export function exportBatchEvaluationsExcel(records: SubjectiveEvaluationRecord[
 
   const wsDetail = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
   wsDetail['!cols'] = [
+    { wch: 8 },
     { wch: 12 },
     { wch: 22 },
     { wch: 22 },
@@ -900,6 +1020,7 @@ export function exportBatchEvaluationsExcel(records: SubjectiveEvaluationRecord[
     { wch: 14 },
     { wch: 12 },
     { wch: 18 },
+    { wch: 44 },
     { wch: 28 },
     { wch: 28 },
     { wch: 44 },

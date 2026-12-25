@@ -79,7 +79,7 @@ export function PWAInstallButton({ lang, variant = 'primary' }: PWAInstallButton
                 <li>
                   {isOr
                     ? 'ଉପର ଡାହାଣ ପାଖରେ ଥିବା "Add" ଟ୍ୟାପ୍ କରି ଅଫଲାଇନ୍ ବ୍ୟବହାର କରନ୍ତୁ।'
-                    : 'Tap "Add" to access Sahayata Hub directly from your home screen, even offline.'}
+                    : 'Tap "Add" to access School Sahayak directly from your home screen, even offline.'}
                 </li>
               </ol>
               <button

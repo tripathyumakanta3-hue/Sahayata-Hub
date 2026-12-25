@@ -60,14 +60,14 @@ export function SubTabGrid<T extends string>({
             role="tab"
             aria-selected={isActive}
             onClick={() => onSelect(item.id)}
-            className={`app-tactile group relative flex flex-col items-center justify-center text-center rounded-2xl border transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
+            className={`app-tactile group relative flex flex-col items-center justify-center text-center rounded-3xl border transition-all active:scale-[0.97] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
               compact
-                ? 'px-2.5 py-3 sm:px-3 sm:py-3.5 min-h-[96px]'
-                : 'px-3 py-3.5 sm:px-3.5 sm:py-4 min-h-[112px] sm:min-h-[120px]'
+                ? 'px-3 py-3.5 sm:px-3.5 sm:py-4 min-h-[104px]'
+                : 'px-3.5 py-4 sm:px-4 sm:py-5 min-h-[124px] sm:min-h-[132px]'
             } ${
               isActive
                 ? activeStyle
-                : 'bg-white text-slate-900 border-slate-200/95 shadow-2xs hover:border-slate-300 hover:shadow-sm hover:bg-slate-50/60'
+                : 'bg-slate-50/70 text-slate-950 border-slate-200/90 shadow-xs hover:border-slate-300 hover:shadow-md hover:bg-white'
             }`}
           >
             {/* Active top indicator bar */}
@@ -79,14 +79,14 @@ export function SubTabGrid<T extends string>({
             )}
 
             {/* Distinct High-Resolution Icon Medallion or Descriptive Image */}
-            <div className="relative mb-2 sm:mb-2.5">
+            <div className="relative mb-2.5">
               {item.imageUrl ? (
                 <img
                   src={item.imageUrl}
                   alt=""
                   aria-hidden="true"
                   className={`${
-                    compact ? 'w-10 h-10 sm:w-11 sm:h-11' : 'w-12 h-12 sm:w-14 sm:h-14'
+                    compact ? 'w-11 h-11 sm:w-12 sm:h-12' : 'w-12 h-12 sm:w-14 sm:h-14'
                   } rounded-2xl object-cover shadow-sm ring-1 ${
                     isActive ? 'ring-white/30' : 'ring-slate-200'
                   }`}
@@ -94,13 +94,13 @@ export function SubTabGrid<T extends string>({
               ) : (
                 <span
                   className={`${
-                    compact ? 'w-10 h-10 sm:w-11 sm:h-11' : 'w-12 h-12 sm:w-13 sm:h-13'
+                    compact ? 'w-11 h-11 sm:w-12 sm:h-12' : 'w-12 h-12 sm:w-14 sm:h-14'
                   } rounded-2xl inline-flex items-center justify-center shadow-sm transition-transform duration-200 group-hover:scale-105 ${
                     item.iconBg
                   } ${isActive ? 'ring-2 ring-white/30' : ''}`}
                 >
                   <Icon
-                    className={compact ? 'w-5 h-5' : 'w-6 h-6'}
+                    className={compact ? 'w-5 h-5 sm:w-6 sm:h-6' : 'w-6 h-6 sm:w-7 sm:h-7'}
                     strokeWidth={2.2}
                     fill="currentColor"
                     fillOpacity={0.18}
@@ -118,7 +118,7 @@ export function SubTabGrid<T extends string>({
             {/* Clear Bold Text Label */}
             <span
               className={`block ${
-                compact ? 'text-xs sm:text-[13px]' : 'text-xs sm:text-sm'
+                compact ? 'text-xs sm:text-sm' : 'text-sm sm:text-[15px]'
               } font-extrabold leading-tight tracking-tight ${
                 isActive ? 'text-white' : 'text-slate-950'
               }`}
@@ -126,11 +126,11 @@ export function SubTabGrid<T extends string>({
               {item.label}
             </span>
 
-            {/* Optional Concise Subtitle (visible on wider cards) */}
+            {/* Crisp 2-3 word caption visible across mobile and desktop */}
             {item.subtitle && (
               <span
-                className={`hidden sm:block text-[11px] font-medium leading-snug mt-1 line-clamp-1 max-w-full ${
-                  isActive ? 'text-white/80' : 'text-slate-500'
+                className={`block text-[11px] sm:text-xs font-medium leading-snug mt-1 line-clamp-1 max-w-full ${
+                  isActive ? 'text-white/80' : 'text-slate-600'
                 }`}
               >
                 {item.subtitle}

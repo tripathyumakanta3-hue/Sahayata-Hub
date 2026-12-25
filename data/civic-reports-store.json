@@ -1,0 +1,226 @@
+[
+  {
+    "id": "civic-seed-bmc-01",
+    "trackingCode": "CIV-2026-8421",
+    "category": "sanitation",
+    "severity": "high",
+    "title": "Overflowing community waste bin near market lane",
+    "description": "Garbage collection point beside the vegetable market lane has been overflowing for 48 hours, blocking pedestrian access and causing foul odor.",
+    "localityType": "urban_municipal",
+    "district": "Khordha",
+    "wardOrPanchayat": "Ward 24, Saheed Nagar",
+    "landmark": "Near Saheed Nagar Daily Market Gate 2",
+    "reporterName": "Subhashree Mohanty",
+    "reporterPhone": "98610-XXXXX",
+    "geo": {
+      "latitude": 20.2909,
+      "longitude": 85.8456,
+      "accuracyMeters": 14,
+      "source": "gps",
+      "capturedAt": "2026-12-15T08:10:16.648Z"
+    },
+    "photoId": null,
+    "photoUrl": null,
+    "photoMimeType": null,
+    "status": "CREW_DISPATCHED",
+    "assignedCrew": "BMC Swachhata Compactor Unit #09",
+    "citizenConfirmedResolution": false,
+    "escalationCount": 0,
+    "authority": {
+      "authorityId": "bmc-odisha",
+      "authorityName": "Bhubaneswar Municipal Corporation (BMC)",
+      "authorityNameOr": "ଭୁବନେଶ୍ୱର ମହାନଗର ନିଗମ (BMC)",
+      "authorityType": "MUNICIPAL_CORPORATION",
+      "department": "Sanitation & Solid Waste Management Wing",
+      "departmentOr": "ପରିମଳ ଓ ବର୍ଜ୍ୟବସ୍ତୁ ପରିଚାଳନା ବିଭାଗ",
+      "officerTitle": "Sanitary Inspector (Ward Zone)",
+      "helpline": "1929",
+      "slaHours": 18,
+      "slaDeadlineIso": "2026-12-16T02:10:16.648Z",
+      "dispatchChannel": "LOCAL_AUTHORITY_API_SIM",
+      "dispatchReceiptId": "DSP-A1DCF9",
+      "dispatchHttpStatus": 202,
+      "routedAt": "2026-12-15T08:10:16.648Z",
+      "routingReason": "Auto-routed urban sanitation grievance in Ward 24, Saheed Nagar to Bhubaneswar Municipal Corporation (BMC)."
+    },
+    "timeline": [
+      {
+        "id": "ev-1a",
+        "status": "SUBMITTED",
+        "actor": "Citizen Portal",
+        "note": "Geo-tagged grievance submitted with locality coordinates.",
+        "timestamp": "2026-12-15T08:10:16.648Z"
+      },
+      {
+        "id": "ev-1b",
+        "status": "ROUTED",
+        "actor": "Sahayata Routing Engine",
+        "note": "Dispatched to Bhubaneswar Municipal Corporation (BMC) (DSP-A1DCF9).",
+        "timestamp": "2026-12-15T08:10:16.648Z"
+      },
+      {
+        "id": "ev-1c",
+        "status": "ACKNOWLEDGED",
+        "actor": "Sanitary Inspector (Ward Zone)",
+        "note": "Verified ward boundary and queued for afternoon lifting shift.",
+        "timestamp": "2026-12-15T09:40:16.648Z"
+      },
+      {
+        "id": "ev-1d",
+        "status": "CREW_DISPATCHED",
+        "actor": "Sanitary Inspector (Ward Zone)",
+        "note": "Assigned BMC Swachhata Compactor Unit #09. ETA 45 minutes.",
+        "timestamp": "2026-12-15T11:58:16.648Z"
+      }
+    ],
+    "createdAt": "2026-12-15T08:10:16.648Z",
+    "updatedAt": "2026-12-15T11:58:16.648Z"
+  },
+  {
+    "id": "civic-seed-tpcodl-02",
+    "trackingCode": "CIV-2026-8394",
+    "category": "streetlights",
+    "severity": "medium",
+    "title": "Four consecutive LED streetlights out on school approach road",
+    "description": "Poles #14 to #17 along the High School road have been dark since yesterday evening after a feeder trip.",
+    "localityType": "rural_panchayat",
+    "district": "Cuttack",
+    "wardOrPanchayat": "Niali Gram Panchayat",
+    "landmark": "Niali Nodal High School Crossing",
+    "reporterName": "Ramesh Chandra Panda",
+    "reporterPhone": "94370-XXXXX",
+    "geo": {
+      "latitude": 20.1432,
+      "longitude": 86.0581,
+      "accuracyMeters": 22,
+      "source": "gps",
+      "capturedAt": "2026-12-14T23:10:16.648Z"
+    },
+    "photoId": null,
+    "photoUrl": null,
+    "photoMimeType": null,
+    "status": "IN_PROGRESS",
+    "assignedCrew": "TPCODL Line Fault Van C-12",
+    "citizenConfirmedResolution": false,
+    "escalationCount": 0,
+    "authority": {
+      "authorityId": "tpcodl-utility",
+      "authorityName": "TPCODL Electricity & Streetlight Utility Board",
+      "authorityNameOr": "TPCODL ବିଦ୍ୟୁତ୍ ଓ ଷ୍ଟ୍ରିଟ୍‌ଲାଇଟ୍ ବୋର୍ଡ",
+      "authorityType": "UTILITY_BOARD",
+      "department": "Streetlight & Feeder Maintenance Cell",
+      "departmentOr": "ଷ୍ଟ୍ରିଟ୍‌ଲାଇଟ୍ ଓ ଫିଡର୍ ରକ୍ଷଣାବେକ୍ଷଣ ସେଲ୍",
+      "officerTitle": "Junior Electrical Engineer (Utility Desk)",
+      "helpline": "1912",
+      "slaHours": 48,
+      "slaDeadlineIso": "2026-12-16T23:10:16.648Z",
+      "dispatchChannel": "LOCAL_AUTHORITY_API_SIM",
+      "dispatchReceiptId": "DSP-CF1F97",
+      "dispatchHttpStatus": 202,
+      "routedAt": "2026-12-14T23:10:16.648Z",
+      "routingReason": "Auto-routed streetlight/power fault in Cuttack (Niali Gram Panchayat) to regional DISCOM Utility Board."
+    },
+    "timeline": [
+      {
+        "id": "ev-2a",
+        "status": "SUBMITTED",
+        "actor": "Citizen Portal",
+        "note": "Geo-tagged streetlight outage report logged.",
+        "timestamp": "2026-12-14T23:10:16.648Z"
+      },
+      {
+        "id": "ev-2b",
+        "status": "ROUTED",
+        "actor": "Sahayata Routing Engine",
+        "note": "Routed directly to TPCODL Electricity & Streetlight Utility Board (DSP-CF1F97).",
+        "timestamp": "2026-12-14T23:10:16.648Z"
+      },
+      {
+        "id": "ev-2c",
+        "status": "ACKNOWLEDGED",
+        "actor": "Junior Electrical Engineer (Utility Desk)",
+        "note": "Feeder timer fault detected; replacement LED drivers issued from store.",
+        "timestamp": "2026-12-15T02:10:16.648Z"
+      },
+      {
+        "id": "ev-2d",
+        "status": "IN_PROGRESS",
+        "actor": "TPCODL Line Fault Van C-12",
+        "note": "Technicians on site replacing relay switch and testing pole phase.",
+        "timestamp": "2026-12-15T09:10:16.648Z"
+      }
+    ],
+    "createdAt": "2026-12-14T23:10:16.648Z",
+    "updatedAt": "2026-12-15T09:10:16.648Z"
+  },
+  {
+    "id": "civic-seed-gp-03",
+    "trackingCode": "CIV-2026-8312",
+    "category": "roads",
+    "severity": "high",
+    "title": "Deep water-filled pothole near primary health centre culvert",
+    "description": "Culvert edge eroded after heavy rain creating a hazard for ambulances and two-wheelers.",
+    "localityType": "rural_panchayat",
+    "district": "Puri",
+    "wardOrPanchayat": "Pipili Block — Teisipur GP",
+    "landmark": "Teisipur PHC Main Culvert",
+    "reporterName": "Prakash Sahoo",
+    "reporterPhone": "70081-XXXXX",
+    "geo": {
+      "latitude": 20.1118,
+      "longitude": 85.8314,
+      "accuracyMeters": 18,
+      "source": "gps",
+      "capturedAt": "2026-12-14T11:10:16.648Z"
+    },
+    "photoId": null,
+    "photoUrl": null,
+    "photoMimeType": null,
+    "status": "RESOLVED",
+    "assignedCrew": "Block Rural Works Patch Team #04",
+    "citizenConfirmedResolution": true,
+    "escalationCount": 0,
+    "authority": {
+      "authorityId": "gp-puri",
+      "authorityName": "Pipili Block — Teisipur GP Gram Panchayat & Puri Panchayat Samiti",
+      "authorityNameOr": "Pipili Block — Teisipur GP ଗ୍ରାମ ପଞ୍ଚାୟତ ଓ ପଞ୍ଚାୟତ ସମିତି",
+      "authorityType": "GRAM_PANCHAYAT",
+      "department": "Rural Works & Panchayat Road Wing",
+      "departmentOr": "ଗ୍ରାମ୍ୟ ଉନ୍ନୟନ ଓ ପଞ୍ଚାୟତ ରାସ୍ତା ବିଭାଗ",
+      "officerTitle": "Block Assistant Engineer (RD/PR)",
+      "helpline": "1800-345-6770",
+      "slaHours": 18,
+      "slaDeadlineIso": "2026-12-15T05:10:16.648Z",
+      "dispatchChannel": "LOCAL_AUTHORITY_API_SIM",
+      "dispatchReceiptId": "DSP-8FBE80",
+      "dispatchHttpStatus": 202,
+      "routedAt": "2026-12-14T11:10:16.648Z",
+      "routingReason": "Auto-routed rural roads report to Pipili Block — Teisipur GP Gram Panchayat under Puri Panchayat Samiti."
+    },
+    "timeline": [
+      {
+        "id": "ev-3a",
+        "status": "SUBMITTED",
+        "actor": "Citizen Portal",
+        "note": "Geo-tagged road damage report submitted.",
+        "timestamp": "2026-12-14T11:10:16.648Z"
+      },
+      {
+        "id": "ev-3b",
+        "status": "ROUTED",
+        "actor": "Sahayata Routing Engine",
+        "note": "Dispatched to Pipili Block — Teisipur GP Gram Panchayat & Puri Panchayat Samiti (DSP-8FBE80).",
+        "timestamp": "2026-12-14T11:10:16.648Z"
+      },
+      {
+        "id": "ev-3c",
+        "status": "RESOLVED",
+        "actor": "Block Assistant Engineer (RD/PR)",
+        "note": "Culvert shoulder filled with compacted stone aggregate and cold-mix bitumen. Verified clear.",
+        "timestamp": "2026-12-15T07:10:16.648Z"
+      }
+    ],
+    "createdAt": "2026-12-14T11:10:16.648Z",
+    "updatedAt": "2026-12-15T07:10:16.648Z"
+  }
+]

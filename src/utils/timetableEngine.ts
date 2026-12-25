@@ -1,4 +1,5 @@
 import type { Language } from '../types';
+import { broadcastEcosystemSync } from './schoolMasterSync';
 
 export type DayId = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat';
 
@@ -918,7 +919,7 @@ export function syncPeriodsPerDayFromProfiles(config: TimetableConfig): Timetabl
 }
 
 export const DEFAULT_TIMETABLE_CONFIG: TimetableConfig = {
-  schoolName: 'Govt. Nodal High School, Sambalpur',
+  schoolName: 'School Sahayak',
   classes: ['Class VI', 'Class VII', 'Class VIII', 'Class IX', 'Class X'],
   days: [...ALL_DAY_IDS],
   periodsPerDay: 8,
@@ -1173,9 +1174,7 @@ export function loadSavedTimetableConfig(): TimetableConfig {
 export function saveTimetableConfig(config: TimetableConfig): void {
   try {
     localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(config));
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('sahayata-timetable-updated'));
-    }
+    broadcastEcosystemSync('timetable', { source: 'timetable-config' });
   } catch {
     // Ignore storage quota errors
   }
@@ -1206,6 +1205,7 @@ export function loadSavedTimetableResult(): GeneratedTimetable | null {
 export function saveTimetableResult(result: GeneratedTimetable): void {
   try {
     localStorage.setItem(STORAGE_RESULT_KEY, JSON.stringify(result));
+    broadcastEcosystemSync('timetable', { source: 'timetable-result' });
   } catch {
     // Ignore storage quota errors
   }
@@ -3301,14 +3301,31 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export function exportAdjustmentSlipHtml(params: {
+export interface AdjustmentSlipParams {
   schoolName: string;
   day: DayId;
   absentTeachers: TeacherInput[];
   adjustments: AdjustmentEntry[];
   teachers: TeacherInput[];
   lang: Language;
-}) {
+}
+
+function getAdjustmentSlipDateStamp(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const dayOfMonth = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${dayOfMonth}`;
+}
+
+export function getAdjustmentSlipPdfFilename(dateStamp = getAdjustmentSlipDateStamp()): string {
+  return `Adjustment_Slip_${dateStamp}.pdf`;
+}
+
+function buildAdjustmentSlipCaptureDom(params: AdjustmentSlipParams): {
+  host: HTMLDivElement;
+  sheet: HTMLElement;
+} {
   const { schoolName, day, absentTeachers, adjustments, teachers, lang } = params;
   const isOr = lang === 'or';
   const dayMeta = ALL_DAYS.find((d) => d.id === day) ?? ALL_DAYS[0];
@@ -3362,59 +3379,59 @@ export function exportAdjustmentSlipHtml(params: {
     })
     .join('');
 
-  const html = `<!DOCTYPE html>
-<html lang="${isOr ? 'or' : 'en'}">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(isOr ? 'ଦୈନିକ ଶିକ୍ଷକ ବ୍ୟବସ୍ଥା (Adjustment Slip)' : 'Daily Teacher Adjustment Slip')}</title>
+  const host = document.createElement('div');
+  host.className = 'adjustment-slip-capture-host';
+  host.setAttribute('aria-hidden', 'true');
+  host.style.position = 'fixed';
+  host.style.left = '-99999px';
+  host.style.top = '0';
+  host.style.width = '794px';
+  host.style.padding = '0';
+  host.style.margin = '0';
+  host.style.background = '#ffffff';
+  host.style.pointerEvents = 'none';
+  host.style.zIndex = '-1';
+
+  host.innerHTML = `
   <style>
-    @page { size: A4 portrait; margin: 12mm; }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 20px;
-      background: #e2e8f0;
+    .adjustment-slip-capture-host,
+    .adjustment-slip-capture-host * {
+      box-sizing: border-box;
+    }
+    .adjustment-slip-capture-host {
       color: #0f172a;
       font-family: "Plus Jakarta Sans", "Noto Sans Oriya", system-ui, sans-serif;
+      background: #ffffff;
     }
-    .toolbar {
-      max-width: 210mm;
-      margin: 0 auto 14px auto;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      background: #0f172a;
-      color: #ffffff;
-      padding: 12px 18px;
-      border-radius: 10px;
-    }
-    .toolbar button {
-      background: #15803d;
-      color: #ffffff;
-      border: none;
-      padding: 10px 18px;
-      border-radius: 8px;
-      font-weight: 700;
-      cursor: pointer;
-    }
-    .sheet {
+    .adjustment-slip-capture-host .sheet {
+      width: 100%;
       max-width: 200mm;
       margin: 0 auto;
       background: #ffffff;
       border: 1.5px solid #0f172a;
       padding: 16mm;
-      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.1);
     }
-    header {
+    .adjustment-slip-capture-host header {
       text-align: center;
       border-bottom: 2px solid #0f172a;
       padding-bottom: 10px;
       margin-bottom: 14px;
     }
-    header h1 { margin: 0; font-size: 20px; }
-    header p { margin: 4px 0 0 0; font-size: 13px; color: #334155; font-weight: 600; }
-    .meta {
+    .adjustment-slip-capture-host header h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      color: #0f172a;
+      line-height: 1.3;
+    }
+    .adjustment-slip-capture-host header p {
+      margin: 4px 0 0 0;
+      font-size: 13px;
+      color: #334155;
+      font-weight: 600;
+      line-height: 1.4;
+    }
+    .adjustment-slip-capture-host .meta {
       display: flex;
       justify-content: space-between;
       flex-wrap: wrap;
@@ -3425,56 +3442,68 @@ export function exportAdjustmentSlipHtml(params: {
       border: 1px solid #cbd5e1;
       padding: 10px 14px;
       border-radius: 6px;
+      color: #0f172a;
     }
-    table {
+    .adjustment-slip-capture-host table {
       width: 100%;
       border-collapse: collapse;
       font-size: 13px;
+      color: #0f172a;
     }
-    th {
+    .adjustment-slip-capture-host th {
       background: #0f172a;
       color: #ffffff;
       text-align: left;
       padding: 9px 10px;
       font-weight: 700;
+      border: 1px solid #0f172a;
     }
-    td {
+    .adjustment-slip-capture-host td {
       border: 1px solid #cbd5e1;
       padding: 9px 10px;
       vertical-align: top;
+      background: #ffffff;
+      color: #0f172a;
     }
-    tr:nth-child(even) td { background: #f8fafc; }
-    .mono { font-family: ui-monospace, Menlo, monospace; font-weight: 700; }
-    .center { text-align: center; }
-    .bold { font-weight: 700; }
-    .muted { font-size: 11px; color: #475569; }
-    .warn { color: #b91c1c; font-weight: 700; }
-    .sig-col { width: 110px; }
-    .sign-row {
+    .adjustment-slip-capture-host tr:nth-child(even) td {
+      background: #f8fafc;
+    }
+    .adjustment-slip-capture-host .mono {
+      font-family: ui-monospace, Menlo, monospace;
+      font-weight: 700;
+    }
+    .adjustment-slip-capture-host .center {
+      text-align: center;
+    }
+    .adjustment-slip-capture-host .bold {
+      font-weight: 700;
+    }
+    .adjustment-slip-capture-host .muted {
+      font-size: 11px;
+      color: #475569;
+    }
+    .adjustment-slip-capture-host .warn {
+      color: #b91c1c;
+      font-weight: 700;
+    }
+    .adjustment-slip-capture-host .sig-col {
+      width: 110px;
+    }
+    .adjustment-slip-capture-host .sign-row {
       margin-top: 32px;
       display: flex;
       justify-content: space-between;
       font-size: 13px;
       font-weight: 600;
+      color: #0f172a;
     }
-    .sign-line {
+    .adjustment-slip-capture-host .sign-line {
       border-top: 1px solid #0f172a;
       padding-top: 6px;
       min-width: 180px;
       text-align: center;
     }
-    @media print {
-      body { background: #ffffff; padding: 0; }
-      .toolbar { display: none !important; }
-      .sheet { box-shadow: none; border: none; padding: 0; max-width: 100%; }
-    }
   </style>
-</head>
-<body>
-  <div class="toolbar">
-    <span><strong>${escapeHtml(schoolName)}</strong> — ${escapeHtml(dayLabel)}</span>
-    <button onclick="window.print()">${isOr ? 'ପ୍ରିଣ୍ଟ / PDF ସେଭ୍ କରନ୍ତୁ' : 'Print / Save as PDF'}</button>
-  </div>
   <main class="sheet">
     <header>
       <h1>${escapeHtml(schoolName)}</h1>
@@ -3506,17 +3535,227 @@ export function exportAdjustmentSlipHtml(params: {
       <div class="sign-line">${isOr ? 'ସମୟସାରଣୀ ଦାୟିତ୍ୱ' : 'Timetable In-Charge'}</div>
       <div class="sign-line">${isOr ? 'ପ୍ରଧାନ ଶିକ୍ଷକଙ୍କ ସ୍ୱାକ୍ଷର' : 'Headmaster / Principal Signature'}</div>
     </div>
-  </main>
-</body>
-</html>`;
+  </main>`;
 
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
+  const sheet = host.querySelector<HTMLElement>('main.sheet');
+  if (!sheet) {
+    throw new Error('Failed to build Adjustment Slip layout.');
+  }
+  return { host, sheet };
+}
+
+/**
+ * Renders the existing Timetable Adjustment Slip HTML layout & styling off-screen,
+ * captures it at high resolution (scale: 2, useCORS: true) using html2canvas-pro,
+ * embeds it cleanly into a print-ready A4 jsPDF document with proper margins,
+ * and returns a real PDF File object (Adjustment_Slip_${date}.pdf).
+ */
+export async function generateAdjustmentSlipPdfFile(params: AdjustmentSlipParams): Promise<File> {
+  if (typeof document === 'undefined') {
+    throw new Error('PDF generation requires a browser environment.');
+  }
+
+  const { host, sheet } = buildAdjustmentSlipCaptureDom(params);
+  document.body.appendChild(host);
+
+  try {
+    if (document.fonts && typeof document.fonts.ready?.then === 'function') {
+      try {
+        await Promise.race([
+          document.fonts.ready,
+          new Promise<void>((resolve) => window.setTimeout(resolve, 1200)),
+        ]);
+      } catch {
+        // Ignore font readiness errors
+      }
+    }
+
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+
+    const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+      import('html2canvas-pro'),
+      import('jspdf'),
+    ]);
+
+    const canvas = await html2canvas(sheet, {
+      scale: 2,
+      useCORS: true,
+      allowTaint: false,
+      backgroundColor: '#ffffff',
+      logging: false,
+      windowWidth: 794,
+      scrollX: 0,
+      scrollY: 0,
+    });
+
+    if (canvas.width === 0 || canvas.height === 0) {
+      throw new Error('Captured Adjustment Slip canvas is empty.');
+    }
+
+    const pageWidthMm = 210; // A4 Portrait width
+    const pageHeightMm = 297; // A4 Portrait height
+    const marginMm = 10;
+    const printableWidthMm = pageWidthMm - marginMm * 2; // 190mm
+    const printableHeightMm = pageHeightMm - marginMm * 2; // 277mm
+
+    const pdf = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+      compress: true,
+    });
+
+    const imgRatio = canvas.width / canvas.height;
+    let renderW = printableWidthMm;
+    let renderH = renderW / imgRatio;
+
+    if (renderH <= printableHeightMm) {
+      const imgData = canvas.toDataURL('image/png');
+      const offsetX = marginMm + (printableWidthMm - renderW) / 2;
+      pdf.addImage(imgData, 'PNG', offsetX, marginMm, renderW, renderH, undefined, 'FAST');
+    } else if (renderH <= printableHeightMm * 1.35) {
+      // Slightly tall single-day list: fit cleanly onto one A4 page inside margins with zero clipping
+      const imgData = canvas.toDataURL('image/png');
+      renderH = printableHeightMm;
+      renderW = renderH * imgRatio;
+      const offsetX = marginMm + (printableWidthMm - renderW) / 2;
+      pdf.addImage(imgData, 'PNG', offsetX, marginMm, renderW, renderH, undefined, 'FAST');
+    } else {
+      // Extra-long substitution sheet: slice crisply across multiple A4 pages with zero clipping
+      const slicePxHeight = Math.floor((printableHeightMm * canvas.width) / printableWidthMm);
+      let yPx = 0;
+      let pageIndex = 0;
+
+      while (yPx < canvas.height) {
+        const chunkPxHeight = Math.min(slicePxHeight, canvas.height - yPx);
+        const pageCanvas = document.createElement('canvas');
+        pageCanvas.width = canvas.width;
+        pageCanvas.height = chunkPxHeight;
+        const pageCtx = pageCanvas.getContext('2d');
+        if (pageCtx) {
+          pageCtx.fillStyle = '#ffffff';
+          pageCtx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+          pageCtx.drawImage(
+            canvas,
+            0,
+            yPx,
+            canvas.width,
+            chunkPxHeight,
+            0,
+            0,
+            canvas.width,
+            chunkPxHeight
+          );
+        }
+        const chunkImgData = pageCanvas.toDataURL('image/png');
+        const chunkRenderH = (chunkPxHeight * printableWidthMm) / canvas.width;
+        pageCanvas.width = 0;
+        pageCanvas.height = 0;
+
+        if (pageIndex > 0) {
+          pdf.addPage('a4', 'portrait');
+        }
+        pdf.addImage(
+          chunkImgData,
+          'PNG',
+          marginMm,
+          marginMm,
+          printableWidthMm,
+          chunkRenderH,
+          undefined,
+          'FAST'
+        );
+
+        yPx += chunkPxHeight;
+        pageIndex++;
+      }
+    }
+
+    canvas.width = 0;
+    canvas.height = 0;
+
+    const filename = getAdjustmentSlipPdfFilename();
+    const pdfBlob = pdf.output('blob');
+    return new File([pdfBlob], filename, { type: 'application/pdf' });
+  } finally {
+    if (host.parentNode) {
+      host.parentNode.removeChild(host);
+    }
+  }
+}
+
+function triggerAdjustmentPdfDownload(pdfFile: File): void {
+  const url = URL.createObjectURL(pdfFile);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `adjustment-slip-${day}.html`;
+  a.download = pdfFile.name;
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/**
+ * Generates and saves the Timetable Adjustment Slip as Adjustment_Slip_${date}.pdf.
+ */
+export async function downloadAdjustmentSlipPdf(params: AdjustmentSlipParams): Promise<File> {
+  const pdfFile = await generateAdjustmentSlipPdfFile(params);
+  triggerAdjustmentPdfDownload(pdfFile);
+  return pdfFile;
+}
+
+/**
+ * Shares the Adjustment Slip PDF directly on WhatsApp via navigator.share({ files: [pdfFile] })
+ * when native file sharing is supported; otherwise downloads the .pdf and opens wa.me with a caption.
+ */
+export async function shareAdjustmentSlipPdfOnWhatsApp(
+  params: AdjustmentSlipParams
+): Promise<{ method: 'native_share' | 'download_and_wa_link' | 'cancelled'; filename: string }> {
+  const pdfFile = await generateAdjustmentSlipPdfFile(params);
+
+  const sharePayload: ShareData = {
+    files: [pdfFile],
+    title: 'Timetable Adjustment Slip',
+    text: "Today's Timetable Adjustment Slip",
+  };
+
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.canShare === 'function' &&
+    navigator.canShare({ files: [pdfFile] }) &&
+    typeof navigator.share === 'function'
+  ) {
+    try {
+      await navigator.share(sharePayload);
+      return { method: 'native_share', filename: pdfFile.name };
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return { method: 'cancelled', filename: pdfFile.name };
+      }
+      // Fall through to download + wa.me fallback if native share fails unexpectedly
+    }
+  }
+
+  triggerAdjustmentPdfDownload(pdfFile);
+
+  const caption =
+    params.lang === 'or'
+      ? `ଆଜିର ଦୈନିକ ଶିକ୍ଷକ ବ୍ୟବସ୍ଥା ସ୍ଲିପ୍ (${pdfFile.name})। ଦୟାକରି ଡାଉନଲୋଡ୍ ହୋଇଥିବା PDF ଫାଇଲ୍‌ଟିକୁ ଏଠାରେ ଆଟାଚ୍ କରନ୍ତୁ।`
+      : `Today's Timetable Adjustment Slip (${pdfFile.name}). Please attach the downloaded PDF file here.`;
+
+  const waAnchor = document.createElement('a');
+  waAnchor.href = `https://wa.me/?text=${encodeURIComponent(caption)}`;
+  waAnchor.target = '_blank';
+  waAnchor.rel = 'noopener noreferrer';
+  waAnchor.style.display = 'none';
+  document.body.appendChild(waAnchor);
+  waAnchor.click();
+  document.body.removeChild(waAnchor);
+
+  return { method: 'download_and_wa_link', filename: pdfFile.name };
+}
+
+export async function exportAdjustmentSlipHtml(params: AdjustmentSlipParams): Promise<void> {
+  await downloadAdjustmentSlipPdf(params);
 }

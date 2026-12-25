@@ -49,6 +49,7 @@ export function evaluateStrictOmrBreakdown(params: {
   examGraceQuestions?: ReadonlySet<number>;
 }): {
   totalQuestions: number;
+  attemptedCount: number;
   score: number;
   correctCount: number;
   graceCount: number;
@@ -114,12 +115,14 @@ export function evaluateStrictOmrBreakdown(params: {
   });
 
   const totalQuestions = breakdown.length;
+  const attemptedCount = Math.max(0, totalQuestions - unattemptedCount);
   const score = correctCount + graceCount;
   const accuracyPercent =
     totalQuestions > 0 ? Math.round((score / totalQuestions) * 1000) / 10 : 0;
 
   return {
     totalQuestions,
+    attemptedCount,
     score,
     correctCount,
     graceCount,

@@ -9,6 +9,10 @@ import type {
   OmrClassSection,
   StudentAttendanceSummary,
 } from '../types';
+import {
+  broadcastEcosystemSync,
+  syncTodayManualAttendanceToMdm,
+} from './schoolMasterSync';
 
 const STORAGE_KEY_ATTENDANCE_RECORDS = 'sahayata_hub_attendance_records_v1';
 const STORAGE_KEY_ATTENDANCE_NOTIFICATIONS = 'sahayata_hub_attendance_notifications_v1';
@@ -247,13 +251,21 @@ export function loadLocalAttendanceRecords(rosters: OmrClassSection[]): Attendan
     // Fallback to starter seed
   }
   const seeded = buildStarterAttendanceRecords(rosters);
-  saveLocalAttendanceRecords(seeded);
+  // Write silently so calling this loader inside useState() never triggers setState in sibling listeners during render
+  saveLocalAttendanceRecords(seeded, { silent: true });
   return seeded;
 }
 
-export function saveLocalAttendanceRecords(records: AttendanceDailyRecord[]): void {
+export function saveLocalAttendanceRecords(
+  records: AttendanceDailyRecord[],
+  options?: { silent?: boolean }
+): void {
   try {
     localStorage.setItem(STORAGE_KEY_ATTENDANCE_RECORDS, JSON.stringify(records));
+    if (!options?.silent) {
+      syncTodayManualAttendanceToMdm(records);
+      broadcastEcosystemSync('attendance', { source: 'manual-roll-call' });
+    }
   } catch {
     // Ignore storage quota errors
   }

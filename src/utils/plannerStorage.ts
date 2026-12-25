@@ -240,6 +240,9 @@ export async function requestBrowserNotificationPermission(): Promise<
 }
 
 export function sendBrowserNotification(title: string, body: string): boolean {
+  if (isConcentrationModeActive()) {
+    return false;
+  }
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return false;
   }
@@ -256,4 +259,144 @@ export function sendBrowserNotification(title: string, body: string): boolean {
   } catch {
     return false;
   }
+}
+
+/* --------------------------------------------------------------------------
+ * Enhanced Concentration Mode Persistence & Notification Shield
+ * -------------------------------------------------------------------------- */
+export type PermittedAppId =
+  | 'emergency-call'
+  | 'parent-call'
+  | 'study-notes'
+  | 'digital-library'
+  | 'daily-test'
+  | 'practice-tests'
+  | 'doubt-solver'
+  | 'english-tutor';
+
+export interface ActiveConcentrationSession {
+  active: boolean;
+  startedAtMs: number;
+  endAtMs: number;
+  durationMinutes: number;
+  permittedApps: PermittedAppId[];
+  focusGoal: string;
+  emergencyPhone: string;
+  distractionCount: number;
+}
+
+export interface ConcentrationHistoryEntry {
+  id: string;
+  date: string;
+  durationMinutes: number;
+  permittedApps: PermittedAppId[];
+  distractionCount: number;
+  completedFull: boolean;
+  focusGoal: string;
+  endedAtMs: number;
+}
+
+const CONCENTRATION_ACTIVE_KEY = 'sahayata_concentration_active_v1';
+const CONCENTRATION_PREFS_KEY = 'sahayata_concentration_prefs_v1';
+const CONCENTRATION_HISTORY_KEY = 'sahayata_concentration_history_v1';
+
+export function loadActiveConcentrationSession(): ActiveConcentrationSession | null {
+  try {
+    const raw = localStorage.getItem(CONCENTRATION_ACTIVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ActiveConcentrationSession;
+    if (!parsed || !parsed.active || typeof parsed.endAtMs !== 'number') return null;
+    if (parsed.endAtMs <= Date.now()) {
+      localStorage.removeItem(CONCENTRATION_ACTIVE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveConcentrationSession(session: ActiveConcentrationSession | null): void {
+  try {
+    if (!session || !session.active) {
+      localStorage.removeItem(CONCENTRATION_ACTIVE_KEY);
+    } else {
+      localStorage.setItem(CONCENTRATION_ACTIVE_KEY, JSON.stringify(session));
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('sahayata:concentration-changed'));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function isConcentrationModeActive(): boolean {
+  return loadActiveConcentrationSession() !== null;
+}
+
+export function loadConcentrationPrefs(): {
+  durationMinutes: number;
+  permittedApps: PermittedAppId[];
+  emergencyPhone: string;
+} {
+  try {
+    const raw = localStorage.getItem(CONCENTRATION_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<{
+        durationMinutes: number;
+        permittedApps: PermittedAppId[];
+        emergencyPhone: string;
+      }>;
+      const apps = Array.isArray(parsed.permittedApps)
+        ? parsed.permittedApps.slice(0, 3)
+        : (['emergency-call', 'study-notes'] as PermittedAppId[]);
+      return {
+        durationMinutes: Math.max(5, Math.min(180, Number(parsed.durationMinutes) || 25)),
+        permittedApps: apps.length > 0 ? apps : ['emergency-call'],
+        emergencyPhone: typeof parsed.emergencyPhone === 'string' ? parsed.emergencyPhone : '',
+      };
+    }
+  } catch {
+    // Ignore read errors
+  }
+  return {
+    durationMinutes: 25,
+    permittedApps: ['emergency-call', 'study-notes'],
+    emergencyPhone: '',
+  };
+}
+
+export function saveConcentrationPrefs(prefs: {
+  durationMinutes: number;
+  permittedApps: PermittedAppId[];
+  emergencyPhone: string;
+}): void {
+  try {
+    localStorage.setItem(CONCENTRATION_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function loadConcentrationHistory(): ConcentrationHistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(CONCENTRATION_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ConcentrationHistoryEntry[]).slice(0, 30) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordConcentrationHistory(entry: ConcentrationHistoryEntry): ConcentrationHistoryEntry[] {
+  const existing = loadConcentrationHistory();
+  const next = [entry, ...existing].slice(0, 30);
+  try {
+    localStorage.setItem(CONCENTRATION_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore quota errors
+  }
+  return next;
 }

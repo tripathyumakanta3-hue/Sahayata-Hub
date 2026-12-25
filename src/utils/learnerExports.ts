@@ -13,7 +13,7 @@ import type {
 import {
   getCanonicalOmrLayout,
   normalizeRollDigitCount,
-  OMR_PERIMETER_DOTS,
+  OMR_16_POINT_FIDUCIALS,
   OMR_ROLL_DIGITS,
   OMR_SHEET_SPEC,
   type CanonicalOmrLayout,
@@ -28,6 +28,8 @@ export interface OmrPrintableSheetOptions {
   examTitle?: string;
   examDate?: string;
   questionSetCode?: OmrSetCode | 'BLANK';
+  /** Selected set codes to render on the printed sheet. When empty/omitted, the set code block renders completely blank. */
+  enabledSetCodes?: OmrSetCode[];
   classSectionLabel?: string;
   students?: OmrRosterStudent[];
   lang: Language;
@@ -88,6 +90,7 @@ function drawOmrSheetOnPdf(
     examDate: string;
     classLabel: string;
     questionSetCode: OmrSetCode | 'BLANK';
+    enabledSetCodes: OmrSetCode[];
     isTwoUp: boolean;
   },
   ox: number,
@@ -106,7 +109,7 @@ function drawOmrSheetOnPdf(
   const isPersonalized = Boolean(student);
   const formattedRoll = student ? formatRollDigits(student.rollNumber, opts.rollDigits) : '';
 
-  // 1. 8-Point Perimeter Registration Marks (4 Corner Squares + 4 Edge Midpoint Dots)
+  // 1. Silent 16-Point Perimeter Registration Grid (4 corner squares + 12 edge alignment dots)
   pdf.setFillColor(0, 0, 0);
   const mSize = OMR_SHEET_SPEC.markSizeMm;
   const mOff = OMR_SHEET_SPEC.markOffsetMm;
@@ -120,9 +123,9 @@ function drawOmrSheetOnPdf(
     sw(mSize),
     'F'
   ); // BR
-  for (const dot of OMR_PERIMETER_DOTS) {
-    if (dot.kind !== 'midpoint') continue;
-    pdf.circle(sx(dot.xMm), sy(dot.yMm), sw(OMR_SHEET_SPEC.perimeterDotRadiusMm), 'F');
+  for (const dot of OMR_16_POINT_FIDUCIALS) {
+    if (dot.kind === 'corner') continue;
+    pdf.circle(sx(dot.xMm), sy(dot.yMm), sw(dot.radiusMm), 'F');
   }
 
   // 2. Left Header & Student Identification Card (x: 16..111mm, y: 16.5..62mm)
@@ -137,7 +140,7 @@ function drawOmrSheetOnPdf(
   const modeTag = isPersonalized ? 'PRE-FILLED OMR' : 'BLANK OMR';
   const dateSegment = opts.examDate ? `  |  ${opts.examDate}` : '';
   pdf.text(
-    `SAHAYATA HUB  |  ${opts.clampedCount}Q  |  ${opts.rollDigits}-DIGIT ROLL${dateSegment}  |  ${modeTag}`,
+    `SAHAYATA SMART SCHOOL  |  ${opts.clampedCount}Q  |  ${opts.rollDigits}-DIGIT ROLL${dateSegment}  |  ${modeTag}`,
     sx(16),
     sy(26.8)
   );
@@ -211,56 +214,65 @@ function drawOmrSheetOnPdf(
     pdf.line(sx(85.5), sy(57), sx(107), sy(57));
   }
 
-  // 2B. Question Set Code Bubble Row (A, B, C, D) — x: 16..111mm, y: 63.5..75.0mm
-  const sc = layout.setCodeGrid;
-  pdf.setFillColor(255, 255, 255);
-  pdf.setDrawColor(30, 41, 59);
-  pdf.setLineWidth(lw(0.4));
-  pdf.rect(sx(sc.leftMm), sy(sc.topMm), sw(sc.widthMm), sw(sc.heightMm), 'FD');
+  // 2B. Question Set Code Bubble Row — conditional rendering:
+  // When no set code option (A–D) is selected, leave the block completely blank.
+  // When specific set codes are selected, render only the corresponding codes.
+  if (opts.enabledSetCodes.length > 0) {
+    const sc = layout.setCodeGrid;
+    const filteredBubbles = sc.bubbles.filter((sb) => opts.enabledSetCodes.includes(sb.code));
+    pdf.setFillColor(255, 255, 255);
+    pdf.setDrawColor(30, 41, 59);
+    pdf.setLineWidth(lw(0.4));
+    pdf.rect(sx(sc.leftMm), sy(sc.topMm), sw(sc.widthMm), sw(sc.heightMm), 'FD');
 
-  pdf.setFillColor(15, 23, 42);
-  pdf.rect(sx(sc.leftMm), sy(sc.topMm), sw(sc.labelWidthMm), sw(sc.heightMm), 'F');
+    pdf.setFillColor(15, 23, 42);
+    pdf.rect(sx(sc.leftMm), sy(sc.topMm), sw(sc.labelWidthMm), sw(sc.heightMm), 'F');
 
-  pdf.setTextColor(255, 255, 255);
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(pt(7.2));
-  pdf.text('QUESTION SET', sx(sc.leftMm + sc.labelWidthMm / 2), sy(sc.topMm + 4.7), {
-    align: 'center',
-  });
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(pt(5.8));
-  pdf.setTextColor(203, 213, 225);
-  pdf.text(
-    opts.questionSetCode !== 'BLANK' ? `SET ${opts.questionSetCode} LOCKED` : 'DARKEN SET CODE',
-    sx(sc.leftMm + sc.labelWidthMm / 2),
-    sy(sc.topMm + 8.9),
-    { align: 'center' }
-  );
+    pdf.setTextColor(255, 255, 255);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(pt(7.2));
+    pdf.text('QUESTION SET', sx(sc.leftMm + sc.labelWidthMm / 2), sy(sc.topMm + 4.7), {
+      align: 'center',
+    });
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(pt(5.8));
+    pdf.setTextColor(203, 213, 225);
+    pdf.text(
+      opts.questionSetCode !== 'BLANK' && opts.enabledSetCodes.includes(opts.questionSetCode)
+        ? `SET ${opts.questionSetCode} LOCKED`
+        : filteredBubbles.length === 1
+        ? `SET ${filteredBubbles[0].code}`
+        : 'DARKEN SET CODE',
+      sx(sc.leftMm + sc.labelWidthMm / 2),
+      sy(sc.topMm + 8.9),
+      { align: 'center' }
+    );
 
-  for (const sb of sc.bubbles) {
-    const cx = sx(sb.xMm);
-    const cy = sy(sb.yMm);
-    const r = sw(sb.radiusMm);
-    const isPreFilledSet = opts.questionSetCode === sb.code;
+    for (const sb of filteredBubbles) {
+      const cx = sx(sb.xMm);
+      const cy = sy(sb.yMm);
+      const r = sw(sb.radiusMm);
+      const isPreFilledSet = opts.questionSetCode === sb.code;
 
-    if (isPreFilledSet) {
-      pdf.setFillColor(0, 0, 0);
-      pdf.setDrawColor(0, 0, 0);
-      pdf.setLineWidth(lw(0.38));
-      pdf.circle(cx, cy, r, 'FD');
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(pt(7.8));
-      pdf.setTextColor(255, 255, 255);
-      pdf.text(sb.code, cx, cy + r * 0.34, { align: 'center' });
-    } else {
-      pdf.setFillColor(255, 255, 255);
-      pdf.setDrawColor(15, 23, 42);
-      pdf.setLineWidth(lw(0.4));
-      pdf.circle(cx, cy, r, 'FD');
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(pt(8.2));
-      pdf.setTextColor(51, 65, 85);
-      pdf.text(sb.code, cx, cy + r * 0.34, { align: 'center' });
+      if (isPreFilledSet) {
+        pdf.setFillColor(0, 0, 0);
+        pdf.setDrawColor(0, 0, 0);
+        pdf.setLineWidth(lw(0.38));
+        pdf.circle(cx, cy, r, 'FD');
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(pt(7.8));
+        pdf.setTextColor(255, 255, 255);
+        pdf.text(sb.code, cx, cy + r * 0.34, { align: 'center' });
+      } else {
+        pdf.setFillColor(255, 255, 255);
+        pdf.setDrawColor(15, 23, 42);
+        pdf.setLineWidth(lw(0.4));
+        pdf.circle(cx, cy, r, 'FD');
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(pt(8.2));
+        pdf.setTextColor(51, 65, 85);
+        pdf.text(sb.code, cx, cy + r * 0.34, { align: 'center' });
+      }
     }
   }
 
@@ -484,15 +496,20 @@ function drawOmrSheetOnPdf(
  *   - 'blank': Blank write-in sheets (generates 2 blank sheets side-by-side on 1 page in 2-up mode)
  */
 export function downloadOmrSheetsPdf(options: OmrPrintableSheetOptions): void {
-  const clampedCount = Math.min(100, Math.max(10, Math.round(options.questionCount)));
+  const clampedCount = Math.min(100, Math.max(1, Math.round(options.questionCount)));
   const rollDigits = normalizeRollDigitCount(options.rollDigits);
   const layoutMode: OmrPdfLayoutMode = options.layoutMode || '1-up-portrait';
   const isTwoUp = layoutMode === '2-up-landscape';
   const layout = getCanonicalOmrLayout(clampedCount, rollDigits);
-  const examTitle = (options.examTitle || 'Sahayata Hub OMR Examination').trim();
+  const examTitle = (options.examTitle || 'School Sahayak OMR Examination').trim();
   const examDate = (options.examDate || '').trim();
   const classLabel = (options.classSectionLabel || '').trim();
   const questionSetCode: OmrSetCode | 'BLANK' = options.questionSetCode || 'BLANK';
+  const enabledSetCodes: OmrSetCode[] = Array.isArray(options.enabledSetCodes)
+    ? options.enabledSetCodes
+    : questionSetCode !== 'BLANK'
+    ? [questionSetCode]
+    : [];
 
   const sheetItems: Array<{ student?: OmrRosterStudent }> =
     options.mode === 'personalized' && options.students && options.students.length > 0
@@ -515,6 +532,7 @@ export function downloadOmrSheetsPdf(options: OmrPrintableSheetOptions): void {
     examDate,
     classLabel,
     questionSetCode,
+    enabledSetCodes,
     isTwoUp,
   };
 
@@ -596,12 +614,12 @@ export function downloadOmrSheetsPdf(options: OmrPrintableSheetOptions): void {
  * supporting 20 to 100 questions, Question Set Code (A-D), 2–5 digit Roll Number Grids,
  * 1-up Portrait & 2-up Landscape paper-saving layouts, and Personalized/Blank printing.
  */
-export function downloadPrintableOmrSheet(
+function buildPrintableOmrSheetPayload(
   questionCountOrOptions: number | OmrPrintableSheetOptions,
   langArg?: Language
-) {
+): { html: string; filename: string } {
   const opts = normalizeSheetOptions(questionCountOrOptions, langArg);
-  const clampedCount = Math.min(100, Math.max(10, Math.round(opts.questionCount)));
+  const clampedCount = Math.min(100, Math.max(1, Math.round(opts.questionCount)));
   const rollDigits = normalizeRollDigitCount(opts.rollDigits);
   const layoutMode: OmrPdfLayoutMode = opts.layoutMode || '1-up-portrait';
   const isTwoUp = layoutMode === '2-up-landscape';
@@ -609,10 +627,15 @@ export function downloadPrintableOmrSheet(
   const isOr = opts.lang === 'or';
   const examTitle =
     opts.examTitle?.trim() ||
-    (isOr ? 'ସହାୟତା ହବ୍ — OMR ଉତ୍ତର ପତ୍ର' : 'Sahayata Hub — Printable OMR Answer Sheet');
+    (isOr ? 'ସ୍କୁଲ୍ ସହାୟକ — OMR ଉତ୍ତର ପତ୍ର' : 'School Sahayak — Printable OMR Answer Sheet');
   const examDate = (opts.examDate || '').trim();
   const classLabel = (opts.classSectionLabel || '').trim();
   const questionSetCode: OmrSetCode | 'BLANK' = opts.questionSetCode || 'BLANK';
+  const enabledSetCodes: OmrSetCode[] = Array.isArray(opts.enabledSetCodes)
+    ? opts.enabledSetCodes
+    : questionSetCode !== 'BLANK'
+    ? [questionSetCode]
+    : [];
 
   const sheetItems: Array<{ student?: OmrRosterStudent }> =
     opts.mode === 'personalized' && opts.students && opts.students.length > 0
@@ -674,7 +697,8 @@ export function downloadPrintableOmrSheet(
 
   const columnsAbsHtml = renderColumnsHtml();
 
-  const setCodeBubblesHtml = sc.bubbles
+  const filteredSetBubbles = sc.bubbles.filter((sb) => enabledSetCodes.includes(sb.code));
+  const setCodeBubblesHtml = filteredSetBubbles
     .map((sb) => {
       const relX = sb.xMm - sc.leftMm - sb.radiusMm;
       const relY = sb.yMm - sc.topMm - sb.radiusMm;
@@ -684,11 +708,21 @@ export function downloadPrintableOmrSheet(
     })
     .join('');
 
-  const setCodeBoxHtml = `
+  // Conditional Set Code Rendering: completely blank when no set code option (A–D) is selected
+  const setCodeBoxHtml =
+    enabledSetCodes.length === 0
+      ? ''
+      : `
     <div class="set-code-box" style="left:${sc.leftMm.toFixed(2)}mm; top:${sc.topMm.toFixed(2)}mm; width:${sc.widthMm.toFixed(2)}mm; height:${sc.heightMm.toFixed(2)}mm;">
       <div class="set-code-label" style="width:${sc.labelWidthMm.toFixed(2)}mm;">
         <div class="set-code-title">QUESTION SET</div>
-        <div class="set-code-sub">${questionSetCode !== 'BLANK' ? `SET ${questionSetCode} LOCKED` : 'DARKEN SET CODE'}</div>
+        <div class="set-code-sub">${
+          questionSetCode !== 'BLANK' && enabledSetCodes.includes(questionSetCode)
+            ? `SET ${questionSetCode} LOCKED`
+            : filteredSetBubbles.length === 1
+            ? `SET ${filteredSetBubbles[0].code}`
+            : 'DARKEN SET CODE'
+        }</div>
       </div>
       ${setCodeBubblesHtml}
     </div>`;
@@ -745,10 +779,16 @@ export function downloadPrintableOmrSheet(
         <div class="marker-dot rm" aria-hidden="true"></div>
         <div class="marker-dot bm" aria-hidden="true"></div>
         <div class="marker-dot lm" aria-hidden="true"></div>
+        ${OMR_16_POINT_FIDUCIALS.filter((d) => d.kind === 'quarter')
+          .map(
+            (d) =>
+              `<div aria-hidden="true" style="position:absolute; left:${(d.xMm - d.radiusMm).toFixed(2)}mm; top:${(d.yMm - d.radiusMm).toFixed(2)}mm; width:${(d.radiusMm * 2).toFixed(2)}mm; height:${(d.radiusMm * 2).toFixed(2)}mm; border-radius:9999px; background:#000;"></div>`
+          )
+          .join('')}
 
         <div class="left-header">
           <div class="exam-title">${escapeHtml(examTitle)}</div>
-          <div class="exam-sub">SAHAYATA HUB · ${clampedCount}Q OMR · ${rollDigits}-DIGIT ROLL${
+          <div class="exam-sub">SAHAYATA SMART SCHOOL · ${clampedCount}Q OMR · ${rollDigits}-DIGIT ROLL${
       examDate ? ` · ${escapeHtml(examDate)}` : ''
     }</div>
 
@@ -759,9 +799,17 @@ export function downloadPrintableOmrSheet(
       isPersonalized && student ? escapeHtml(student.name) : ''
     }</span>
             </div>
-            <div class="info-row">
-              <span class="info-lbl">${isOr ? 'ଶ୍ରେଣୀ / ବିଭାଗ:' : 'CLASS / SEC:'}</span>
-              <span class="info-val ${classLabel ? 'prefilled' : ''}">${escapeHtml(classLabel)}</span>
+            <div class="info-row two-col">
+              <div>
+                <span class="info-lbl">${isOr ? 'ଶ୍ରେଣୀ / ବିଭାଗ:' : 'CLASS / SEC:'}</span>
+                <span class="info-val ${classLabel ? 'prefilled' : ''}">${escapeHtml(classLabel)}</span>
+              </div>
+              <div>
+                <span class="info-lbl">${isOr ? 'ୟୁଜର ID:' : 'USER ID:'}</span>
+                <span class="info-val mono ${isPersonalized && student && (student.userId || student.admissionNo) ? 'prefilled' : ''}">${
+      isPersonalized && student ? escapeHtml(student.userId || student.admissionNo || '') : ''
+    }</span>
+              </div>
             </div>
             <div class="info-row two-col">
               <div>
@@ -1259,21 +1307,238 @@ export function downloadPrintableOmrSheet(
 
   const modeSlug = opts.mode === 'personalized' ? `personalized-${sheetItems.length}` : 'blank';
   const layoutSlug = isTwoUp ? '2up-a4l' : '1up-a4p';
-  triggerFileDownload(
+  return {
     html,
-    `sahayata-hub-omr-${clampedCount}q-${rollDigits}d-${layoutSlug}-${modeSlug}.html`,
-    'text/html;charset=utf-8'
-  );
+    filename: `sahayata-hub-omr-${clampedCount}q-${rollDigits}d-${layoutSlug}-${modeSlug}.html`,
+  };
 }
 
-function getGradeLabel(pct: number): string {
+export function downloadPrintableOmrSheet(
+  questionCountOrOptions: number | OmrPrintableSheetOptions,
+  langArg?: Language
+) {
+  const { html, filename } = buildPrintableOmrSheetPayload(questionCountOrOptions, langArg);
+  triggerFileDownload(html, filename, 'text/html;charset=utf-8');
+}
+
+/**
+ * Prints the millimeter-locked OMR sheet(s) directly using a hidden iframe
+ * to avoid popup blockers and window.open inside embedded frames.
+ */
+export function printOmrSheetsDirect(
+  questionCountOrOptions: number | OmrPrintableSheetOptions,
+  langArg?: Language
+): void {
+  const { html } = buildPrintableOmrSheetPayload(questionCountOrOptions, langArg);
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.style.opacity = '0';
+  iframe.style.pointerEvents = 'none';
+  document.body.appendChild(iframe);
+
+  const cleanup = () => {
+    window.setTimeout(() => {
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+    }, 1000);
+  };
+
+  iframe.onload = () => {
+    const win = iframe.contentWindow;
+    if (!win) {
+      cleanup();
+      return;
+    }
+    try {
+      win.focus();
+      win.print();
+    } finally {
+      cleanup();
+    }
+  };
+  iframe.srcdoc = html;
+}
+
+/**
+ * Official BSE Odisha percentage grading scale.
+ * A1 (90–100), A2 (80–89), B1 (70–79), B2 (60–69), C (50–59), D (40–49), E (33–39), F (<33).
+ */
+export function getBseOdishaGrade(pct: number): string {
   if (pct >= 90) return 'A1';
   if (pct >= 80) return 'A2';
   if (pct >= 70) return 'B1';
   if (pct >= 60) return 'B2';
   if (pct >= 50) return 'C';
-  if (pct >= 33) return 'D';
-  return 'Needs Improvement';
+  if (pct >= 40) return 'D';
+  if (pct >= 33) return 'E';
+  return 'F';
+}
+
+function getGradeLabel(pct: number): string {
+  return getBseOdishaGrade(pct);
+}
+
+export interface RankedOmrRecord {
+  record: OmrBatchRecord;
+  rank: number;
+  totalMarks: number;
+  maxMarks: number;
+  percentage: number;
+  grade: string;
+  correctWithGrace: number;
+  wrongWithInvalid: number;
+  unattempted: number;
+}
+
+export function computeRankedOmrRecords(
+  records: OmrBatchRecord[],
+  marksPerQuestion = 1,
+  negativeMarks = 0
+): RankedOmrRecord[] {
+  const safeMarks = Number.isFinite(marksPerQuestion) && marksPerQuestion > 0 ? marksPerQuestion : 1;
+  const safeNeg = Number.isFinite(negativeMarks) && negativeMarks >= 0 ? negativeMarks : 0;
+
+  const enriched = records.map((record) => {
+    const correctWithGrace = record.result.correctCount + (record.result.graceCount ?? 0);
+    const wrongWithInvalid =
+      record.result.incorrectCount + (record.result.invalidMultipleCount ?? 0);
+    const unattempted = record.result.unattemptedCount;
+    const rawTotal = correctWithGrace * safeMarks - wrongWithInvalid * safeNeg;
+    const totalMarks = Math.round(rawTotal * 100) / 100;
+    const maxMarks = Math.round(record.result.totalQuestions * safeMarks * 100) / 100;
+    const percentage =
+      maxMarks > 0
+        ? Math.round(Math.max(0, (totalMarks / maxMarks) * 100) * 10) / 10
+        : 0;
+    const grade = getBseOdishaGrade(percentage);
+    return {
+      record,
+      rank: 1,
+      totalMarks,
+      maxMarks,
+      percentage,
+      grade,
+      correctWithGrace,
+      wrongWithInvalid,
+      unattempted,
+    };
+  });
+
+  enriched.sort((a, b) => {
+    if (b.totalMarks !== a.totalMarks) return b.totalMarks - a.totalMarks;
+    if (b.percentage !== a.percentage) return b.percentage - a.percentage;
+    return a.record.rollNumber.localeCompare(b.record.rollNumber, undefined, { numeric: true });
+  });
+
+  // Standard competition ranking (1, 1, 3)
+  let currentRank = 1;
+  for (let i = 0; i < enriched.length; i++) {
+    if (i > 0 && enriched[i].totalMarks < enriched[i - 1].totalMarks) {
+      currentRank = i + 1;
+    }
+    enriched[i].rank = currentRank;
+  }
+
+  return enriched;
+}
+
+function escapeCsvCell(value: string | number | undefined | null): string {
+  const str = String(value ?? '');
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Downloads a UTF-8 CSV (with Excel BOM for Odia/Unicode compatibility) containing
+ * Rank, Roll Number, Student Name, Total Marks, Max Marks, Percentage, and BSE Odisha Grade.
+ */
+export function exportOmrResultsToCsv(
+  records: OmrBatchRecord[],
+  options: {
+    examTitle: string;
+    subject?: string;
+    section?: string;
+    examDate?: string;
+    marksPerQuestion?: number;
+    negativeMarks?: number;
+    includeSetCode?: boolean;
+  }
+): void {
+  if (records.length === 0) return;
+
+  const ranked = computeRankedOmrRecords(
+    records,
+    options.marksPerQuestion ?? 1,
+    options.negativeMarks ?? 0
+  );
+
+  const headers = [
+    'Rank',
+    'Roll Number',
+    'Student Name',
+    ...(options.includeSetCode ? ['Set Code'] : []),
+    'Total Marks',
+    'Max Marks',
+    'Percentage (%)',
+    'BSE Odisha Grade',
+    'Correct',
+    'Grace',
+    'Incorrect',
+    'Unattempted',
+    'Exam Name',
+    'Subject',
+    'Section',
+    'Exam Date',
+  ];
+
+  const rows = ranked.map((entry) => {
+    const rec = entry.record;
+    return [
+      entry.rank,
+      rec.rollNumber || rec.detectedRollNumber || '',
+      rec.studentName || '',
+      ...(options.includeSetCode ? [rec.questionSetCode || ''] : []),
+      entry.totalMarks,
+      entry.maxMarks,
+      entry.percentage,
+      entry.grade,
+      rec.result.correctCount,
+      rec.result.graceCount ?? 0,
+      entry.wrongWithInvalid,
+      entry.unattempted,
+      rec.examTitle || options.examTitle || '',
+      options.subject || '',
+      options.section || '',
+      rec.examDate || options.examDate || '',
+    ];
+  });
+
+  const csvContent =
+    '\uFEFF' +
+    [headers, ...rows]
+      .map((row) => row.map(escapeCsvCell).join(','))
+      .join('\r\n');
+
+  const safeSlug = (options.examTitle || 'omr-results')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 48);
+
+  triggerFileDownload(
+    csvContent,
+    `${safeSlug || 'omr-results'}-${options.examDate || new Date().toISOString().slice(0, 10)}.csv`,
+    'text/csv;charset=utf-8'
+  );
 }
 
 /**
@@ -1299,39 +1564,47 @@ export function exportOmrBatchToExcel(
   );
   const resolvedExamDate = exportOptions?.examDate || records[0]?.examDate || '';
 
-  // Sheet 1: Ranked Class Results Summary (with Exam Name, Date, Set Code & Auto-Mapped Student Name)
-  const summaryRows = sortedByScore.map((rec, idx) => ({
-    Rank: idx + 1,
-    'Exam Name': rec.examTitle || examTitle,
-    'Exam Date': rec.examDate || resolvedExamDate || '—',
-    'Class / Section': rec.classSectionLabel || '—',
-    'Roll Number': rec.rollNumber || rec.detectedRollNumber || '—',
-    'Student Name': rec.studentName || `Student ${idx + 1}`,
-    'Set Code': rec.questionSetCode ? `Set ${rec.questionSetCode}` : 'Set A',
-    'Roster Match':
-      rec.rosterMatchStatus === 'MATCHED'
-        ? 'Auto-Matched'
-        : rec.rosterMatchStatus === 'MANUAL'
-        ? 'Manual Entry'
-        : 'Unmapped',
-    'Total Questions': rec.result.totalQuestions,
-    Correct: rec.result.correctCount,
-    'Grace Marks': rec.result.graceCount ?? 0,
-    Incorrect: rec.result.incorrectCount,
-    'Invalid (Multiple)': rec.result.invalidMultipleCount ?? 0,
-    Blank: rec.result.unattemptedCount,
-    'Final Score': rec.result.score,
-    'Accuracy (%)': rec.result.accuracyPercent,
-    Grade: getGradeLabel(rec.result.accuracyPercent),
-    'Scan Time (s)': Number((rec.scanDurationMs / 1000).toFixed(2)),
-    'Scanned At': new Date(rec.scannedAt).toLocaleString(),
-  }));
+  // Sheet 1: Ranked Class Results Summary (with Exam Name, Date, Set Code, Attempted, Unattempted & Final Score X/N)
+  const summaryRows = sortedByScore.map((rec, idx) => {
+    const totalQ = rec.result.totalQuestions;
+    const attemptedQ =
+      rec.result.attemptedCount ?? Math.max(0, totalQ - rec.result.unattemptedCount);
+    return {
+      Rank: idx + 1,
+      'Exam Name': rec.examTitle || examTitle,
+      'Exam Date': rec.examDate || resolvedExamDate || '—',
+      'Class / Section': rec.classSectionLabel || '—',
+      'Roll Number': rec.rollNumber || rec.detectedRollNumber || '—',
+      'Student Name': rec.studentName || `Student ${idx + 1}`,
+      'Set Code': rec.questionSetCode ? `Set ${rec.questionSetCode}` : 'Set A',
+      'Roster Match':
+        rec.rosterMatchStatus === 'MATCHED'
+          ? 'Auto-Matched'
+          : rec.rosterMatchStatus === 'MANUAL'
+          ? 'Manual Entry'
+          : 'Unmapped',
+      'Total Questions': totalQ,
+      Attempted: attemptedQ,
+      Correct: rec.result.correctCount,
+      'Grace Marks': rec.result.graceCount ?? 0,
+      Incorrect: rec.result.incorrectCount,
+      'Invalid (Multiple)': rec.result.invalidMultipleCount ?? 0,
+      Unattempted: rec.result.unattemptedCount,
+      'Marks Obtained': rec.result.score,
+      'Final Score': `${rec.result.score} / ${totalQ}`,
+      'Accuracy (%)': rec.result.accuracyPercent,
+      Grade: getGradeLabel(rec.result.accuracyPercent),
+      'Scan Time (s)': Number((rec.scanDurationMs / 1000).toFixed(2)),
+      'Scanned At': new Date(rec.scannedAt).toLocaleString(),
+    };
+  });
 
   const avgScore =
     records.reduce((acc, r) => acc + r.result.score, 0) / Math.max(1, records.length);
   const avgAccuracy =
     records.reduce((acc, r) => acc + r.result.accuracyPercent, 0) / Math.max(1, records.length);
   const highestScore = sortedByScore[0]?.result.score ?? 0;
+  const summaryTotalQ = sortedByScore[0]?.result.totalQuestions ?? 0;
 
   summaryRows.push({
     Rank: 0,
@@ -1342,7 +1615,16 @@ export function exportOmrBatchToExcel(
     'Student Name': 'CLASS AVERAGE / SUMMARY',
     'Set Code': '',
     'Roster Match': '',
-    'Total Questions': sortedByScore[0]?.result.totalQuestions ?? 0,
+    'Total Questions': summaryTotalQ,
+    Attempted: Number(
+      (
+        records.reduce(
+          (acc, r) =>
+            acc + (r.result.attemptedCount ?? Math.max(0, r.result.totalQuestions - r.result.unattemptedCount)),
+          0
+        ) / Math.max(1, records.length)
+      ).toFixed(1)
+    ),
     Correct: Number(
       (
         records.reduce((acc, r) => acc + r.result.correctCount, 0) / Math.max(1, records.length)
@@ -1365,13 +1647,14 @@ export function exportOmrBatchToExcel(
         Math.max(1, records.length)
       ).toFixed(1)
     ),
-    Blank: Number(
+    Unattempted: Number(
       (
         records.reduce((acc, r) => acc + r.result.unattemptedCount, 0) /
         Math.max(1, records.length)
       ).toFixed(1)
     ),
-    'Final Score': Number(avgScore.toFixed(2)),
+    'Marks Obtained': Number(avgScore.toFixed(2)),
+    'Final Score': `${Number(avgScore.toFixed(1))} / ${summaryTotalQ}`,
     'Accuracy (%)': Number(avgAccuracy.toFixed(1)),
     Grade: `High: ${highestScore}`,
     'Scan Time (s)': Number(
@@ -1395,12 +1678,14 @@ export function exportOmrBatchToExcel(
     { wch: 10 },
     { wch: 14 },
     { wch: 15 },
-    { wch: 10 },
-    { wch: 13 },
     { wch: 11 },
-    { wch: 17 },
     { wch: 10 },
     { wch: 12 },
+    { wch: 11 },
+    { wch: 17 },
+    { wch: 13 },
+    { wch: 14 },
+    { wch: 14 },
     { wch: 13 },
     { wch: 18 },
     { wch: 13 },
@@ -1465,7 +1750,7 @@ export function exportOmrBatchToExcel(
       'Roll Number': rec.rollNumber || rec.detectedRollNumber || '—',
       'Student Name': rec.studentName || 'Unnamed Student',
       'Set Code': rec.questionSetCode ? `Set ${rec.questionSetCode}` : 'Set A',
-      Score: rec.result.score,
+      Score: `${rec.result.score} / ${rec.result.totalQuestions}`,
     };
     const bMap = new Map(rec.result.breakdown.map((b) => [b.questionNumber, b.markedOption]));
     for (const q of allQuestionNums) {
@@ -1480,7 +1765,7 @@ export function exportOmrBatchToExcel(
     { wch: 14 },
     { wch: 24 },
     { wch: 10 },
-    { wch: 10 },
+    { wch: 12 },
     ...allQuestionNums.map(() => ({ wch: 5 })),
   ];
   XLSX.utils.book_append_sheet(wb, wsMatrix, 'Question_Matrix');
@@ -1516,6 +1801,262 @@ export function exportOmrBatchToExcel(
 }
 
 /**
+ * Generates a clean multi-page A4 PDF OMR Results Report covering all scanned students
+ * and every question from Q1 to Q{totalQuestions}, displaying Total Questions, Attempted,
+ * Correct, Incorrect, Unattempted, and Final Score (X / N).
+ */
+export function exportOmrResultsPdf(
+  records: OmrBatchRecord[],
+  examTitle: string,
+  examDate?: string
+): void {
+  if (records.length === 0) return;
+
+  const pdf = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+
+  const sortedByScore = [...records].sort(
+    (a, b) => b.result.score - a.result.score || b.result.accuracyPercent - a.result.accuracyPercent
+  );
+  const resolvedExamDate = examDate || sortedByScore[0]?.examDate || new Date().toISOString().slice(0, 10);
+
+  const drawPageHeader = (pageTitle: string) => {
+    pdf.setFillColor(15, 23, 42);
+    pdf.rect(0, 0, 210, 22, 'F');
+    pdf.setTextColor(255, 255, 255);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(13);
+    pdf.text((examTitle || 'OMR Evaluation Report').slice(0, 56), 14, 10);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8.5);
+    pdf.setTextColor(203, 213, 225);
+    pdf.text(
+      `SAHAYATA SMART SCHOOL OMR REPORT  |  Date: ${resolvedExamDate}  |  ${pageTitle}`,
+      14,
+      16.5
+    );
+  };
+
+  // Page 1+: Class Results Summary Table
+  drawPageHeader(`Class Summary (${sortedByScore.length} Students)`);
+  let y = 30;
+
+  const cols = [
+    { label: '#', x: 14 },
+    { label: 'Roll', x: 24 },
+    { label: 'Student Name', x: 42 },
+    { label: 'Total Q', x: 102 },
+    { label: 'Attempted', x: 118 },
+    { label: 'Correct', x: 138 },
+    { label: 'Wrong', x: 154 },
+    { label: 'Unatt.', x: 168 },
+    { label: 'Final Score', x: 183 },
+  ];
+
+  const drawSummaryTableHeader = (yPos: number) => {
+    pdf.setFillColor(241, 245, 249);
+    pdf.rect(12, yPos - 5, 186, 7.5, 'F');
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8);
+    pdf.setTextColor(15, 23, 42);
+    for (const c of cols) {
+      pdf.text(c.label, c.x, yPos);
+    }
+  };
+
+  drawSummaryTableHeader(y);
+  y += 7;
+
+  sortedByScore.forEach((rec, idx) => {
+    if (y > 275) {
+      pdf.addPage('a4', 'portrait');
+      drawPageHeader(`Class Summary (cont.)`);
+      y = 30;
+      drawSummaryTableHeader(y);
+      y += 7;
+    }
+
+    const totalQ = rec.result.totalQuestions;
+    const attempted = rec.result.attemptedCount ?? Math.max(0, totalQ - rec.result.unattemptedCount);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8.2);
+    pdf.setTextColor(30, 41, 59);
+    pdf.text(String(idx + 1), cols[0].x, y);
+    pdf.text(String(rec.rollNumber || rec.detectedRollNumber || '—').slice(0, 10), cols[1].x, y);
+    pdf.text(String(rec.studentName || `Student ${idx + 1}`).slice(0, 30), cols[2].x, y);
+    pdf.text(String(totalQ), cols[3].x, y);
+    pdf.text(String(attempted), cols[4].x, y);
+    pdf.text(String(rec.result.correctCount), cols[5].x, y);
+    pdf.text(String(rec.result.incorrectCount), cols[6].x, y);
+    pdf.text(String(rec.result.unattemptedCount), cols[7].x, y);
+    pdf.setFont('helvetica', 'bold');
+    pdf.text(`${rec.result.score} / ${totalQ}`, cols[8].x, y);
+
+    pdf.setDrawColor(226, 232, 240);
+    pdf.setLineWidth(0.2);
+    pdf.line(12, y + 2, 198, y + 2);
+    y += 6.8;
+  });
+
+  // Individual Student Full Question-by-Question Breakdown Pages
+  for (const rec of sortedByScore) {
+    pdf.addPage('a4', 'portrait');
+    const totalQ = rec.result.totalQuestions;
+    const attempted = rec.result.attemptedCount ?? Math.max(0, totalQ - rec.result.unattemptedCount);
+    const displayName = rec.studentName || 'Student';
+    const rollText = rec.rollNumber || rec.detectedRollNumber || '—';
+
+    drawPageHeader(`Student Sheet: ${displayName} (Roll ${rollText})`);
+    let curY = 30;
+
+    // Student Banner
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(11);
+    pdf.setTextColor(15, 23, 42);
+    pdf.text(`${displayName}   |   Roll: ${rollText}   |   Set: ${rec.questionSetCode || 'A'}`, 14, curY);
+    curY += 6;
+
+    // 6 Required Score Metric Boxes
+    const metricBoxes = [
+      { label: 'Total Questions', val: String(totalQ) },
+      { label: 'Attempted', val: String(attempted) },
+      { label: 'Correct', val: String(rec.result.correctCount) },
+      { label: 'Incorrect', val: String(rec.result.incorrectCount) },
+      { label: 'Unattempted', val: String(rec.result.unattemptedCount) },
+      { label: 'Final Score', val: `${rec.result.score} / ${totalQ}` },
+    ];
+    const boxW = 29.5;
+    metricBoxes.forEach((mb, i) => {
+      const bx = 14 + i * (boxW + 1.8);
+      pdf.setFillColor(i === 5 ? 15 : 248, i === 5 ? 23 : 250, i === 5 ? 42 : 252);
+      pdf.setDrawColor(203, 213, 225);
+      pdf.rect(bx, curY, boxW, 13, 'FD');
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(6.6);
+      pdf.setTextColor(i === 5 ? 203 : 71, i === 5 ? 213 : 85, i === 5 ? 225 : 105);
+      pdf.text(mb.label, bx + 2, curY + 4.5);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(10);
+      pdf.setTextColor(i === 5 ? 255 : 15, i === 5 ? 255 : 23, i === 5 ? 255 : 42);
+      pdf.text(mb.val, bx + 2, curY + 10.5);
+    });
+    curY += 18;
+
+    if (rec.result.incompleteScanWarning) {
+      pdf.setFillColor(254, 242, 242);
+      pdf.setDrawColor(252, 165, 165);
+      pdf.rect(14, curY, 182, 10, 'FD');
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(7.5);
+      pdf.setTextColor(153, 27, 27);
+      pdf.text(`WARNING: ${rec.result.incompleteScanWarning.slice(0, 105)}`, 16, curY + 6.2);
+      curY += 14;
+    }
+
+    // 4-Column Question Breakdown Grid covering Q1 .. Q{totalQ}
+    const sortedRows = [...rec.result.breakdown].sort((a, b) => a.questionNumber - b.questionNumber);
+    const colCount = 4;
+    const rowsPerCol = Math.min(35, Math.ceil(sortedRows.length / colCount));
+    const colWidth = 44;
+    const colGap = 2.6;
+    const rowH = 5.4;
+
+    const drawGridHeaders = (startY: number) => {
+      for (let c = 0; c < colCount; c++) {
+        const cx = 14 + c * (colWidth + colGap);
+        pdf.setFillColor(226, 232, 240);
+        pdf.rect(cx, startY, colWidth, 6, 'F');
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(7.2);
+        pdf.setTextColor(15, 23, 42);
+        pdf.text('Q#', cx + 2, startY + 4.2);
+        pdf.text('Ans', cx + 11, startY + 4.2);
+        pdf.text('Key', cx + 23, startY + 4.2);
+        pdf.text('Res', cx + 33, startY + 4.2);
+      }
+    };
+
+    drawGridHeaders(curY);
+    curY += 7;
+
+    let offset = 0;
+    while (offset < sortedRows.length) {
+      if (offset > 0) {
+        pdf.addPage('a4', 'portrait');
+        drawPageHeader(`Student Sheet: ${displayName} (cont.)`);
+        curY = 30;
+        drawGridHeaders(curY);
+        curY += 7;
+      }
+
+      const pageSlice = sortedRows.slice(offset, offset + rowsPerCol * colCount);
+      const localRowsPerCol = Math.ceil(pageSlice.length / colCount);
+
+      for (let idx = 0; idx < pageSlice.length; idx++) {
+        const row = pageSlice[idx];
+        const c = Math.floor(idx / Math.max(1, localRowsPerCol));
+        const r = idx % Math.max(1, localRowsPerCol);
+        const cx = 14 + c * (colWidth + colGap);
+        const ry = curY + r * rowH;
+
+        if (r % 2 === 1) {
+          pdf.setFillColor(248, 250, 252);
+          pdf.rect(cx, ry - 3.6, colWidth, rowH, 'F');
+        }
+
+        const markedLabel =
+          row.markedOption === 'MULTIPLE'
+            ? 'INV'
+            : row.markedOption === 'BLANK' || !row.markedOption
+            ? '-'
+            : row.markedOption;
+        const statusTag =
+          row.status === 'CORRECT'
+            ? 'OK'
+            : row.status === 'GRACE'
+            ? '+1G'
+            : row.status === 'INVALID_MULTIPLE'
+            ? 'INV'
+            : row.status === 'UNATTEMPTED'
+            ? '--'
+            : 'X';
+
+        pdf.setFont('courier', 'bold');
+        pdf.setFontSize(7.5);
+        pdf.setTextColor(15, 23, 42);
+        pdf.text(String(row.questionNumber).padStart(2, '0'), cx + 2, ry);
+        pdf.setFont('courier', 'normal');
+        pdf.text(markedLabel, cx + 11, ry);
+        pdf.text(row.correctOption || '-', cx + 23, ry);
+
+        if (row.status === 'CORRECT' || row.status === 'GRACE') {
+          pdf.setTextColor(5, 150, 105);
+        } else if (row.status === 'UNATTEMPTED') {
+          pdf.setTextColor(100, 116, 139);
+        } else {
+          pdf.setTextColor(220, 38, 38);
+        }
+        pdf.setFont('courier', 'bold');
+        pdf.text(statusTag, cx + 33, ry);
+      }
+
+      offset += pageSlice.length;
+    }
+  }
+
+  const safeSlug =
+    (examTitle || 'omr-report')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'omr-report';
+  pdf.save(`${safeSlug}_results_${resolvedExamDate}.pdf`);
+}
+
+/**
  * Packages generated Source-to-Study Kit slides into a standalone, full-screen
  * playable browser slideshow (.html) with keyboard controls and speaker notes.
  */
@@ -1528,7 +2069,7 @@ export function downloadPlayablePresentation(kit: StudyKitResult, lang: Language
       title: kit.kitTitle,
       bullets: [kit.summary],
       speakerNotes: isOr
-        ? 'ସ୍ୱାଗତ। ଏହି ଉପସ୍ଥାପନାଟି ସହାୟତା ହବ୍ ଦ୍ୱାରା ପ୍ରସ୍ତୁତ କରାଯାଇଛି।'
+        ? 'ସ୍ୱାଗତ। ଏହି ଉପସ୍ଥାପନାଟି ସ୍କୁଲ୍ ସହାୟକ ଦ୍ୱାରା ପ୍ରସ୍ତୁତ କରାଯାଇଛି।'
         : 'Welcome. Use Left/Right arrow keys or on-screen buttons to navigate slides, press F for full screen, and N to toggle speaker notes.',
     },
     ...kit.slides.map((s) => ({
@@ -1547,7 +2088,7 @@ export function downloadPlayablePresentation(kit: StudyKitResult, lang: Language
       ${
         slide.isCover
           ? `
-        <div class="cover-kicker">${isOr ? 'ସହାୟତା ହବ୍ · ଅଧ୍ୟୟନ ଉପସ୍ଥାପନା' : 'Sahayata Hub · Study Presentation'}</div>
+        <div class="cover-kicker">${isOr ? 'ସ୍କୁଲ୍ ସହାୟକ · ଅଧ୍ୟୟନ ଉପସ୍ଥାପନା' : 'School Sahayak · Study Presentation'}</div>
         <h1 class="cover-title">${escapeHtml(slide.title)}</h1>
         <p class="cover-summary">${escapeHtml(slide.bullets[0] || '')}</p>
       `

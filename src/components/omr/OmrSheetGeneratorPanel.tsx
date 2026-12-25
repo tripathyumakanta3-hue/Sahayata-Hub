@@ -1,6 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Columns2,
@@ -9,9 +8,8 @@ import {
   FileText,
   Printer,
   Scissors,
-  Square,
   UserCheck,
-  Users,
+  X,
 } from 'lucide-react';
 import type {
   Language,
@@ -24,36 +22,36 @@ import type {
 } from '../../types';
 import {
   getCanonicalOmrLayout,
-  OMR_PERIMETER_DOTS,
+  OMR_16_POINT_FIDUCIALS,
   OMR_ROLL_DIGITS,
   OMR_SHEET_SPEC,
   type CanonicalOmrLayout,
 } from '../../utils/omrLayout';
 import { formatClassSectionLabel, formatRollDigits } from '../../utils/omrRosterStore';
-import { clampExamQuestionCount, OMR_QUESTION_PRESETS, OMR_SET_CODES } from '../../utils/omrExamStore';
-import { downloadOmrSheetsPdf, downloadPrintableOmrSheet } from '../../utils/learnerExports';
+import { OMR_SET_CODES } from '../../utils/omrExamStore';
+import { sortStudentsByRollAndName } from '../../utils/evaluationSyncService';
+import {
+  downloadOmrSheetsPdf,
+  downloadPrintableOmrSheet,
+  printOmrSheetsDirect,
+} from '../../utils/learnerExports';
 
 interface OmrSheetGeneratorPanelProps {
   lang: Language;
   examTitle: string;
-  onChangeExamTitle: (val: string) => void;
   examDate?: string;
   questionCount: number;
-  onChangeQuestionCount: (count: number) => void;
   rollDigits: RollDigitCount;
-  onChangeRollDigits: (digits: RollDigitCount) => void;
+  /** Exact enabled set codes synced strictly from Setup (empty = blank set code block) */
+  enabledSetCodes?: OmrSetCode[];
+  /** Legacy boolean fallback if enabledSetCodes is omitted */
+  useSetCodes?: boolean;
   rosters: OmrClassSection[];
   selectedClassId: string;
-  onSelectClassId: (id: string) => void;
-  onOpenRosterManager: () => void;
+  onSelectClassId?: (classId: string) => void;
+  /** Optional close handler; renders as an immediate non-scrolling modal overlay */
+  onClose?: () => void;
 }
-
-const ROLL_DIGIT_OPTIONS: Array<{ digits: RollDigitCount; range: string }> = [
-  { digits: 2, range: '00–99' },
-  { digits: 3, range: '000–999' },
-  { digits: 4, range: '0000–9999' },
-  { digits: 5, range: '00000–99999' },
-];
 
 interface SingleOmrSvgContentProps {
   layout: CanonicalOmrLayout;
@@ -63,7 +61,7 @@ interface SingleOmrSvgContentProps {
   rollDigits: RollDigitCount;
   printMode: OmrPrintMode;
   classLabel: string;
-  questionSetCode: OmrSetCode | 'BLANK';
+  enabledSetCodes: OmrSetCode[];
   student?: OmrRosterStudent;
 }
 
@@ -75,7 +73,7 @@ const SingleOmrSvgContent: React.FC<SingleOmrSvgContentProps> = ({
   rollDigits,
   printMode,
   classLabel,
-  questionSetCode,
+  enabledSetCodes,
   student,
 }) => {
   const rg = layout.rollGrid;
@@ -93,7 +91,7 @@ const SingleOmrSvgContent: React.FC<SingleOmrSvgContentProps> = ({
         fill="#ffffff"
       />
 
-      {/* 8-Point Perimeter Registration Marks */}
+      {/* Silent 16-Point Perimeter Registration Marks */}
       <rect
         x={OMR_SHEET_SPEC.markOffsetMm}
         y={OMR_SHEET_SPEC.markOffsetMm}
@@ -122,22 +120,22 @@ const SingleOmrSvgContent: React.FC<SingleOmrSvgContentProps> = ({
         height={OMR_SHEET_SPEC.markSizeMm}
         fill="#000000"
       />
-      {OMR_PERIMETER_DOTS.filter((d) => d.kind === 'midpoint').map((dot) => (
+      {OMR_16_POINT_FIDUCIALS.filter((d) => d.kind !== 'corner').map((dot) => (
         <circle
-          key={dot.slot}
+          key={dot.id}
           cx={dot.xMm}
           cy={dot.yMm}
-          r={OMR_SHEET_SPEC.perimeterDotRadiusMm}
+          r={dot.radiusMm}
           fill="#000000"
         />
       ))}
 
       {/* Left Header & Student Info Card */}
       <text x={16} y={21.8} fontSize={4.6} fontWeight={800} fill="#0f172a">
-        {(examTitle || 'Sahayata Hub OMR Exam').slice(0, 34)}
+        {(examTitle || 'School Sahayak OMR Exam').slice(0, 34)}
       </text>
       <text x={16} y={26.6} fontSize={2.6} fontWeight={700} fill="#475569">
-        {`SAHAYATA HUB · ${questionCount}Q · ${rollDigits}-DIGIT ROLL${examDate ? ` · ${examDate}` : ''}`}
+        {`SAHAYATA SMART SCHOOL · ${questionCount}Q · ${rollDigits}-DIGIT ROLL${examDate ? ` · ${examDate}` : ''}`}
       </text>
 
       <rect
@@ -166,11 +164,21 @@ const SingleOmrSvgContent: React.FC<SingleOmrSvgContentProps> = ({
         CLASS:
       </text>
       {classLabel ? (
-        <text x={36} y={46.6} fontSize={3.2} fontWeight={700} fill="#0f172a">
-          {classLabel.slice(0, 28)}
+        <text x={36} y={46.6} fontSize={3.1} fontWeight={700} fill="#0f172a">
+          {classLabel.slice(0, 18)}
         </text>
       ) : (
-        <line x1={36} y1={47.4} x2={107} y2={47.4} stroke="#94a3b8" strokeWidth={0.3} />
+        <line x1={36} y1={47.4} x2={69} y2={47.4} stroke="#94a3b8" strokeWidth={0.3} />
+      )}
+      <text x={71} y={46.6} fontSize={2.6} fontWeight={800} fill="#334155">
+        ID:
+      </text>
+      {student && (student.userId || student.admissionNo) ? (
+        <text x={77} y={46.6} fontSize={2.85} fontWeight={800} fontFamily="monospace" fill="#065f46">
+          {(student.userId || student.admissionNo || '').slice(0, 14)}
+        </text>
+      ) : (
+        <line x1={77} y1={47.4} x2={107} y2={47.4} stroke="#94a3b8" strokeWidth={0.3} />
       )}
 
       <text x={19} y={56} fontSize={2.8} fontWeight={800} fill="#334155">
@@ -195,68 +203,71 @@ const SingleOmrSvgContent: React.FC<SingleOmrSvgContentProps> = ({
         <line x1={85} y1={56.8} x2={107} y2={56.8} stroke="#94a3b8" strokeWidth={0.3} />
       )}
 
-      {/* Question Set Code Bubble Row (A, B, C, D) */}
-      <rect
-        x={sc.leftMm}
-        y={sc.topMm}
-        width={sc.widthMm}
-        height={sc.heightMm}
-        fill="#ffffff"
-        stroke="#0f172a"
-        strokeWidth={0.42}
-      />
-      <rect
-        x={sc.leftMm}
-        y={sc.topMm}
-        width={sc.labelWidthMm}
-        height={sc.heightMm}
-        fill="#0f172a"
-      />
-      <text
-        x={sc.leftMm + sc.labelWidthMm / 2}
-        y={sc.topMm + 4.8}
-        textAnchor="middle"
-        fontSize={2.5}
-        fontWeight={800}
-        fill="#ffffff"
-      >
-        QUESTION SET
-      </text>
-      <text
-        x={sc.leftMm + sc.labelWidthMm / 2}
-        y={sc.topMm + 8.8}
-        textAnchor="middle"
-        fontSize={1.95}
-        fontWeight={600}
-        fill="#cbd5e1"
-      >
-        {questionSetCode !== 'BLANK' ? `SET ${questionSetCode} LOCKED` : 'DARKEN SET CODE'}
-      </text>
-      {sc.bubbles.map((sb) => {
-        const isFilled = questionSetCode === sb.code;
-        return (
-          <g key={`sc-${sb.code}`}>
-            <circle
-              cx={sb.xMm}
-              cy={sb.yMm}
-              r={sb.radiusMm}
-              fill={isFilled ? '#000000' : '#ffffff'}
-              stroke="#0f172a"
-              strokeWidth={0.4}
-            />
-            <text
-              x={sb.xMm}
-              y={sb.yMm + sb.radiusMm * 0.34}
-              textAnchor="middle"
-              fontSize={2.8}
-              fontWeight={800}
-              fill={isFilled ? '#ffffff' : '#334155'}
-            >
-              {sb.code}
-            </text>
-          </g>
-        );
-      })}
+      {/* Question Set Code Bubble Row — completely blank when no set code option (A–D) is selected */}
+      {enabledSetCodes.length > 0 && (
+        <g>
+          <rect
+            x={sc.leftMm}
+            y={sc.topMm}
+            width={sc.widthMm}
+            height={sc.heightMm}
+            fill="#ffffff"
+            stroke="#0f172a"
+            strokeWidth={0.42}
+          />
+          <rect
+            x={sc.leftMm}
+            y={sc.topMm}
+            width={sc.labelWidthMm}
+            height={sc.heightMm}
+            fill="#0f172a"
+          />
+          <text
+            x={sc.leftMm + sc.labelWidthMm / 2}
+            y={sc.topMm + 4.8}
+            textAnchor="middle"
+            fontSize={2.5}
+            fontWeight={800}
+            fill="#ffffff"
+          >
+            QUESTION SET
+          </text>
+          <text
+            x={sc.leftMm + sc.labelWidthMm / 2}
+            y={sc.topMm + 8.8}
+            textAnchor="middle"
+            fontSize={1.95}
+            fontWeight={600}
+            fill="#cbd5e1"
+          >
+            {enabledSetCodes.length === 1 ? `SET ${enabledSetCodes[0]}` : 'DARKEN SET CODE'}
+          </text>
+          {sc.bubbles
+            .filter((sb) => enabledSetCodes.includes(sb.code))
+            .map((sb) => (
+              <g key={`sc-${sb.code}`}>
+                <circle
+                  cx={sb.xMm}
+                  cy={sb.yMm}
+                  r={sb.radiusMm}
+                  fill="#ffffff"
+                  stroke="#0f172a"
+                  strokeWidth={0.4}
+                />
+                <text
+                  x={sb.xMm}
+                  y={sb.yMm + sb.radiusMm * 0.34}
+                  textAnchor="middle"
+                  fontSize={2.8}
+                  fontWeight={800}
+                  fill="#334155"
+                >
+                  {sb.code}
+                </text>
+              </g>
+            ))}
+        </g>
+      )}
 
       {/* Top-Right Roll Number Bubbling Grid */}
       <rect
@@ -498,46 +509,72 @@ const SingleOmrSvgContent: React.FC<SingleOmrSvgContentProps> = ({
 export const OmrSheetGeneratorPanel: React.FC<OmrSheetGeneratorPanelProps> = ({
   lang,
   examTitle,
-  onChangeExamTitle,
   examDate = '',
   questionCount,
-  onChangeQuestionCount,
   rollDigits,
-  onChangeRollDigits,
+  enabledSetCodes: enabledSetCodesProp,
+  useSetCodes = false,
   rosters,
   selectedClassId,
   onSelectClassId,
-  onOpenRosterManager,
+  onClose,
 }) => {
   const isOr = lang === 'or';
-  const [printMode, setPrintMode] = useState<OmrPrintMode>('personalized');
-  const [layoutMode, setLayoutMode] = useState<OmrPdfLayoutMode>(() =>
-    questionCount <= 50 ? '2-up-landscape' : '1-up-portrait'
-  );
-  const [questionSetCode, setQuestionSetCode] = useState<OmrSetCode | 'BLANK'>('BLANK');
-  const [selectAllStudents, setSelectAllStudents] = useState(true);
-  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
-  const [previewIdx, setPreviewIdx] = useState(0);
-  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [localClassId, setLocalClassId] = useState(selectedClassId || rosters[0]?.id || '');
+
+  useEffect(() => {
+    if (selectedClassId) {
+      setLocalClassId(selectedClassId);
+    } else if (rosters.length > 0 && !rosters.some((c) => c.id === localClassId)) {
+      setLocalClassId(rosters[0].id);
+    }
+  }, [localClassId, rosters, selectedClassId]);
 
   const activeClass = useMemo(
-    () => rosters.find((c) => c.id === selectedClassId) || rosters[0] || null,
-    [rosters, selectedClassId]
+    () => rosters.find((c) => c.id === localClassId) || rosters[0] || null,
+    [rosters, localClassId]
   );
 
   const sortedClassStudents = useMemo(() => {
     if (!activeClass) return [];
-    return [...activeClass.students].sort((a, b) =>
-      a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true })
-    );
+    return sortStudentsByRollAndName(activeClass.students);
   }, [activeClass]);
 
-  const studentsToPrint: OmrRosterStudent[] = useMemo(() => {
-    if (printMode !== 'personalized') return [];
-    if (selectAllStudents) return sortedClassStudents;
-    const picked = new Set(selectedStudentIds);
-    return sortedClassStudents.filter((s) => picked.has(s.id));
-  }, [printMode, selectAllStudents, selectedStudentIds, sortedClassStudents]);
+  const [printMode, setPrintMode] = useState<OmrPrintMode>(() =>
+    sortedClassStudents.length > 0 ? 'personalized' : 'blank'
+  );
+  const [layoutMode, setLayoutMode] = useState<OmrPdfLayoutMode>(() =>
+    questionCount <= 50 ? '2-up-landscape' : '1-up-portrait'
+  );
+  const [previewIdx, setPreviewIdx] = useState(0);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+
+  // Synced strictly from Setup — never mutated in Print View
+  const enabledSetCodes = useMemo<OmrSetCode[]>(() => {
+    if (Array.isArray(enabledSetCodesProp)) {
+      return OMR_SET_CODES.filter((c) => enabledSetCodesProp.includes(c));
+    }
+    return useSetCodes ? [...OMR_SET_CODES] : [];
+  }, [enabledSetCodesProp, useSetCodes]);
+
+  useEffect(() => {
+    if (!onClose) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onClose]);
+
+  const studentsToPrint: OmrRosterStudent[] = useMemo(
+    () => (printMode === 'personalized' ? sortedClassStudents : []),
+    [printMode, sortedClassStudents]
+  );
 
   const isTwoUp = layoutMode === '2-up-landscape';
 
@@ -559,48 +596,36 @@ export const OmrSheetGeneratorPanel: React.FC<OmrSheetGeneratorPanelProps> = ({
     : '';
 
   const classLabel = activeClass ? formatClassSectionLabel(activeClass) : '';
-
+  const hasRosterStudents = sortedClassStudents.length > 0;
   const totalSheetsCount =
-    printMode === 'personalized' ? studentsToPrint.length : isTwoUp ? 2 : 1;
+    printMode === 'personalized' && hasRosterStudents
+      ? studentsToPrint.length
+      : isTwoUp
+      ? 2
+      : 1;
   const totalA4Pages = isTwoUp
     ? Math.max(1, Math.ceil(totalSheetsCount / 2))
     : Math.max(1, totalSheetsCount);
 
-  const handleToggleStudent = (id: string) => {
-    setSelectAllStudents(false);
-    setSelectedStudentIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
-  };
-
-  const handleClassChange = (id: string) => {
-    onSelectClassId(id);
-    const chosen = rosters.find((r) => r.id === id);
-    if (chosen) {
-      onChangeRollDigits(chosen.rollDigits);
-    }
-    setSelectAllStudents(true);
-    setSelectedStudentIds([]);
-    setPreviewIdx(0);
-  };
+  const buildSheetOptions = () => ({
+    questionCount,
+    rollDigits,
+    mode: printMode === 'personalized' && hasRosterStudents ? ('personalized' as const) : ('blank' as const),
+    layoutMode,
+    examTitle,
+    examDate,
+    questionSetCode: 'BLANK' as const,
+    enabledSetCodes,
+    classSectionLabel: classLabel || undefined,
+    students: printMode === 'personalized' && hasRosterStudents ? studentsToPrint : undefined,
+    lang,
+  });
 
   const handleDownloadPdf = () => {
-    if (printMode === 'personalized' && studentsToPrint.length === 0) return;
     setIsGeneratingPdf(true);
     window.setTimeout(() => {
       try {
-        downloadOmrSheetsPdf({
-          questionCount,
-          rollDigits,
-          mode: printMode,
-          layoutMode,
-          examTitle,
-          examDate,
-          questionSetCode,
-          classSectionLabel: classLabel || undefined,
-          students: printMode === 'personalized' ? studentsToPrint : undefined,
-          lang,
-        });
+        downloadOmrSheetsPdf(buildSheetOptions());
       } finally {
         setIsGeneratingPdf(false);
       }
@@ -608,620 +633,347 @@ export const OmrSheetGeneratorPanel: React.FC<OmrSheetGeneratorPanelProps> = ({
   };
 
   const handleDownloadHtml = () => {
-    if (printMode === 'personalized' && studentsToPrint.length === 0) return;
-    downloadPrintableOmrSheet({
-      questionCount,
-      rollDigits,
-      mode: printMode,
-      layoutMode,
-      examTitle,
-      examDate,
-      questionSetCode,
-      classSectionLabel: classLabel || undefined,
-      students: printMode === 'personalized' ? studentsToPrint : undefined,
-      lang,
-    });
+    downloadPrintableOmrSheet(buildSheetOptions());
   };
 
-  return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-      {/* Left Configuration Column */}
-      <section className="space-y-4 lg:col-span-5">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 space-y-5">
-          <div>
-            <h3 className="text-base font-extrabold text-slate-900">
-              {isOr ? 'A4 OMR ପତ୍ର ପ୍ରିଣ୍ଟ ଓ PDF ଜେନେରେଟର' : 'A4 OMR Sheet & PDF Generator'}
-            </h3>
-            <p className="mt-0.5 text-xs text-slate-500">
-              {isOr
-                ? '୮-ଡଟ୍ ପେରିମିଟର ଆଲାଇନମେଣ୍ଟ, Question Set (A–D) ଓ 20–100 ପ୍ରଶ୍ନ ସହିତ ସଠିକ୍ A4 PDF।'
-                : '8-point perimeter dots, Question Set Code (A–D), and 20–100 MCQs calibrated 1:1 with the camera scanner.'}
-            </p>
-          </div>
+  const handlePrintNow = () => {
+    printOmrSheetsDirect(buildSheetOptions());
+  };
 
-          {/* Exam Title */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <label className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                {isOr ? 'ପରୀକ୍ଷାର ଶୀର୍ଷକ' : 'Exam / Test Title'}
-              </label>
-              {examDate && (
-                <span className="font-mono-tabular text-xs font-semibold text-slate-500">
-                  {examDate}
-                </span>
-              )}
-            </div>
-            <input
-              type="text"
-              value={examTitle}
-              onChange={(e) => onChangeExamTitle(e.target.value)}
-              placeholder="Unit Test 1 — Science"
-              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
-            />
-          </div>
+  const setSummaryLabel =
+    enabledSetCodes.length === 0
+      ? isOr
+        ? 'Blank Set'
+        : 'Blank Set'
+      : `Set ${enabledSetCodes.join(', ')}`;
 
-          {/* Flexible Question Count (20 to 100) */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <label className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                {isOr ? 'MCQ ପ୍ରଶ୍ନ ସଂଖ୍ୟା (20–100)' : 'MCQ Questions (20–100)'}
-              </label>
-              <div className="flex items-center gap-2">
-                <span className="font-mono-tabular text-xs font-bold text-emerald-700">
-                  {layout.numCols} {isOr ? 'ସ୍ତମ୍ଭ' : 'Cols'}
-                </span>
-                <input
-                  type="number"
-                  min={20}
-                  max={100}
-                  value={questionCount}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v)) onChangeQuestionCount(clampExamQuestionCount(v));
-                  }}
-                  aria-label="Custom MCQ count"
-                  className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-center font-mono-tabular text-xs font-extrabold text-slate-900 focus:border-emerald-600 focus:outline-none"
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {OMR_QUESTION_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => onChangeQuestionCount(preset)}
-                  className={`min-h-[38px] rounded-lg font-mono-tabular text-xs font-extrabold transition cursor-pointer ${
-                    questionCount === preset
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  {preset}Q
-                </button>
-              ))}
-            </div>
-            <input
-              type="range"
-              min={20}
-              max={100}
-              step={1}
-              value={questionCount}
-              onChange={(e) => onChangeQuestionCount(clampExamQuestionCount(Number(e.target.value)))}
-              className="mt-2.5 w-full accent-emerald-700"
-            />
-          </div>
-
-          {/* Dual A4 PDF Layout Selector (1-Up Portrait vs 2-Up Landscape) */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <label className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                {isOr ? 'A4 PDF ପେପର ଲେଆଉଟ୍' : 'A4 PDF Page Layout'}
-              </label>
-              <span className="font-mono-tabular text-xs font-bold text-emerald-700">
-                {totalA4Pages} A4 {totalA4Pages === 1 ? 'page' : 'pages'}
-              </span>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setLayoutMode('1-up-portrait')}
-                className={`flex min-h-[72px] flex-col items-start justify-center rounded-xl border p-3 text-left transition cursor-pointer ${
-                  layoutMode === '1-up-portrait'
-                    ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-extrabold">
-                  <FileText className="h-4 w-4 shrink-0" />
-                  <span>{isOr ? '1 ସିଟ୍ / A4 (Portrait)' : '1 Sheet / A4 Page'}</span>
-                </div>
-                <span
-                  className={`mt-1 text-[11px] leading-snug ${
-                    layoutMode === '1-up-portrait' ? 'text-slate-300' : 'text-slate-500'
-                  }`}
-                >
-                  {isOr ? 'ଫୁଲ୍ A4 ପୋର୍ଟ୍ରେଟ୍ (60–100Q ପାଇଁ ଉତ୍ତମ)' : 'Full A4 Portrait · ideal for 60–100Q'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setLayoutMode('2-up-landscape')}
-                className={`flex min-h-[72px] flex-col items-start justify-center rounded-xl border p-3 text-left transition cursor-pointer ${
-                  layoutMode === '2-up-landscape'
-                    ? 'border-emerald-700 bg-emerald-50 text-emerald-950 ring-1 ring-emerald-700'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-extrabold">
-                  <Columns2 className="h-4 w-4 shrink-0 text-emerald-700" />
-                  <span>{isOr ? '2 ସିଟ୍ / A4 (Landscape)' : '2 Sheets / A4 Page'}</span>
-                </div>
-                <span className="mt-1 text-[11px] leading-snug text-slate-600">
-                  {isOr
-                    ? '୫୦% କାଗଜ ବଞ୍ଚାନ୍ତୁ · ମଝିରେ କଟ୍ ଲାଇନ୍ (20–50Q)'
-                    : 'A4 Landscape + dashed cut line · saves 50% paper'}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {/* Question Set Code Bubble Option */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <label className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                {isOr ? 'Question Set Code ବବଲ୍' : 'Question Set Code (A–D)'}
-              </label>
-              <span className="text-[11px] font-semibold text-slate-500">
-                {questionSetCode === 'BLANK'
-                  ? isOr
-                    ? 'ଛାତ୍ର ଗାଢ଼ କରିବେ'
-                    : 'Student darkens bubble'
-                  : isOr
-                  ? `Set ${questionSetCode} ପୂର୍ବ-ଗାଢ଼`
-                  : `Set ${questionSetCode} pre-darkened`}
-              </span>
-            </div>
-            <div className="grid grid-cols-5 gap-1.5">
-              <button
-                type="button"
-                onClick={() => setQuestionSetCode('BLANK')}
-                className={`min-h-[38px] rounded-lg text-xs font-extrabold transition cursor-pointer ${
-                  questionSetCode === 'BLANK'
-                    ? 'bg-slate-900 text-white'
-                    : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                {isOr ? 'ଖାଲି' : 'Blank'}
-              </button>
-              {OMR_SET_CODES.map((code) => (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => setQuestionSetCode(code)}
-                  className={`min-h-[38px] rounded-lg font-mono-tabular text-xs font-extrabold transition cursor-pointer ${
-                    questionSetCode === code
-                      ? 'bg-emerald-700 text-white'
-                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  Set {code}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Configurable Roll Number Grid (2-5 Digits) */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <label className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                {isOr ? 'ରୋଲ୍ ନମ୍ବର ଗ୍ରିଡ୍ ଅଙ୍କ' : 'Roll Number Bubbling Grid'}
-              </label>
-              <span className="font-mono-tabular text-xs font-bold text-slate-500">
-                {rollDigits} × 0–9
-              </span>
-            </div>
-            <div className="grid grid-cols-4 gap-2">
-              {ROLL_DIGIT_OPTIONS.map((opt) => {
-                const active = rollDigits === opt.digits;
-                return (
-                  <button
-                    key={opt.digits}
-                    type="button"
-                    onClick={() => onChangeRollDigits(opt.digits)}
-                    className={`flex min-h-[52px] flex-col items-center justify-center rounded-xl border px-2 py-1.5 text-center transition cursor-pointer ${
-                      active
-                        ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
-                        : 'border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50'
-                    }`}
-                  >
-                    <span className="font-mono-tabular text-sm font-extrabold">
-                      {opt.digits} {isOr ? 'ଅଙ୍କ' : 'Digits'}
-                    </span>
-                    <span
-                      className={`font-mono-tabular text-[10px] font-medium ${
-                        active ? 'text-emerald-100' : 'text-slate-400'
-                      }`}
-                    >
-                      {opt.range}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Dual Printing Mode Toggle */}
-          <div>
-            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-slate-600">
-              {isOr ? 'ପ୍ରିଣ୍ଟିଂ ମୋଡ୍' : 'Student Details Mode'}
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setPrintMode('personalized')}
-                className={`flex min-h-[64px] flex-col items-start justify-center rounded-xl border p-3 text-left transition cursor-pointer ${
-                  printMode === 'personalized'
-                    ? 'border-emerald-700 bg-emerald-50 text-emerald-950 ring-1 ring-emerald-700'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-extrabold">
-                  <UserCheck className="h-4 w-4 text-emerald-700" />
-                  {isOr ? 'ପୂର୍ବ-ପୂରିତ (Pre-filled)' : 'Pre-filled Student Mode'}
-                </div>
-                <span className="mt-0.5 text-[11px] leading-snug text-slate-600">
-                  {isOr
-                    ? 'ନାମ, ରୋଲ୍ ଓ ରୋଲ୍ ଗୋଲ ଗାଢ଼ ହୋଇ ପ୍ରିଣ୍ଟ ହେବ'
-                    : 'Pre-fills Name, Roll & darkened Roll bubbles'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setPrintMode('blank')}
-                className={`flex min-h-[64px] flex-col items-start justify-center rounded-xl border p-3 text-left transition cursor-pointer ${
-                  printMode === 'blank'
-                    ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-extrabold">
-                  <FileText className="h-4 w-4" />
-                  {isOr ? 'ଖାଲି OMR (Blank)' : 'Blank Mode'}
-                </div>
-                <span
-                  className={`mt-0.5 text-[11px] leading-snug ${
-                    printMode === 'blank' ? 'text-slate-300' : 'text-slate-500'
-                  }`}
-                >
-                  {isOr
-                    ? 'ଛାତ୍ର ନିଜେ ନାମ ଓ ରୋଲ୍ ଗୋଲ ପୂରଣ କରିବେ'
-                    : 'Students write Name & bubble Roll manually'}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {/* Personalized Mode: Class & Student Selector */}
-          {printMode === 'personalized' && (
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                  {isOr ? 'ଶ୍ରେଣୀ ଓ ବିଭାଗ ବାଛନ୍ତୁ' : 'Class & Section Roster'}
-                </label>
-                <button
-                  type="button"
-                  onClick={onOpenRosterManager}
-                  className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
-                >
-                  {isOr ? 'ତାଲିକା ପରିଚାଳନା →' : 'Manage Classes →'}
-                </button>
-              </div>
-
-              {rosters.length > 0 ? (
-                <>
-                  <select
-                    value={activeClass?.id || ''}
-                    onChange={(e) => handleClassChange(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
-                  >
-                    {rosters.map((cls) => (
-                      <option key={cls.id} value={cls.id}>
-                        {formatClassSectionLabel(cls)} ({cls.students.length} students ·{' '}
-                        {cls.rollDigits}-Digit)
-                      </option>
-                    ))}
-                  </select>
-
-                  {sortedClassStudents.length > 0 ? (
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-xs">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectAllStudents(true);
-                            setSelectedStudentIds([]);
-                          }}
-                          className="inline-flex items-center gap-1.5 font-bold text-slate-800 cursor-pointer"
-                        >
-                          {selectAllStudents ? (
-                            <CheckSquare className="h-4 w-4 text-emerald-700" />
-                          ) : (
-                            <Square className="h-4 w-4 text-slate-400" />
-                          )}
-                          {isOr
-                            ? `ସମସ୍ତ ଛାତ୍ର (${sortedClassStudents.length})`
-                            : `All Students (${sortedClassStudents.length} sheets)`}
-                        </button>
-                        <span className="font-mono-tabular font-bold text-emerald-700">
-                          {studentsToPrint.length} → {totalA4Pages} A4 {totalA4Pages === 1 ? 'pg' : 'pgs'}
-                        </span>
-                      </div>
-
-                      <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1.5">
-                        {sortedClassStudents.map((stu) => {
-                          const checked =
-                            selectAllStudents || selectedStudentIds.includes(stu.id);
-                          return (
-                            <label
-                              key={stu.id}
-                              className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs hover:bg-slate-50"
-                            >
-                              <span className="flex items-center gap-2 truncate">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => {
-                                    if (selectAllStudents) {
-                                      setSelectAllStudents(false);
-                                      setSelectedStudentIds(
-                                        sortedClassStudents
-                                          .filter((s) => s.id !== stu.id)
-                                          .map((s) => s.id)
-                                      );
-                                    } else {
-                                      handleToggleStudent(stu.id);
-                                    }
-                                  }}
-                                  className="h-4 w-4 rounded accent-emerald-700"
-                                />
-                                <span className="font-mono-tabular font-bold text-slate-900">
-                                  {formatRollDigits(stu.rollNumber, rollDigits)}
-                                </span>
-                                <span className="truncate font-medium text-slate-700">
-                                  {stu.name}
-                                </span>
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="rounded-lg border border-dashed border-amber-300 bg-amber-50 p-3 text-xs font-medium text-amber-900">
-                      {isOr
-                        ? 'ଏହି ଶ୍ରେଣୀରେ କୌଣସି ଛାତ୍ର ନାହାନ୍ତି। ପ୍ରଥମେ ତାଲିକା ଯୋଗ କରନ୍ତୁ।'
-                        : 'This class has no students yet. Add students in Manage Classes to print pre-filled sheets.'}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onOpenRosterManager}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-emerald-400 bg-white px-3 py-3 text-xs font-bold text-emerald-800 hover:bg-emerald-50 cursor-pointer"
-                >
-                  <Users className="h-4 w-4" />
-                  Create a Class Roster First
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Download / Print Buttons */}
-          <div className="space-y-2 pt-1">
-            <button
-              type="button"
-              disabled={
-                isGeneratingPdf ||
-                (printMode === 'personalized' && studentsToPrint.length === 0)
-              }
-              onClick={handleDownloadPdf}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-emerald-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
-            >
-              <Download className="h-4 w-4 shrink-0" />
-              {isGeneratingPdf
-                ? isOr
-                  ? 'A4 PDF ପ୍ରସ୍ତୁତ ହେଉଛି...'
-                  : 'Generating A4 PDF...'
-                : printMode === 'personalized'
-                ? isOr
-                  ? `${studentsToPrint.length} ସିଟ୍ (${totalA4Pages} A4 ପୃଷ୍ଠା) PDF ଡାଉନଲୋଡ୍`
-                  : `Download ${studentsToPrint.length} Pre-filled Sheets (${totalA4Pages} A4 ${
-                      totalA4Pages === 1 ? 'Page' : 'Pages'
-                    } PDF)`
-                : isTwoUp
-                ? isOr
-                  ? '2-Up ଖାଲି A4 Landscape PDF ଡାଉନଲୋଡ୍'
-                  : 'Download 2-Up Blank OMR (A4 Landscape PDF)'
-                : isOr
-                ? '1-Up ଖାଲି A4 Portrait PDF ଡାଉନଲୋଡ୍'
-                : 'Download 1-Up Blank OMR (A4 Portrait PDF)'}
-            </button>
-
-            <button
-              type="button"
-              disabled={printMode === 'personalized' && studentsToPrint.length === 0}
-              onClick={handleDownloadHtml}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-800 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
-            >
-              <FileCode2 className="h-4 w-4 text-slate-600" />
-              {isOr
-                ? `ପ୍ରିଣ୍ଟ-ଯୋଗ୍ୟ HTML ବୁକଲେଟ୍ (${isTwoUp ? '2-Up' : '1-Up'})`
-                : `Download Printable HTML (${isTwoUp ? '2-Up A4 Landscape' : '1-Up A4 Portrait'})`}
-            </button>
-          </div>
+  const printViewContent = (
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-white">
+      {/* Compact Header */}
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b-2 border-slate-200 bg-slate-50 px-3.5 py-2.5 sm:px-5 sm:py-3">
+        <div className="min-w-0">
+          <h3 className="flex items-center gap-2 text-sm sm:text-base font-extrabold text-slate-950 truncate">
+            <Printer className="h-4 w-4 text-emerald-700 shrink-0" />
+            <span>{isOr ? 'OMR ସିଟ୍ ପ୍ରିଣ୍ଟ' : 'Print Sheet'}</span>
+          </h3>
+          <p className="font-mono tabular-nums text-[11px] font-semibold text-slate-600 truncate">
+            {(examTitle || 'OMR Exam').slice(0, 32)} · {questionCount} MCQs · {setSummaryLabel} · {rollDigits}D
+          </p>
         </div>
-      </section>
 
-      {/* Right Live Millimeter-Locked SVG Preview Column */}
-      <section className="lg:col-span-7">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-                <Printer className="h-4 w-4 text-emerald-700" />
-                {isTwoUp
-                  ? isOr
-                    ? 'ଲାଇଭ୍ 2-Up A4 Landscape ପ୍ରିଭ୍ୟୁ'
-                    : 'Live 2-Up A4 Landscape Preview'
-                  : isOr
-                  ? 'ଲାଇଭ୍ 1-Up A4 Portrait ପ୍ରିଭ୍ୟୁ'
-                  : 'Live 1-Up A4 Portrait Preview'}
-              </h3>
-              <p className="font-mono-tabular text-xs text-slate-500">
-                {isTwoUp ? '297×210mm · 2 Sheets + Cut Line' : '210×297mm · Full Portrait'} ·{' '}
-                {questionCount}Q · Set {questionSetCode === 'BLANK' ? 'A–D' : questionSetCode} ·{' '}
-                {rollDigits}D Roll
-              </p>
-            </div>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 cursor-pointer"
+            aria-label="Close Print Sheet Modal"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        )}
+      </div>
 
-            {printMode === 'personalized' && studentsToPrint.length > 0 && (
-              <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const step = isTwoUp ? 2 : 1;
-                    setPreviewIdx((i) =>
-                      i - step >= 0 ? i - step : Math.max(0, studentsToPrint.length - step)
-                    );
-                  }}
-                  className="rounded-lg p-1.5 text-slate-600 hover:bg-white hover:text-slate-900 cursor-pointer"
-                  aria-label="Previous student preview"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                <span className="max-w-[190px] truncate px-1.5 text-xs font-bold text-slate-800">
-                  <span className="font-mono-tabular text-emerald-700">
-                    {formattedPreviewRoll}
-                  </span>{' '}
-                  · {previewStudent?.name}
-                  {isTwoUp && secondPreviewStudent ? ` + ${secondPreviewStudent.name.split(' ')[0]}` : ''}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const step = isTwoUp ? 2 : 1;
-                    setPreviewIdx((i) => (i + step < studentsToPrint.length ? i + step : 0));
-                  }}
-                  className="rounded-lg p-1.5 text-slate-600 hover:bg-white hover:text-slate-900 cursor-pointer"
-                  aria-label="Next student preview"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </div>
-            )}
+      {/* Minimal Print Toolbar with Synced Class & Section Dropdown */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3.5 py-2 sm:px-5">
+        {/* Synced Master Class & Section Dropdown */}
+        {rosters.length > 0 && (
+          <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-extrabold text-slate-800">
+            <span className="text-slate-500">{isOr ? 'ଶ୍ରେଣୀ:' : 'Class:'}</span>
+            <select
+              value={activeClass?.id || ''}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setLocalClassId(nextId);
+                setPreviewIdx(0);
+                onSelectClassId?.(nextId);
+              }}
+              className="bg-transparent text-xs font-extrabold text-slate-900 focus:outline-none cursor-pointer"
+            >
+              {rosters.map((cls) => (
+                <option key={cls.id} value={cls.id}>
+                  {formatClassSectionLabel(cls)} ({cls.students.length})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {/* A4 Single-Page vs Two-Page */}
+        <div className="inline-flex rounded-xl border border-slate-300 bg-slate-100 p-0.5">
+          <button
+            type="button"
+            onClick={() => setLayoutMode('1-up-portrait')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+              layoutMode === '1-up-portrait'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-700 hover:text-slate-950'
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5 shrink-0" />
+            <span>{isOr ? 'A4 1-ପୃଷ୍ଠା' : 'Single-Page'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLayoutMode('2-up-landscape')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+              layoutMode === '2-up-landscape'
+                ? 'bg-emerald-700 text-white shadow-2xs'
+                : 'text-slate-700 hover:text-slate-950'
+            }`}
+          >
+            <Columns2 className="h-3.5 w-3.5 shrink-0" />
+            <span>{isOr ? 'A4 2-ସିଟ୍' : 'Two-Page (2/A4)'}</span>
+          </button>
+        </div>
+
+        {/* Student Name/Roll Details: Blank vs Fields */}
+        <div className="inline-flex rounded-xl border border-slate-300 bg-slate-100 p-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              setPrintMode('blank');
+              setPreviewIdx(0);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+              printMode === 'blank'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-700 hover:text-slate-950'
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5 shrink-0" />
+            <span>{isOr ? 'ଖାଲି' : 'Blank'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPrintMode('personalized');
+              setPreviewIdx(0);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+              printMode === 'personalized'
+                ? 'bg-emerald-700 text-white shadow-2xs'
+                : 'text-slate-700 hover:text-slate-950'
+            }`}
+          >
+            <UserCheck className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {isOr
+                ? 'ନାମ / ରୋଲ୍'
+                : hasRosterStudents
+                ? `Name / Roll (${sortedClassStudents.length})`
+                : 'Name / Roll Fields'}
+            </span>
+          </button>
+        </div>
+
+        {/* Student stepper only when pre-filled roster sheets are active */}
+        {printMode === 'personalized' && studentsToPrint.length > 0 && (
+          <div className="flex items-center gap-1 rounded-xl border border-slate-300 bg-slate-50 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                const step = isTwoUp ? 2 : 1;
+                setPreviewIdx((i) =>
+                  i - step >= 0 ? i - step : Math.max(0, studentsToPrint.length - step)
+                );
+              }}
+              className="rounded-lg p-1 text-slate-700 hover:bg-white cursor-pointer"
+              aria-label="Previous student preview"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="max-w-[160px] truncate px-1 text-[11px] font-bold text-slate-800">
+              <span className="font-mono tabular-nums text-emerald-700">{formattedPreviewRoll}</span>{' '}
+              {previewStudent?.name}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const step = isTwoUp ? 2 : 1;
+                setPreviewIdx((i) => (i + step < studentsToPrint.length ? i + step : 0));
+              }}
+              className="rounded-lg p-1 text-slate-700 hover:bg-white cursor-pointer"
+              aria-label="Next student preview"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
           </div>
+        )}
+      </div>
 
-          {/* Exact Coordinate SVG Preview (1-Up Portrait OR 2-Up Landscape with Cut Line) */}
-          <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-slate-100 p-3 sm:p-5">
-            {!isTwoUp ? (
-              <svg
-                viewBox={`0 0 ${OMR_SHEET_SPEC.sheetWidthMm} ${OMR_SHEET_SPEC.sheetHeightMm}`}
-                className="w-full max-w-[460px] rounded-md bg-white shadow-md"
-                role="img"
-                aria-label="Live 1-Up A4 Portrait OMR Sheet Preview"
-              >
+      {/* Full-Fit Non-Scrolling SVG Sheet Preview */}
+      <div className="flex flex-1 min-h-0 flex-col items-center justify-center overflow-hidden bg-slate-200/75 p-2.5 sm:p-4">
+        {!isTwoUp ? (
+          <svg
+            viewBox={`0 0 ${OMR_SHEET_SPEC.sheetWidthMm} ${OMR_SHEET_SPEC.sheetHeightMm}`}
+            className="max-h-full max-w-full h-full w-auto rounded bg-white shadow-lg"
+            preserveAspectRatio="xMidYMid meet"
+            role="img"
+            aria-label="Live Single-Page A4 OMR Sheet Preview"
+          >
+            <SingleOmrSvgContent
+              layout={layout}
+              examTitle={examTitle}
+              examDate={examDate}
+              questionCount={questionCount}
+              rollDigits={rollDigits}
+              printMode={printMode === 'personalized' && hasRosterStudents ? 'personalized' : 'blank'}
+              classLabel={classLabel}
+              enabledSetCodes={enabledSetCodes}
+              student={printMode === 'personalized' && hasRosterStudents ? previewStudent : undefined}
+            />
+          </svg>
+        ) : (
+          <svg
+            viewBox="0 0 297 210"
+            className="max-h-full max-w-full w-auto h-auto rounded bg-white shadow-lg"
+            preserveAspectRatio="xMidYMid meet"
+            role="img"
+            aria-label="Live Two-Page A4 Landscape OMR Sheet Preview"
+          >
+            <rect x={0} y={0} width={297} height={210} fill="#ffffff" />
+            <g transform="translate(6.6, 7.125) scale(0.725)">
+              <SingleOmrSvgContent
+                layout={layout}
+                examTitle={examTitle}
+                examDate={examDate}
+                questionCount={questionCount}
+                rollDigits={rollDigits}
+                printMode={printMode === 'personalized' && hasRosterStudents ? 'personalized' : 'blank'}
+                classLabel={classLabel}
+                enabledSetCodes={enabledSetCodes}
+                student={printMode === 'personalized' && hasRosterStudents ? previewStudent : undefined}
+              />
+            </g>
+            <line
+              x1={148.5}
+              y1={4}
+              x2={148.5}
+              y2={206}
+              stroke="#64748b"
+              strokeWidth={0.45}
+              strokeDasharray="2.5 2.2"
+            />
+            <text
+              x={148.5}
+              y={3.2}
+              textAnchor="middle"
+              fontSize={2.4}
+              fontWeight={800}
+              fill="#64748b"
+            >
+              CUT
+            </text>
+            {(printMode === 'blank' || !hasRosterStudents || secondPreviewStudent) && (
+              <g transform="translate(152.65, 7.125) scale(0.725)">
                 <SingleOmrSvgContent
                   layout={layout}
                   examTitle={examTitle}
                   examDate={examDate}
                   questionCount={questionCount}
                   rollDigits={rollDigits}
-                  printMode={printMode}
+                  printMode={printMode === 'personalized' && hasRosterStudents ? 'personalized' : 'blank'}
                   classLabel={classLabel}
-                  questionSetCode={questionSetCode}
-                  student={previewStudent}
+                  enabledSetCodes={enabledSetCodes}
+                  student={
+                    printMode === 'personalized' && hasRosterStudents
+                      ? secondPreviewStudent
+                      : undefined
+                  }
                 />
-              </svg>
-            ) : (
-              <div className="w-full space-y-2">
-                <svg
-                  viewBox="0 0 297 210"
-                  className="w-full rounded-md bg-white shadow-md"
-                  role="img"
-                  aria-label="Live 2-Up A4 Landscape OMR Sheet Preview"
-                >
-                  <rect x={0} y={0} width={297} height={210} fill="#ffffff" />
-
-                  {/* Left Sheet (uniform scale 0.725) */}
-                  <g transform="translate(6.6, 7.125) scale(0.725)">
-                    <SingleOmrSvgContent
-                      layout={layout}
-                      examTitle={examTitle}
-                      examDate={examDate}
-                      questionCount={questionCount}
-                      rollDigits={rollDigits}
-                      printMode={printMode}
-                      classLabel={classLabel}
-                      questionSetCode={questionSetCode}
-                      student={previewStudent}
-                    />
-                  </g>
-
-                  {/* Center Dashed Cut Line */}
-                  <line
-                    x1={148.5}
-                    y1={4}
-                    x2={148.5}
-                    y2={206}
-                    stroke="#64748b"
-                    strokeWidth={0.45}
-                    strokeDasharray="2.5 2.2"
-                  />
-                  <text
-                    x={148.5}
-                    y={3.2}
-                    textAnchor="middle"
-                    fontSize={2.4}
-                    fontWeight={800}
-                    fill="#64748b"
-                  >
-                    CUT
-                  </text>
-
-                  {/* Right Sheet (second student in personalized mode, or second blank sheet in blank mode) */}
-                  {(printMode === 'blank' || secondPreviewStudent) && (
-                    <g transform="translate(152.65, 7.125) scale(0.725)">
-                      <SingleOmrSvgContent
-                        layout={layout}
-                        examTitle={examTitle}
-                        examDate={examDate}
-                        questionCount={questionCount}
-                        rollDigits={rollDigits}
-                        printMode={printMode}
-                        classLabel={classLabel}
-                        questionSetCode={questionSetCode}
-                        student={printMode === 'personalized' ? secondPreviewStudent : undefined}
-                      />
-                    </g>
-                  )}
-                </svg>
-
-                <p className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-slate-600">
-                  <Scissors className="h-3.5 w-3.5 text-slate-500" />
-                  <span>
-                    {isOr
-                      ? 'ମଝିରେ ଥିବା ଡ୍ୟାସ୍ ଲାଇନରୁ କାଟିଲେ ପ୍ରତ୍ୟେକ ଅର୍ଦ୍ଧେକ ସିଟ୍ 8-ଡଟ୍ କ୍ୟାମେରାରେ ୧୦୦% ସ୍କାନ୍ ହେବ।'
-                      : 'Cut along the center dashed line — each half-sheet preserves the exact 8-point fiducial ratio for instant scanning.'}
-                  </span>
-                </p>
-              </div>
+              </g>
             )}
-          </div>
+          </svg>
+        )}
+
+        {isTwoUp && (
+          <p className="mt-1.5 flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-slate-600">
+            <Scissors className="h-3 w-3 text-slate-500 shrink-0" />
+            <span>
+              {isOr ? 'ଡ୍ୟାସ୍ ଲାଇନରୁ କାଟି ବ୍ୟବହାର କରନ୍ତୁ' : 'Cut along center dashed line'}
+            </span>
+          </p>
+        )}
+      </div>
+
+      {/* Fixed Direct Download / Print Footer */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t-2 border-slate-200 bg-white px-3.5 py-2.5 sm:px-5 sm:py-3">
+        <div className="hidden sm:flex items-center gap-2 text-xs font-semibold text-slate-600">
+          <span className="font-mono tabular-nums font-extrabold text-slate-900">
+            {totalSheetsCount} {totalSheetsCount === 1 ? 'Sheet' : 'Sheets'}
+          </span>
+          <span>·</span>
+          <span className="font-mono tabular-nums font-bold text-emerald-700">
+            {totalA4Pages} A4 {totalA4Pages === 1 ? 'Page' : 'Pages'}
+          </span>
+          {printMode === 'personalized' && !hasRosterStudents && (
+            <>
+              <span>·</span>
+              <span className="text-slate-500">
+                {isOr ? 'ଖାଲି ନାମ/ରୋଲ୍ ଧାଡ଼ି' : 'Write-in Name/Roll lines'}
+              </span>
+            </>
+          )}
         </div>
-      </section>
+        <div className="flex w-full sm:w-auto items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={handleDownloadHtml}
+            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer"
+          >
+            <FileCode2 className="h-4 w-4 text-slate-600 shrink-0" />
+            <span>HTML</span>
+          </button>
+          <button
+            type="button"
+            onClick={handlePrintNow}
+            className="inline-flex min-h-[42px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 px-4 py-2 text-xs sm:text-sm font-extrabold text-white cursor-pointer"
+          >
+            <Printer className="h-4 w-4 shrink-0" />
+            <span>{isOr ? 'ପ୍ରିଣ୍ଟ କରନ୍ତୁ' : 'Print Now'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={isGeneratingPdf}
+            onClick={handleDownloadPdf}
+            className="inline-flex min-h-[42px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-4 py-2 text-xs sm:text-sm font-extrabold text-white shadow-xs disabled:opacity-50 cursor-pointer"
+          >
+            <Download className="h-4 w-4 shrink-0" />
+            <span>
+              {isGeneratingPdf
+                ? isOr
+                  ? 'PDF...'
+                  : 'Building...'
+                : isOr
+                ? `PDF (${totalA4Pages})`
+                : 'Download PDF'}
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (onClose) {
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-2 sm:p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label={isOr ? 'OMR ସିଟ୍ ପ୍ରିଣ୍ଟ' : 'Print Sheet'}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div className="flex h-[calc(100dvh-16px)] sm:h-[min(92dvh,820px)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border-2 border-slate-900 shadow-2xl">
+          {printViewContent}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="overflow-hidden rounded-2xl border-2 border-slate-900 shadow-sm h-[min(82dvh,760px)]">
+      {printViewContent}
     </div>
   );
 };

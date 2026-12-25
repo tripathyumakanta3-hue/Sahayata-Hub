@@ -113,7 +113,7 @@ function inferSubjectFromText(raw: string): { code: string; label: string } | nu
 
 /**
  * Automatically identifies Class, Section, and Subject by integrating across:
- * 1) Optical barcode bits (if decoded from a printed Sahayata Hub register)
+ * 1) Optical barcode bits (if decoded from a printed School Sahayak register)
  * 2) File name / OCR header hints
  * 3) Existing OMR exams & results database
  * 4) Existing Subjective answer keys & evaluations database
@@ -1096,12 +1096,12 @@ export function openPrintableOpticalRegisterSheet(params: {
 </head>
 <body>
   <div class="no-print" style="padding:10px 16px;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
-    <span>Sahayata Hub Offline Optical Register · Darken bubbles completely with black/blue pen</span>
+    <span>School Sahayak Offline Optical Register · Darken bubbles completely with black/blue pen</span>
     <button onclick="window.print()" style="background:#059669;color:#fff;border:none;padding:8px 16px;border-radius:8px;font-weight:700;cursor:pointer;">Print A4 Register</button>
   </div>
   <div class="frame">
     <div class="fid tl"></div><div class="fid tr"></div><div class="fid bl"></div><div class="fid br"></div>
-    <h2 style="margin:0 0 4px 0;font-size:16px;">SAHAYATA HUB · OFFLINE ATTENDANCE & PERIODIC SCORE REGISTER</h2>
+    <h2 style="margin:0 0 4px 0;font-size:16px;">SAHAYATA SMART SCHOOL · OFFLINE ATTENDANCE & PERIODIC SCORE REGISTER</h2>
     <p style="margin:0 0 10px 0;font-size:12px;color:#475569;">
       <strong>Class:</strong> ${formatClassSectionLabel(roster)} &nbsp;|&nbsp;
       <strong>Subject:</strong> ${subjectMeta.label} (${subjectMeta.code}) &nbsp;|&nbsp;

@@ -194,8 +194,12 @@ export function cloneDefaultSectionNorms(): Record<MdmSectionId, SectionNormConf
   };
 }
 
+export function getConfiguredMdmSections(state: MdmStoreState) {
+  return MDM_SECTIONS.filter((s) => Boolean(state.enabledSections[s.id]));
+}
+
 export function getEnabledSections(state: MdmStoreState) {
-  const active = MDM_SECTIONS.filter((s) => state.enabledSections[s.id]);
+  const active = getConfiguredMdmSections(state);
   return active.length > 0 ? active : [MDM_SECTIONS[1]];
 }
 
@@ -333,6 +337,14 @@ export interface MdmDailyAttendanceRow {
   attendance: Record<MdmSectionId, number>;
 }
 
+export interface MdmSetupLockMeta {
+  locked: boolean;
+  schoolId: string;
+  lockedByRole: string;
+  lockedByName: string;
+  lockedAt: string;
+}
+
 export interface MdmStoreState {
   profile: MdmSchoolProfile;
   enabledSections: Record<MdmSectionId, boolean>;
@@ -346,6 +358,7 @@ export interface MdmStoreState {
   cchList: CchMember[];
   page2: MdmPage2Details;
   days: MdmDailyAttendanceRow[];
+  setupLock?: MdmSetupLockMeta;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -600,14 +613,22 @@ export function getMenuForDayOfWeek(dayOfWeek: number, isHoliday: boolean): {
   };
 }
 
-export function getTotalEnrolment(e: EnrolmentBreakdown): number {
+export function getTotalEnrolment(e: EnrolmentBreakdown | number | null | undefined): number {
+  if (typeof e === 'number') {
+    return Number.isFinite(e) ? Math.max(0, Math.round(e)) : 0;
+  }
+  if (!e || typeof e !== 'object') return 0;
+  const safeNum = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+  };
   return (
-    Math.max(0, Math.round(e.scBoys)) +
-    Math.max(0, Math.round(e.scGirls)) +
-    Math.max(0, Math.round(e.stBoys)) +
-    Math.max(0, Math.round(e.stGirls)) +
-    Math.max(0, Math.round(e.othersBoys)) +
-    Math.max(0, Math.round(e.othersGirls))
+    safeNum(e.scBoys) +
+    safeNum(e.scGirls) +
+    safeNum(e.stBoys) +
+    safeNum(e.stGirls) +
+    safeNum(e.othersBoys) +
+    safeNum(e.othersGirls)
   );
 }
 
@@ -615,16 +636,18 @@ export function buildMonthDays(
   year: number,
   month: number, // 1..12
   enrolment: Record<MdmSectionId, EnrolmentBreakdown>,
-  prefillAttendance = true
+  prefillAttendance = true,
+  enabledSections?: Record<MdmSectionId, boolean>
 ): MdmDailyAttendanceRow[] {
   const daysInMonth = new Date(year, month, 0).getDate();
   const rows: MdmDailyAttendanceRow[] = [];
+  const enabled = enabledSections ?? DEFAULT_ENABLED_SECTIONS;
 
   const totals: Record<MdmSectionId, number> = {
-    balVatika: getTotalEnrolment(enrolment.balVatika),
-    primary: getTotalEnrolment(enrolment.primary),
-    upperPrimary: getTotalEnrolment(enrolment.upperPrimary),
-    secondary: getTotalEnrolment(enrolment.secondary),
+    balVatika: enabled.balVatika ? getTotalEnrolment(enrolment.balVatika) : 0,
+    primary: enabled.primary ? getTotalEnrolment(enrolment.primary) : 0,
+    upperPrimary: enabled.upperPrimary ? getTotalEnrolment(enrolment.upperPrimary) : 0,
+    secondary: enabled.secondary ? getTotalEnrolment(enrolment.secondary) : 0,
   };
 
   for (let d = 1; d <= daysInMonth; d++) {
@@ -642,10 +665,18 @@ export function buildMonthDays(
 
     if (!isSun && prefillAttendance) {
       const jitter = (d % 5) - 2;
-      att.balVatika = Math.max(0, Math.min(totals.balVatika, Math.round(totals.balVatika * 0.84) + (d % 3) - 1));
-      att.primary = Math.max(0, Math.min(totals.primary, Math.round(totals.primary * 0.87) + jitter));
-      att.upperPrimary = Math.max(0, Math.min(totals.upperPrimary, Math.round(totals.upperPrimary * 0.89) - (d % 3)));
-      att.secondary = Math.max(0, Math.min(totals.secondary, Math.round(totals.secondary * 0.86) + ((d + 1) % 4) - 1));
+      att.balVatika = enabled.balVatika
+        ? Math.max(0, Math.min(totals.balVatika, Math.round(totals.balVatika * 0.84) + (d % 3) - 1))
+        : 0;
+      att.primary = enabled.primary
+        ? Math.max(0, Math.min(totals.primary, Math.round(totals.primary * 0.87) + jitter))
+        : 0;
+      att.upperPrimary = enabled.upperPrimary
+        ? Math.max(0, Math.min(totals.upperPrimary, Math.round(totals.upperPrimary * 0.89) - (d % 3)))
+        : 0;
+      att.secondary = enabled.secondary
+        ? Math.max(0, Math.min(totals.secondary, Math.round(totals.secondary * 0.86) + ((d + 1) % 4) - 1))
+        : 0;
     }
 
     rows.push({
@@ -881,10 +912,58 @@ export function loadMdmState(): MdmStoreState {
       },
       rates: { ...fallback.rates, ...(parsed.rates || {}) },
       enrolment: {
-        balVatika: { ...fallback.enrolment.balVatika, ...(parsed.enrolment?.balVatika || {}) },
-        primary: { ...fallback.enrolment.primary, ...(parsed.enrolment?.primary || {}) },
-        upperPrimary: { ...fallback.enrolment.upperPrimary, ...(parsed.enrolment?.upperPrimary || {}) },
-        secondary: { ...fallback.enrolment.secondary, ...(parsed.enrolment?.secondary || {}) },
+        balVatika:
+          parsed.enrolment?.balVatika && typeof parsed.enrolment.balVatika === 'object'
+            ? { ...fallback.enrolment.balVatika, ...parsed.enrolment.balVatika }
+            : typeof parsed.enrolment?.balVatika === 'number'
+            ? {
+                scBoys: 0,
+                scGirls: 0,
+                stBoys: 0,
+                stGirls: 0,
+                othersBoys: Math.ceil(Math.max(0, parsed.enrolment.balVatika) / 2),
+                othersGirls: Math.floor(Math.max(0, parsed.enrolment.balVatika) / 2),
+              }
+            : fallback.enrolment.balVatika,
+        primary:
+          parsed.enrolment?.primary && typeof parsed.enrolment.primary === 'object'
+            ? { ...fallback.enrolment.primary, ...parsed.enrolment.primary }
+            : typeof parsed.enrolment?.primary === 'number'
+            ? {
+                scBoys: 0,
+                scGirls: 0,
+                stBoys: 0,
+                stGirls: 0,
+                othersBoys: Math.ceil(Math.max(0, parsed.enrolment.primary) / 2),
+                othersGirls: Math.floor(Math.max(0, parsed.enrolment.primary) / 2),
+              }
+            : fallback.enrolment.primary,
+        upperPrimary:
+          parsed.enrolment?.upperPrimary && typeof parsed.enrolment.upperPrimary === 'object'
+            ? { ...fallback.enrolment.upperPrimary, ...parsed.enrolment.upperPrimary }
+            : typeof parsed.enrolment?.upperPrimary === 'number'
+            ? {
+                scBoys: 0,
+                scGirls: 0,
+                stBoys: 0,
+                stGirls: 0,
+                othersBoys: Math.ceil(Math.max(0, parsed.enrolment.upperPrimary) / 2),
+                othersGirls: Math.floor(Math.max(0, parsed.enrolment.upperPrimary) / 2),
+              }
+            : fallback.enrolment.upperPrimary,
+        secondary:
+          parsed.enrolment?.secondary && typeof parsed.enrolment.secondary === 'object'
+            ? { ...fallback.enrolment.secondary, ...parsed.enrolment.secondary }
+            : typeof parsed.enrolment?.secondary === 'number'
+            ? {
+                scBoys: 0,
+                scGirls: 0,
+                stBoys: 0,
+                stGirls: 0,
+                othersBoys: Math.ceil(Math.max(0, parsed.enrolment.secondary) / 2),
+                othersGirls: Math.floor(Math.max(0, parsed.enrolment.secondary) / 2),
+              }
+            : fallback.enrolment.secondary,
       },
       schoolDaysOverride: {
         ...fallback.schoolDaysOverride,
@@ -927,6 +1006,10 @@ export function loadMdmState(): MdmStoreState {
         },
       },
       days: Array.isArray(parsed.days) && parsed.days.length > 0 ? parsed.days : fallback.days,
+      setupLock:
+        parsed.setupLock && typeof parsed.setupLock === 'object'
+          ? parsed.setupLock
+          : undefined,
     };
   } catch {
     return getDefaultMdmState();
@@ -939,6 +1022,34 @@ export function saveMdmState(state: MdmStoreState): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function saveMdmSetupLocked(state: MdmStoreState, lockMeta: MdmSetupLockMeta): MdmStoreState {
+  const lockedState: MdmStoreState = {
+    ...state,
+    setupLock: lockMeta,
+  };
+  saveMdmState(lockedState);
+  try {
+    const safeSchoolId = (lockMeta.schoolId || 'default-school').replace(/[^a-zA-Z0-9_-]/g, '_');
+    localStorage.setItem(
+      `sahayata_mdm_school_setup_${safeSchoolId}`,
+      JSON.stringify({
+        profile: lockedState.profile,
+        enabledSections: lockedState.enabledSections,
+        sectionNorms: lockedState.sectionNorms,
+        rates: lockedState.rates,
+        enrolment: lockedState.enrolment,
+        funds: lockedState.funds,
+        riceStock: lockedState.riceStock,
+        cchList: lockedState.cchList,
+        setupLock: lockMeta,
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+  return lockedState;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1218,7 +1329,7 @@ function summarizeEnrolmentBreakdown(b: EnrolmentBreakdown) {
 }
 
 export function computeMdmFull(state: MdmStoreState): MdmFullComputation {
-  const enabledMeta = getEnabledSections(state);
+  const enabledMeta = getConfiguredMdmSections(state);
   const enabledSet = new Set<MdmSectionId>(enabledMeta.map((s) => s.id));
   const norms = state.sectionNorms || SECTION_NORMS;
 
@@ -1733,7 +1844,7 @@ export async function parseMdmExcelFile(
     if (y && m) {
       nextProfile.year = y;
       nextProfile.month = m;
-      const scaffold = buildMonthDays(y, m, currentState.enrolment, false);
+      const scaffold = buildMonthDays(y, m, currentState.enrolment, false, currentState.enabledSections);
       nextDays = scaffold.map((row) => {
         const match = dateMap.get(row.date);
         if (!match) return row;
@@ -1741,10 +1852,10 @@ export async function parseMdmExcelFile(
           ...row,
           isHoliday: row.dayOfWeek === 0 || match.holiday,
           attendance: {
-            balVatika: match.bv,
-            primary: match.pri,
-            upperPrimary: match.up,
-            secondary: match.sec,
+            balVatika: currentState.enabledSections.balVatika ? match.bv : 0,
+            primary: currentState.enabledSections.primary ? match.pri : 0,
+            upperPrimary: currentState.enabledSections.upperPrimary ? match.up : 0,
+            secondary: currentState.enabledSections.secondary ? match.sec : 0,
           },
         };
       });

@@ -422,7 +422,7 @@ export function TeacherCompanionMode({
             </div>
             <h3 className="text-lg sm:text-xl font-extrabold">
               {isOr
-                ? 'ପିରିୟଡ୍ ଓ ବଦଳି ଶ୍ରେଣୀ ସତର୍କତା (୨ ମିନିଟ୍ ପୂର୍ବରୁ)'
+                ? 'ପିରିୟଡ୍ ଓ ବିକଳ୍ପ ଶ୍ରେଣୀ (Substitution Class) ସତର୍କତା (୨ ମିନିଟ୍ ପୂର୍ବରୁ)'
                 : '2-Min Pre-Period & Substitute Alert Companion'}
             </h3>
             <p className="text-xs text-slate-300">

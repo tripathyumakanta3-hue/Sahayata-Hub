@@ -77,7 +77,7 @@ const STORAGE_KEY_PARENT_CONTACTS = 'sahayata_hub_student_parent_contacts_v1';
 const STORAGE_KEY_PARENT_ALERT_LOGS = 'sahayata_hub_parent_alert_logs_v1';
 
 export const DEFAULT_SENDER_IDENTITY: AlertSenderIdentity = {
-  schoolName: 'Govt. High School (Sahayata Hub)',
+  schoolName: 'School Sahayak',
   senderName: 'Class Teacher',
   senderRole: 'Class Teacher / Academic Coordinator',
   senderTag: 'SAHAYATA-EDU',

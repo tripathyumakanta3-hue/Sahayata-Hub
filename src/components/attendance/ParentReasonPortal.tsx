@@ -200,8 +200,8 @@ export function ParentReasonPortal({
           </h1>
           <p className="text-xs text-blue-100 mt-0.5">
             {isOr
-              ? 'ସହାୟତା ହବ୍ · ବିଦ୍ୟାଳୟ-ଅଭିଭାବକ ସ୍ମାର୍ଟ ଯୋଗାଯୋଗ'
-              : 'Sahayata Hub · Privacy-Safe School & Parent Bridge'}
+              ? 'ସ୍କୁଲ୍ ସହାୟକ · ବିଦ୍ୟାଳୟ-ଅଭିଭାବକ ସ୍ମାର୍ଟ ଯୋଗାଯୋଗ'
+              : 'School Sahayak · Privacy-Safe School & Parent Bridge'}
           </p>
         </div>
 
@@ -252,7 +252,7 @@ export function ParentReasonPortal({
                 onClick={onClose}
                 className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-700 text-white text-xs font-semibold hover:bg-rose-800"
               >
-                {isOr ? 'ସହାୟତା ହବ୍ କୁ ଫେରନ୍ତୁ' : 'Return to Sahayata Hub'}
+                {isOr ? 'ସ୍କୁଲ୍ ସହାୟକ‌କୁ ଫେରନ୍ତୁ' : 'Return to School Sahayak'}
               </button>
             )}
           </div>
@@ -373,8 +373,8 @@ export function ParentReasonPortal({
                         ? 'ବନ୍ଦ କରନ୍ତୁ ଓ ଡ୍ୟାସବୋର୍ଡ ଦେଖନ୍ତୁ'
                         : 'Done · View Updated School Dashboard'
                       : isOr
-                        ? 'ସହାୟତା ହବ୍ ଖୋଲନ୍ତୁ'
-                        : 'Open Sahayata Hub'}
+                        ? 'ସ୍କୁଲ୍ ସହାୟକ ଖୋଲନ୍ତୁ'
+                        : 'Open School Sahayak'}
                   </button>
                 )}
               </div>

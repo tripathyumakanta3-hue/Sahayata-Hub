@@ -1,0 +1,46 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny catch-all
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Strict Developer-Only Owner Lock (exact verified email match)
+    function isDeveloper() {
+      return request.auth != null
+        && request.auth.token.email == "tripathyumakanta3@gmail.com"
+        && request.auth.token.email_verified == true;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Textbook PDFs & AI Ingestion pipeline artifacts — Developer write/delete ONLY
+    match /textbooks/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow create, update: if isDeveloper()
+        && request.resource.size <= 50 * 1024 * 1024
+        && (
+          request.resource.contentType == 'application/pdf' ||
+          request.resource.contentType.matches('text/.*')
+        );
+      allow delete: if isDeveloper();
+    }
+
+    match /ingestion/{allPaths=**} {
+      allow read, write: if isDeveloper();
+    }
+
+    match /vectorStore/{allPaths=**} {
+      allow read, write: if isDeveloper();
+    }
+
+    // School public branding assets (read for signed-in users, write strictly by developer)
+    match /schools/{schoolId}/public/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isDeveloper() && request.resource.size <= 5 * 1024 * 1024;
+    }
+  }
+}

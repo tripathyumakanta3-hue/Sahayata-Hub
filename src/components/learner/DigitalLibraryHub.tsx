@@ -37,6 +37,13 @@ import {
   where,
 } from 'firebase/firestore';
 import type { Language } from '../../types';
+import { subscribeVaultIndexUpdates } from '../../utils/vaultIndexSync';
+import { NumberedChapterTopicsList } from '../knowledge/NumberedChapterTopicsList';
+import {
+  cleanTopicList,
+  filterRealChapters,
+  formatNumberedChapterOption,
+} from '../../utils/chapterDisplay';
 import type {
   DigitalLibraryResource,
   LibraryClassName,
@@ -55,11 +62,19 @@ import {
 } from '../../utils/offlineLibraryDb';
 import { ReadAloudButton } from '../ReadAloudButton';
 import { speakText, stopSpeaking } from '../../utils/speech';
+import { synthesizeMitraNeuralWavBase64 } from '../../utils/assistantVoiceEngine';
 
 interface DigitalLibraryHubProps {
   lang: Language;
   selectedClass?: string;
   selectedSubject?: string;
+  hideFilters?: boolean;
+  externalChapterFilter?: string;
+  externalTypeFilter?: string;
+  externalSearchQuery?: string;
+  externalOfflineOnly?: boolean;
+  onOfflineCountChange?: (count: number) => void;
+  onResourceCountChange?: (count: number) => void;
 }
 
 const LIBRARY_CLASSES: readonly LibraryClassName[] = [
@@ -249,14 +264,13 @@ function LibraryAudioPlayer({
 
       setGeneratingAudio(true);
       try {
-        const resp = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: resource.audioTranscript, lang }),
+        const data = await synthesizeMitraNeuralWavBase64({
+          text: resource.audioTranscript || '',
+          lang,
+          timeoutMs: 15000,
         });
-        const data = await resp.json();
-        if (!resp.ok || !data.audioBase64) {
-          throw new Error(data.error || 'Voice audio unavailable');
+        if (!data?.audioBase64) {
+          throw new Error('Voice audio unavailable');
         }
         const dataUrl = `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`;
         setAudioSrc(dataUrl);
@@ -432,6 +446,13 @@ export function DigitalLibraryHub({
   lang,
   selectedClass,
   selectedSubject,
+  hideFilters = false,
+  externalChapterFilter,
+  externalTypeFilter,
+  externalSearchQuery = '',
+  externalOfflineOnly,
+  onOfflineCountChange,
+  onResourceCountChange,
 }: DigitalLibraryHubProps) {
   const isOr = lang === 'or';
 
@@ -448,6 +469,23 @@ export function DigitalLibraryHub({
     : 'Science';
 
   const [resources, setResources] = useState<DigitalLibraryResource[]>([]);
+  const [vaultChapters, setVaultChapters] = useState<
+    Array<{
+      indexKey: string;
+      className: string;
+      subject: string;
+      chapterName: string;
+      chapterNumber?: number;
+      chapter_number?: number;
+      chapter_title?: string;
+      topics: string[];
+      pageRange?: string;
+      ingestionStatus?: 'READY' | 'PENDING' | 'INDEXING' | 'PARTIAL' | 'QUEUED_QUOTA_PAUSED' | 'ERROR';
+      isPartial?: boolean;
+      locked?: boolean;
+      topicsIndexed?: boolean;
+    }>
+  >([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -562,9 +600,47 @@ export function DigitalLibraryHub({
     }
   }, [isOr]);
 
+  const loadVaultIndex = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/practice/vault-chapters');
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (Array.isArray(data.chapters)) {
+        setVaultChapters(data.chapters);
+      }
+    } catch {
+      // non-fatal when offline
+    }
+  }, []);
+
   useEffect(() => {
     void loadLibrary();
-  }, [loadLibrary]);
+    void loadVaultIndex();
+    const onLibUpdate = () => {
+      void loadLibrary();
+      void loadVaultIndex();
+    };
+    window.addEventListener('sahayata-library-updated', onLibUpdate);
+    const unsubVault = subscribeVaultIndexUpdates(onLibUpdate);
+    return () => {
+      window.removeEventListener('sahayata-library-updated', onLibUpdate);
+      unsubVault();
+    };
+  }, [loadLibrary, loadVaultIndex]);
+
+  const classSubjectVaultChapters = useMemo(() => {
+    if (classFilter === 'ALL' || subjectFilter === 'ALL') return [];
+    const cLow = classFilter.toLowerCase();
+    const sLow = subjectFilter.toLowerCase();
+    const matched = vaultChapters.filter(
+      (ch) =>
+        ch.className.toLowerCase() === cLow &&
+        (ch.subject.toLowerCase() === sLow ||
+          ch.subject.toLowerCase().includes(sLow) ||
+          sLow.includes(ch.subject.toLowerCase()))
+    );
+    return filterRealChapters(matched, subjectFilter);
+  }, [vaultChapters, classFilter, subjectFilter]);
 
   // Keep class/subject filter synced with LearnerHub dropdowns if within Class 6-10
   useEffect(() => {
@@ -581,13 +657,16 @@ export function DigitalLibraryHub({
     }
   }, [selectedSubject]);
 
+  const effectiveOfflineOnly =
+    hideFilters && externalOfflineOnly !== undefined ? externalOfflineOnly : offlineOnly;
+
   // Combined resources list (when offlineOnly is active, pull directly from IndexedDB map)
   const workingResources = useMemo(() => {
-    if (offlineOnly) {
+    if (effectiveOfflineOnly) {
       return Object.values(offlineMap).map((entry) => entry.resource);
     }
     return resources;
-  }, [offlineOnly, offlineMap, resources]);
+  }, [effectiveOfflineOnly, offlineMap, resources]);
 
   const availableChapters = useMemo(() => {
     const filtered = workingResources.filter((r) => {
@@ -595,17 +674,77 @@ export function DigitalLibraryHub({
       const matchSubject = subjectFilter === 'ALL' || r.subject === subjectFilter;
       return matchClass && matchSubject;
     });
-    return Array.from(new Set(filtered.map((r) => r.chapterName)));
-  }, [workingResources, classFilter, subjectFilter]);
+    const options: Array<{ value: string; label: string }> = [];
+    const seen = new Set<string>();
+    classSubjectVaultChapters.forEach((ch, idx) => {
+      const key = ch.chapterName.trim().toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        options.push({
+          value: ch.chapterName,
+          label: formatNumberedChapterOption(
+            ch.chapter_number ?? ch.chapterNumber,
+            ch.chapter_title || ch.chapterName,
+            idx
+          ),
+        });
+      }
+    });
+    filtered.forEach((r) => {
+      const key = r.chapterName.trim().toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        options.push({
+          value: r.chapterName,
+          label: formatNumberedChapterOption(undefined, r.chapterName, options.length),
+        });
+      }
+    });
+    return options;
+  }, [workingResources, classFilter, subjectFilter, classSubjectVaultChapters]);
+
+  const effectiveChapterFilter =
+    hideFilters && externalChapterFilter ? externalChapterFilter : chapterFilter;
 
   const visibleResources = useMemo(() => {
+    const q = externalSearchQuery.trim().toLowerCase();
+    const typeFilter = hideFilters ? (externalTypeFilter || 'all') : 'all';
+    const normalizeTypeMatch = (resType: LibraryResourceType): boolean => {
+      if (typeFilter === 'all') return true;
+      if (typeFilter === 'slides' && resType === 'ppt') return true;
+      if (typeFilter === 'audio_overview' && resType === 'audio') return true;
+      if (typeFilter === 'video_overview' && resType === 'video') return true;
+      return resType === typeFilter;
+    };
     return workingResources.filter((r) => {
       const matchClass = classFilter === 'ALL' || r.className === classFilter;
       const matchSubject = subjectFilter === 'ALL' || r.subject === subjectFilter;
-      const matchChapter = chapterFilter === 'ALL' || r.chapterName === chapterFilter;
-      return matchClass && matchSubject && matchChapter;
+      const matchChapter =
+        effectiveChapterFilter === 'ALL' ||
+        r.chapterName === effectiveChapterFilter ||
+        r.chapterName.toLowerCase().includes(effectiveChapterFilter.toLowerCase()) ||
+        effectiveChapterFilter.toLowerCase().includes(r.chapterName.toLowerCase());
+      const matchType = normalizeTypeMatch(r.resourceType);
+      const matchSearch =
+        !q ||
+        `${r.title} ${r.description || ''} ${r.chapterName} ${r.subject}`
+          .toLowerCase()
+          .includes(q);
+      return matchClass && matchSubject && matchChapter && matchType && matchSearch;
     });
-  }, [workingResources, classFilter, subjectFilter, chapterFilter]);
+  }, [
+    workingResources,
+    classFilter,
+    subjectFilter,
+    effectiveChapterFilter,
+    hideFilters,
+    externalTypeFilter,
+    externalSearchQuery,
+  ]);
+
+  useEffect(() => {
+    onResourceCountChange?.(visibleResources.length);
+  }, [visibleResources.length, onResourceCountChange]);
 
   // Group visible resources by Chapter
   const groupedByChapter = useMemo(() => {
@@ -652,13 +791,12 @@ export function DigitalLibraryHub({
         navigator.onLine
       ) {
         try {
-          const resp = await fetch('/api/tts', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: resource.audioTranscript, lang }),
+          const data = await synthesizeMitraNeuralWavBase64({
+            text: resource.audioTranscript,
+            lang,
+            timeoutMs: 15000,
           });
-          const data = await resp.json();
-          if (resp.ok && data.audioBase64) {
+          if (data?.audioBase64) {
             cachedAudio = `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`;
           }
         } catch {
@@ -970,9 +1108,14 @@ export function DigitalLibraryHub({
 
   const offlineSavedCount = Object.keys(offlineMap).length;
 
+  useEffect(() => {
+    onOfflineCountChange?.(offlineSavedCount);
+  }, [offlineSavedCount, onOfflineCountChange]);
+
   return (
     <div className="space-y-5">
       {/* HEADER + CASCADING FILTERS + DISCREET ADMIN MANAGE LOCK */}
+      {!hideFilters && (
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="space-y-1">
@@ -980,8 +1123,8 @@ export function DigitalLibraryHub({
               <Library className="w-4 h-4 shrink-0" />
               <span>
                 {isOr
-                  ? 'ସହାୟତା ହବ୍ ଡିଜିଟାଲ୍ ପାଠାଗାର · ଶ୍ରେଣୀ ୬–୧୦'
-                  : 'Sahayata Hub Digital Learning Repository · Classes 6–10'}
+                  ? 'ସ୍କୁଲ୍ ସହାୟକ ଡିଜିଟାଲ୍ ପାଠାଗାର · ଶ୍ରେଣୀ ୬–୧୦'
+                  : 'School Sahayak Digital Repository · Classes 6–10'}
               </span>
               {!isOnline && (
                 <>
@@ -1088,7 +1231,7 @@ export function DigitalLibraryHub({
             <select
               value={chapterFilter}
               onChange={(e) => setChapterFilter(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-900 min-h-[44px]"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-900 min-h-[44px] font-odia"
             >
               <option value="ALL">
                 {isOr
@@ -1096,8 +1239,8 @@ export function DigitalLibraryHub({
                   : `All Chapters (${availableChapters.length})`}
               </option>
               {availableChapters.map((ch) => (
-                <option key={ch} value={ch}>
-                  {ch}
+                <option key={ch.value} value={ch.value}>
+                  {ch.label}
                 </option>
               ))}
             </select>
@@ -1119,7 +1262,40 @@ export function DigitalLibraryHub({
             </span>
           </button>
         </div>
+
+        {/* Synchronized Numbered Chapter & Topic Index after Class and Subject Selection */}
+        {classFilter !== 'ALL' && subjectFilter !== 'ALL' && classSubjectVaultChapters.length > 0 && (
+          <div className="pt-2">
+            <NumberedChapterTopicsList
+              chapters={classSubjectVaultChapters.map((ch, idx) => ({
+                id: ch.chapterName,
+                chapterNumber: ch.chapter_number ?? ch.chapterNumber ?? idx + 1,
+                chapter_number: ch.chapter_number ?? ch.chapterNumber ?? idx + 1,
+                chapter_title: ch.chapter_title || ch.chapterName,
+                titleEn: ch.chapter_title || ch.chapterName,
+                titleOr: ch.chapter_title || ch.chapterName,
+                topics: cleanTopicList(ch.topics),
+                pageRange: ch.pageRange,
+                ingestionStatus: ch.ingestionStatus,
+                isPartial: ch.isPartial,
+                locked: ch.locked,
+                topicsIndexed: ch.topicsIndexed,
+              }))}
+              isOr={isOr}
+              heading={
+                isOr
+                  ? `${classFilter} · ${subjectFilter} — ଇଣ୍ଡେକ୍ସ ହୋଇଥିବା ଅଧ୍ୟାୟ ଓ ଟପିକ୍ (${classSubjectVaultChapters.length})`
+                  : `${classFilter} · ${subjectFilter} — Indexed Chapters & Topics (${classSubjectVaultChapters.length})`
+              }
+              selectedChapterId={chapterFilter === 'ALL' ? undefined : chapterFilter}
+              onSelectChapter={(ch) => setChapterFilter(ch.id)}
+              maxHeightClass="max-h-60"
+              compact
+            />
+          </div>
+        )}
       </section>
+      )}
 
       {/* LOADING / ERROR / EMPTY STATES */}
       {loading ? (
@@ -1132,32 +1308,34 @@ export function DigitalLibraryHub({
           {loadError}
         </div>
       ) : groupedByChapter.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center space-y-3">
-          <Library className="w-10 h-10 text-slate-400 mx-auto" />
-          <p className="text-base font-semibold text-slate-800">
-            {offlineOnly
-              ? isOr
-                ? 'ଏପର୍ଯ୍ୟନ୍ତ କୌଣସି ଅଫଲାଇନ୍ ସାମଗ୍ରୀ ସଞ୍ଚିତ ହୋଇନାହିଁ।'
-                : 'No materials saved for offline study under this filter yet.'
-              : isOr
-                ? 'ଏହି ଶ୍ରେଣୀ ଓ ବିଷୟ ପାଇଁ ଏପର୍ଯ୍ୟନ୍ତ କୌଣସି ଅଧ୍ୟାୟ ଅପଲୋଡ୍ ହୋଇନାହିଁ।'
-                : 'No chapters uploaded for this Class and Subject yet.'}
-          </p>
-          <div className="flex flex-wrap justify-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                setClassFilter('ALL');
-                setSubjectFilter('ALL');
-                setChapterFilter('ALL');
-                setOfflineOnly(false);
-              }}
-              className="px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 text-sm font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer min-h-[42px]"
-            >
-              {isOr ? 'ସବୁ ଉପଲବ୍ଧ ଅଧ୍ୟାୟ ଦେଖନ୍ତୁ' : 'Show All Available Chapters'}
-            </button>
+        hideFilters ? null : (
+          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center space-y-3">
+            <Library className="w-10 h-10 text-slate-400 mx-auto" />
+            <p className="text-base font-semibold text-slate-800">
+              {effectiveOfflineOnly
+                ? isOr
+                  ? 'ଏପର୍ଯ୍ୟନ୍ତ କୌଣସି ଅଫଲାଇନ୍ ସାମଗ୍ରୀ ସଞ୍ଚିତ ହୋଇନାହିଁ।'
+                  : 'No materials saved for offline study under this filter yet.'
+                : isOr
+                  ? 'ଏହି ଶ୍ରେଣୀ ଓ ବିଷୟ ପାଇଁ ଏପର୍ଯ୍ୟନ୍ତ କୌଣସି ଅଧ୍ୟାୟ ଅପଲୋଡ୍ ହୋଇନାହିଁ।'
+                  : 'No chapters uploaded for this Class and Subject yet.'}
+            </p>
+            <div className="flex flex-wrap justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setClassFilter('ALL');
+                  setSubjectFilter('ALL');
+                  setChapterFilter('ALL');
+                  setOfflineOnly(false);
+                }}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 text-sm font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer min-h-[42px]"
+              >
+                {isOr ? 'ସବୁ ଉପଲବ୍ଧ ଅଧ୍ୟାୟ ଦେଖନ୍ତୁ' : 'Show All Available Chapters'}
+              </button>
+            </div>
           </div>
-        </div>
+        )
       ) : (
         <div className="space-y-6">
           {groupedByChapter.map((group) => (

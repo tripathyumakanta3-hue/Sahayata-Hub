@@ -45,6 +45,12 @@ import {
   sanitizeRollFilename,
 } from '../utils/reportCardPdf';
 import { ReportCardSheet, type ReportCardMode } from '../components/ReportCardSheet';
+import {
+  SCHOOL_PROFILE_UPDATED_EVENT,
+  loadMasterSchoolProfile,
+  subscribeEcosystemSync,
+  type MasterSchoolProfile,
+} from '../utils/schoolMasterSync';
 
 interface ReportCardAnalysisProps {
   lang: Language;
@@ -102,6 +108,41 @@ export function ReportCardAnalysis({ lang }: ReportCardAnalysisProps) {
   useEffect(() => {
     saveReportCardState(workbook);
   }, [workbook]);
+
+  // Real-time sync of School Name, UDISE Code & Academic Year from Master Roster
+  useEffect(() => {
+    const applyProfile = (profile: MasterSchoolProfile) => {
+      setWorkbook((prev) => {
+        if (!prev) return prev;
+        const nextName = profile.schoolName || prev.metadata.schoolName;
+        const nextYear = profile.academicYear || prev.metadata.academicYear;
+        if (
+          prev.metadata.schoolName === nextName &&
+          prev.metadata.academicYear === nextYear
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          metadata: {
+            ...prev.metadata,
+            schoolName: nextName,
+            academicYear: nextYear,
+          },
+        };
+      });
+    };
+    const onProfile = (ev: Event) => {
+      const detail = (ev as CustomEvent<MasterSchoolProfile>).detail;
+      applyProfile(detail ?? loadMasterSchoolProfile());
+    };
+    window.addEventListener(SCHOOL_PROFILE_UPDATED_EVENT, onProfile);
+    const unsub = subscribeEcosystemSync(['roster', 'all'], () => applyProfile(loadMasterSchoolProfile()));
+    return () => {
+      window.removeEventListener(SCHOOL_PROFILE_UPDATED_EVENT, onProfile);
+      unsub();
+    };
+  }, []);
 
   // Ensure a valid roll number is selected whenever workbook updates
   useEffect(() => {
@@ -182,10 +223,16 @@ export function ReportCardAnalysis({ lang }: ReportCardAnalysisProps) {
         throw new Error('Could not prepare report card layout for PDF export.');
       }
 
+      const modePrefix =
+        reportMode === 'half-yearly'
+          ? 'Half_Yearly_Report_Card'
+          : reportMode === 'annual'
+          ? 'Annual_Report_Card'
+          : 'Report_Card';
       const filename =
         pdfJob.type === 'single'
-          ? `Report_Card_Roll_${sanitizeRollFilename(selectedStudent.rollNo)}.pdf`
-          : 'All_Report_Cards_Batch.pdf';
+          ? `${modePrefix}_Roll_${sanitizeRollFilename(selectedStudent.rollNo)}.pdf`
+          : `All_${modePrefix}s_Batch.pdf`;
 
       await exportReportCardsToPdf(cards, {
         filename,
@@ -1450,17 +1497,16 @@ export function ReportCardAnalysis({ lang }: ReportCardAnalysisProps) {
                 </div>
               </div>
 
-              {/* Report Type Selector */}
-              <div className="lg:col-span-4 space-y-1.5">
+              {/* Report Type Selector — with dedicated Half-Yearly Exam Progress Card option */}
+              <div className="lg:col-span-4 space-y-2">
                 <label className="block text-xs font-semibold text-slate-700">
-                  Report Card Type
+                  {isOr ? 'ପ୍ରୋଗ୍ରେସ୍ କାର୍ଡ ପ୍ରକାର' : 'Report Card Type'}
                 </label>
-                <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
                   {(
                     [
-                      { id: 'cumulative', label: 'Cumulative Final' },
-                      { id: 'half-yearly', label: 'Half-Yearly' },
-                      { id: 'annual', label: 'Annual' },
+                      { id: 'cumulative', label: isOr ? 'ବାର୍ଷିକ + ସଞ୍ଚିତ' : 'Cumulative Final' },
+                      { id: 'annual', label: isOr ? 'ବାର୍ଷିକ (Annual)' : 'Annual Exam' },
                     ] as const
                   ).map((opt) => (
                     <button
@@ -1477,6 +1523,21 @@ export function ReportCardAnalysis({ lang }: ReportCardAnalysisProps) {
                     </button>
                   ))}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setReportMode('half-yearly')}
+                  className={`w-full inline-flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-bold transition-colors cursor-pointer min-h-[36px] ${
+                    reportMode === 'half-yearly'
+                      ? 'bg-amber-600 border-amber-700 text-white shadow-sm'
+                      : 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100'
+                  }`}
+                >
+                  <span>
+                    {isOr
+                      ? 'ହାଫ୍ ଇୟରଲି ପ୍ରୋଗ୍ରେସ୍ କାର୍ଡ (Half-Yearly Exam)'
+                      : 'Separate Half-Yearly Exam Progress Card'}
+                  </span>
+                </button>
               </div>
 
               {/* Promoted To Class */}

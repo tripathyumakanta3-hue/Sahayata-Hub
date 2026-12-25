@@ -1,29 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
-  BookOpen,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   Clock,
-  FileText,
-  ListChecks,
   Maximize2,
   Minimize2,
-  Play,
   Presentation,
   Radio,
-  Sparkles,
-  StickyNote,
   UserCheck,
   Volume2,
-  X,
   ArrowRightCircle,
   Timer,
   Smartphone,
 } from 'lucide-react';
-import type { Language, QuizQuestion } from '../../types';
-import { ReadAloudButton } from '../ReadAloudButton';
+import type { Language } from '../../types';
+import { useSmartBell } from '../../context/SmartBellContext';
 import { playSequentialChimes, type BellChimeStyle } from '../../utils/smartBellEngine';
 import { speakText } from '../../utils/speech';
 import {
@@ -33,7 +24,6 @@ import {
   type DayId,
 } from '../../utils/timetableEngine';
 import {
-  buildDemoClassXScienceStudyKit,
   findScheduledStudyKit,
   getActiveWorkingDayId,
   getTodayLocalIso,
@@ -49,6 +39,11 @@ import {
   type ResolvedClassroomPeriod,
   type ScheduledStudyKit,
 } from '../../utils/classroomHubEngine';
+import {
+  getCanonicalClasses1To10,
+  normalizeBellClassLabel,
+  subscribeEcosystemSync,
+} from '../../utils/schoolMasterSync';
 
 export interface QuickStudyKitPrefill {
   className: string;
@@ -71,111 +66,57 @@ function formatCountdownMMSS(totalSec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function InlineClassroomQuiz({ questions, lang }: { questions: QuizQuestion[]; lang: Language }) {
-  const isOr = lang === 'or';
-  const [selected, setSelected] = useState<Record<number, number>>({});
-  const [checked, setChecked] = useState(false);
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 className="text-base sm:text-lg font-extrabold text-white flex items-center gap-2">
-          <ListChecks className="w-5 h-5 text-emerald-400" />
-          <span>{isOr ? 'ଶ୍ରେଣୀଗୃହ ଅଭ୍ୟାସ କୁଇଜ୍' : 'Classroom Practice Quiz'}</span>
-        </h4>
-        {!checked ? (
-          <button
-            type="button"
-            onClick={() => setChecked(true)}
-            className="rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-4 py-2 text-xs font-extrabold cursor-pointer"
-          >
-            {isOr ? 'ଉତ୍ତର ଯାଞ୍ଚ କରନ୍ତୁ' : 'Reveal Answers'}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => {
-              setSelected({});
-              setChecked(false);
-            }}
-            className="rounded-xl bg-white/15 hover:bg-white/25 text-white px-3.5 py-2 text-xs font-bold cursor-pointer"
-          >
-            {isOr ? 'ପୁନଃ ଅଭ୍ୟାସ' : 'Reset Quiz'}
-          </button>
-        )}
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-        {questions.map((q, qIdx) => {
-          const picked = selected[qIdx];
-          return (
-            <div
-              key={qIdx}
-              className="rounded-2xl border border-white/15 bg-slate-900/90 p-4 space-y-3"
-            >
-              <p className="text-sm sm:text-base font-bold text-white leading-snug">
-                {qIdx + 1}. {q.question}
-              </p>
-              <div className="grid grid-cols-1 gap-2">
-                {q.options.map((opt, oIdx) => {
-                  const isPicked = picked === oIdx;
-                  const isCorrect = checked && oIdx === q.correctIndex;
-                  const isWrong = checked && isPicked && oIdx !== q.correctIndex;
-                  return (
-                    <button
-                      key={oIdx}
-                      type="button"
-                      onClick={() => setSelected((prev) => ({ ...prev, [qIdx]: oIdx }))}
-                      className={`text-left rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold border transition-colors cursor-pointer ${
-                        isCorrect
-                          ? 'bg-emerald-600/35 border-emerald-400 text-emerald-100'
-                          : isWrong
-                          ? 'bg-red-600/35 border-red-400 text-red-100'
-                          : isPicked
-                          ? 'bg-sky-500/30 border-sky-400 text-white'
-                          : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
-                      }`}
-                    >
-                      <span className="font-mono-tabular font-bold mr-2">
-                        {String.fromCharCode(65 + oIdx)}.
-                      </span>
-                      {opt}
-                    </button>
-                  );
-                })}
-              </div>
-              {checked && q.explanation && (
-                <p className="text-xs text-emerald-200 bg-emerald-950/60 border border-emerald-500/30 rounded-lg px-3 py-2">
-                  {q.explanation}
-                </p>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 export function ClassroomSmartPanelMode({
   lang,
   chimeStyle = 'tubular',
-  onQuickAiLessonKit,
   onSwitchToPhoneCompanion,
 }: ClassroomSmartPanelModeProps) {
   const isOr = lang === 'or';
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const { settings, updateSettings } = useSmartBell();
 
   const [bundle, setBundle] = useState(() => loadActiveTimetableBundle());
+  const [unifiedClasses, setUnifiedClasses] = useState<string[]>(() =>
+    getCanonicalClasses1To10(loadActiveTimetableBundle().config.classes)
+  );
   const [kits, setKits] = useState<ScheduledStudyKit[]>(() => loadScheduledStudyKits());
   const [selectedClass, setSelectedClass] = useState<string>(() => {
-    const saved = loadClassroomLiveState();
-    if (saved?.className && bundle.config.classes.includes(saved.className)) {
-      return saved.className;
+    const normBound = normalizeBellClassLabel(settings.boundClass);
+    if (normBound && unifiedClasses.includes(normBound)) {
+      return normBound;
     }
-    const clsX = bundle.config.classes.find((c) => /class\s*x\b|class\s*10\b/i.test(c));
-    return clsX || bundle.config.classes[0] || 'Class X';
+    const saved = loadClassroomLiveState();
+    const normSaved = normalizeBellClassLabel(saved?.className);
+    if (normSaved && unifiedClasses.includes(normSaved)) {
+      return normSaved;
+    }
+    return unifiedClasses.includes('Class 10') ? 'Class 10' : unifiedClasses[0] || 'Class 10';
   });
+  const [showBindSetup, setShowBindSetup] = useState<boolean>(() => !settings.boundClass);
+  const [bindDraftClass, setBindDraftClass] = useState<string>(() => {
+    const normBound = normalizeBellClassLabel(settings.boundClass);
+    if (normBound && unifiedClasses.includes(normBound)) {
+      return normBound;
+    }
+    return unifiedClasses.includes('Class 6') ? 'Class 6' : unifiedClasses[0] || 'Class 1';
+  });
+
+  useEffect(() => {
+    if (settings.boundClass) {
+      const norm = normalizeBellClassLabel(settings.boundClass) || settings.boundClass;
+      setSelectedClass(norm);
+      setBindDraftClass(norm);
+    }
+  }, [settings.boundClass]);
+
+  useEffect(() => {
+    return subscribeEcosystemSync(['roster', 'timetable'], () => {
+      const nextBundle = loadActiveTimetableBundle();
+      setBundle(nextBundle);
+      setUnifiedClasses(getCanonicalClasses1To10(nextBundle.config.classes));
+    });
+  }, []);
+
   const [selectedDay, setSelectedDay] = useState<DayId>(() =>
     getActiveWorkingDayId(bundle.config)
   );
@@ -187,7 +128,7 @@ export function ClassroomSmartPanelMode({
     loadClassroomLiveState()
   );
 
-  // 5-Second Live Exhibition Demo countdown (null when idle)
+  // Live period transition countdown (null when idle)
   const [demoCountdown, setDemoCountdown] = useState<number | null>(null);
   const demoContextRef = useRef<{
     className: string;
@@ -195,11 +136,6 @@ export function ClassroomSmartPanelMode({
     incoming: ResolvedClassroomPeriod;
     demoKit: ScheduledStudyKit;
   } | null>(null);
-
-  // Active Study Kit Presentation viewer toggles
-  const [activeSlideIdx, setActiveSlideIdx] = useState(0);
-  const [showSpeakerNotes, setShowSpeakerNotes] = useState(true);
-  const [showPracticeQuiz, setShowPracticeQuiz] = useState(false);
 
   // Avoid firing the same real-clock period end transition twice
   const firedRealTransitionsRef = useRef<Set<string>>(new Set());
@@ -304,18 +240,19 @@ export function ClassroomSmartPanelMode({
     async (outgoingNum: number, incoming: ResolvedClassroomPeriod) => {
       void playSequentialChimes(1, { style: chimeStyle, volume: 0.55 });
       const subPrefixEn = incoming.isSubstitute ? 'Substitute class. ' : '';
-      const subPrefixOr = incoming.isSubstitute ? 'ବଦଳି ଶ୍ରେଣୀ। ' : '';
+      const subPrefixOr = incoming.isSubstitute ? 'ବିକଳ୍ପ ଶ୍ରେଣୀ। ' : '';
       const msgEn = `Period ${outgoingNum} ended. ${subPrefixEn}Next is Period ${incoming.periodNumber}, ${incoming.className}, ${incoming.subject}, by ${incoming.teacherName}.`;
       const msgOr = `ପିରିୟଡ୍ ${outgoingNum} ସମାପ୍ତ ହେଲା। ${subPrefixOr}ପରବର୍ତ୍ତୀ ପିରିୟଡ୍ ${incoming.periodNumber}, ${incoming.className}, ${incoming.subject}, ଶିକ୍ଷକ ${incoming.teacherName}।`;
 
       window.setTimeout(() => {
         if (isOr) {
-          void speakText(msgOr, 'or', { playbackRate: 0.96 });
+          void speakText(msgOr, 'or', { playbackRate: 0.96, engine: 'neural' });
         } else {
           void speakText(msgEn, 'en', {
             playbackRate: 0.96,
+            engine: 'neural',
             onEnd: () => {
-              void speakText(msgOr, 'or', { playbackRate: 0.96 });
+              void speakText(msgOr, 'or', { playbackRate: 0.96, engine: 'neural' });
             },
           });
         }
@@ -353,8 +290,6 @@ export function ClassroomSmartPanelMode({
       };
 
       setLiveState(nextState);
-      setActiveSlideIdx(0);
-      setShowPracticeQuiz(false);
       saveClassroomLiveState(nextState);
     },
     [liveState, todayIso]
@@ -511,8 +446,7 @@ export function ClassroomSmartPanelMode({
       teacherId: naturalIncoming?.teacherId || fallbackTeacher2.id,
       teacherName: naturalIncoming?.teacherName || fallbackTeacher2.name,
       kitType: 'studykit',
-      studyKit: buildDemoClassXScienceStudyKit(isOr),
-      isDemoSample: true,
+      studyKit: undefined,
       createdAt: new Date().toISOString(),
     };
 
@@ -623,23 +557,6 @@ export function ClassroomSmartPanelMode({
     return classPeriods[realClockCurrentIdx] ?? null;
   }, [classPeriods, isStateForThisClass, liveState, realClockCurrentIdx]);
 
-  const activeLaunchedKit = useMemo<ScheduledStudyKit | null>(() => {
-    if (!isStateForThisClass || !liveState || liveState.phase !== 'handover_complete') {
-      return null;
-    }
-    if (liveState.activeStudyKitId) {
-      const byId = kits.find((k) => k.id === liveState.activeStudyKitId);
-      if (byId) return byId;
-    }
-    return findScheduledStudyKit({
-      dateIso: liveState.dateIso || todayIso,
-      className: liveState.className,
-      periodNumber: liveState.currentPeriodNumber,
-      teacherName: liveState.currentTeacherName,
-      kits,
-    });
-  }, [isStateForThisClass, kits, liveState, todayIso]);
-
   const showFloatingGraceBanner = Boolean(
     isStateForThisClass && liveState && liveState.phase === 'transition_grace'
   );
@@ -690,15 +607,40 @@ export function ClassroomSmartPanelMode({
           </div>
         </div>
 
-        {/* Classroom Selector, 5-Sec Exhibition Demo, Companion Switch, Fullscreen */}
+        {/* Classroom Binding Indicator, Selector, Companion Switch, Fullscreen */}
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setBindDraftClass(settings.boundClass || selectedClass);
+              setShowBindSetup(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/30 px-3 py-2 text-xs sm:text-sm font-extrabold text-emerald-200 cursor-pointer min-h-[40px]"
+            title={isOr ? 'ଏହି TV ଡିଭାଇସ୍‌କୁ ଅନ୍ୟ ଶ୍ରେଣୀ ସହ ଯୋଡ଼ନ୍ତୁ' : 'Change bound class for this Smart TV'}
+          >
+            <BellRing className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {settings.boundClass
+                ? isOr
+                  ? `ବାନ୍ଧିଥିବା ଶ୍ରେଣୀ: ${settings.boundClass}`
+                  : `Bound: ${settings.boundClass}`
+                : isOr
+                ? 'TV ଶ୍ରେଣୀ ବାଛନ୍ତୁ'
+                : 'Bind TV Class'}
+            </span>
+          </button>
+
           <select
             aria-label="Select Classroom"
             value={selectedClass}
-            onChange={(e) => setSelectedClass(e.target.value)}
+            onChange={(e) => {
+              const nextCls = e.target.value;
+              setSelectedClass(nextCls);
+              updateSettings({ boundClass: nextCls });
+            }}
             className="rounded-xl border border-white/20 bg-slate-800 px-3 py-2 text-xs sm:text-sm font-bold text-white cursor-pointer min-h-[40px]"
           >
-            {bundle.config.classes.map((cls) => (
+            {unifiedClasses.map((cls) => (
               <option key={cls} value={cls}>
                 {cls}
               </option>
@@ -717,24 +659,6 @@ export function ClassroomSmartPanelMode({
               </option>
             ))}
           </select>
-
-          <button
-            type="button"
-            onClick={startFiveSecondDemo}
-            disabled={demoCountdown !== null}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 px-3.5 py-2 text-xs font-extrabold cursor-pointer min-h-[40px] shadow-sm"
-          >
-            <Sparkles className="w-4 h-4 shrink-0" />
-            <span>
-              {demoCountdown !== null
-                ? isOr
-                  ? `ଡେମୋ ବେଲ୍ ${demoCountdown} ସେକେଣ୍ଡରେ...`
-                  : `Transition in ${demoCountdown}s...`
-                : isOr
-                ? 'ପରବର୍ତ୍ତୀ ପିରିୟଡ୍ ଡେମୋ (5-Sec)'
-                : 'Simulate Next Period Transition (5-Sec Demo)'}
-            </span>
-          </button>
 
           {onSwitchToPhoneCompanion && (
             <button
@@ -760,494 +684,214 @@ export function ClassroomSmartPanelMode({
         </div>
       </header>
 
-      {/* LIVE 5-SECOND EXHIBITION DEMO COUNTDOWN RIBBON (NON-BLOCKING) */}
-      {demoCountdown !== null && (
-        <div className="px-5 py-2.5 bg-amber-500/20 border-b border-amber-400/30 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
-          <div className="flex items-center gap-2 font-bold text-amber-200">
-            <Timer className="w-4 h-4 animate-spin shrink-0" />
-            <span>
-              {isOr
-                ? `୫-ସେକେଣ୍ଡ ପ୍ରଦର୍ଶନୀ ଡେମୋ: ବର୍ତ୍ତମାନର ପିରିୟଡ୍ ${demoCountdown} ସେକେଣ୍ଡରେ ଶେଷ ହେବ — ଶିକ୍ଷକଙ୍କ ବୋର୍ଡ ବନ୍ଦ ନକରି କୋଣରେ ଗ୍ରେସ୍ ବ୍ୟାନର୍ ଓ ଫୋନ୍ ଆଲର୍ଟ ଆସିବ!`
-                : `5-Sec Exhibition Demo: Period ending in ${demoCountdown}s — watch the soft chime, non-intrusive bottom-right grace banner, Teacher Phone alert & auto Study Kit launch!`}
-            </span>
+      {/* SMART TV DEVICE CLASS BINDING SETUP STEP */}
+      {showBindSetup && (
+        <div className="p-5 sm:p-8 bg-slate-900/95 border-b border-emerald-500/30 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                {isOr ? 'ସ୍ମାର୍ଟ TV ସେଟଅପ୍ · ସୋପାନ ୧' : 'Smart TV App Setup · Class Binding'}
+              </p>
+              <h4 className="text-xl sm:text-2xl font-extrabold text-white">
+                {isOr
+                  ? 'ଏହି TV / ପ୍ୟାନେଲ୍‌କୁ କେଉଁ ଶ୍ରେଣୀ ସହ ଯୋଡ଼ିବେ?'
+                  : 'Bind This Smart TV Device to a Class'}
+              </h4>
+              <p className="text-xs sm:text-sm text-slate-300 max-w-2xl">
+                {isOr
+                  ? 'ଶ୍ରେଣୀ ବାଛିଲେ ଏହି TV ଡିଭାଇସ୍‌ରେ କେବଳ ସେହି ଶ୍ରେଣୀର ପିରିଅଡ୍ ପାଇଁ ସ୍ମାର୍ଟ ବେଲ୍ ବାଜିବ।'
+                  : 'Select the classroom where this Smart TV is mounted so automated bell triggers ring only for that class.'}
+              </p>
+            </div>
+            {settings.boundClass && (
+              <button
+                type="button"
+                onClick={() => setShowBindSetup(false)}
+                className="rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 text-white px-3.5 py-2 text-xs font-bold cursor-pointer"
+              >
+                {isOr ? 'ବାତିଲ୍' : 'Cancel'}
+              </button>
+            )}
           </div>
-          <span className="font-mono-tabular font-extrabold text-amber-300 text-base">
-            00:0{demoCountdown}
-          </span>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+            {unifiedClasses.map((cls) => {
+              const active = bindDraftClass === cls;
+              return (
+                <button
+                  key={cls}
+                  type="button"
+                  onClick={() => setBindDraftClass(cls)}
+                  className={`rounded-xl px-4 py-3.5 text-sm font-extrabold border-2 transition-all cursor-pointer ${
+                    active
+                      ? 'border-emerald-400 bg-emerald-500 text-slate-950 shadow-md'
+                      : 'border-white/15 bg-white/5 text-white hover:border-emerald-400/60 hover:bg-white/10'
+                  }`}
+                >
+                  {cls}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                if (!bindDraftClass) return;
+                updateSettings({ boundClass: bindDraftClass });
+                setSelectedClass(bindDraftClass);
+                setShowBindSetup(false);
+              }}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-5 py-3 text-sm font-extrabold cursor-pointer min-h-[46px]"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>
+                {isOr
+                  ? `${bindDraftClass} ସହ ଯୋଡ଼ନ୍ତୁ ଓ ଆରମ୍ଭ କରନ୍ତୁ`
+                  : `Bind TV to ${bindDraftClass} & Start`}
+              </span>
+            </button>
+          </div>
         </div>
       )}
 
       {/* ================================================================== */}
-      {/* MAIN IFP CLASSROOM STAGE                                           */}
+      {/* MAIN IFP CLASSROOM STAGE: ONLY PERIOD NUMBER, SUBJECT & TEACHER    */}
       {/* ================================================================== */}
       <div className="flex-1 p-5 sm:p-6 flex flex-col justify-between gap-6">
-        {/* CASE A: HANDOVER COMPLETED + SCHEDULED STUDY KIT / SLIDES AUTO-LAUNCHED FULL-SCREEN */}
-        {isStateForThisClass && liveState?.phase === 'handover_complete' && activeLaunchedKit ? (
-          <div className="space-y-5 flex-1 flex flex-col">
-            {/* Study Kit Presentation Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-emerald-950/70 border border-emerald-500/35 px-4 py-3">
-              <div className="space-y-0.5">
-                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>
-                    {isOr
-                      ? `ସ୍ୱୟଂଚାଳିତ ଅଧ୍ୟୟନ କିଟ୍ ଖୋଲିଲା · ପିରିୟଡ୍ ${liveState.currentPeriodNumber} · ${liveState.className}`
-                      : `AUTO-LAUNCHED STUDY KIT · PERIOD ${liveState.currentPeriodNumber} · ${liveState.className}`}
-                  </span>
-                  {liveState.startedByTeacherPhone && (
-                    <span className="px-2 py-0.5 rounded-full bg-sky-500/25 text-sky-200 border border-sky-400/30">
-                      {isOr ? 'ଶିକ୍ଷକ ଫୋନ୍‌ରୁ ଆରମ୍ଭ' : 'Started via Teacher Phone'}
-                    </span>
-                  )}
-                </div>
-                <h2 className="text-lg sm:text-xl font-extrabold text-white">
-                  {activeLaunchedKit.studyKit?.kitTitle || activeLaunchedKit.attachment?.name}
-                </h2>
-                <p className="text-xs text-slate-300">
-                  {liveState.currentSubject} · {liveState.currentTeacherName}
-                </p>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 flex-1">
+          {/* Active Period Card: Period Number, Subject & Teacher Name ONLY */}
+          <div className="lg:col-span-7 rounded-2xl border border-white/15 bg-gradient-to-br from-slate-900 via-slate-900 to-teal-950/60 p-6 sm:p-8 flex flex-col justify-between space-y-6">
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 rounded-full bg-emerald-500/20 border border-emerald-400/35 px-3.5 py-1 text-xs font-extrabold text-emerald-300">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  {isOr ? 'ବର୍ତ୍ତମାନ ପିରିଅଡ୍' : 'CURRENT PERIOD'}
+                </span>
+                <span className="font-mono-tabular text-xl sm:text-2xl font-extrabold text-white">
+                  {now.toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: true,
+                  })}
+                </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {activeLaunchedKit.studyKit && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setShowSpeakerNotes((v) => !v)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold border cursor-pointer ${
-                        showSpeakerNotes
-                          ? 'bg-amber-400 text-slate-950 border-amber-300'
-                          : 'bg-white/10 text-white border-white/20 hover:bg-white/15'
-                      }`}
-                    >
-                      <StickyNote className="w-3.5 h-3.5" />
-                      <span>{isOr ? 'ଶିକ୍ଷକ ନୋଟ୍' : 'Speaker Notes'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowPracticeQuiz((v) => !v)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold border cursor-pointer ${
-                        showPracticeQuiz
-                          ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                          : 'bg-white/10 text-white border-white/20 hover:bg-white/15'
-                      }`}
-                    >
-                      <ListChecks className="w-3.5 h-3.5" />
-                      <span>{isOr ? 'ଅଭ୍ୟାସ କୁଇଜ୍' : 'Practice Quiz'}</span>
-                    </button>
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleReturnToBoard}
-                  className="inline-flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 hover:bg-white/15 px-3 py-2 text-xs font-bold text-white cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                  <span>{isOr ? 'ବୋର୍ଡକୁ ଫେରନ୍ତୁ' : 'Exit Deck'}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Study Kit Slides OR Quiz OR Uploaded PDF/File Viewer */}
-            {activeLaunchedKit.kitType === 'studykit' && activeLaunchedKit.studyKit ? (
-              showPracticeQuiz ? (
-                <InlineClassroomQuiz questions={activeLaunchedKit.studyKit.quiz} lang={lang} />
-              ) : (
-                (() => {
-                  const slides = activeLaunchedKit.studyKit.slides;
-                  const slide = slides[Math.min(activeSlideIdx, Math.max(0, slides.length - 1))];
-                  if (!slide) return null;
-                  return (
-                    <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5">
-                      {/* SLIDE CANVAS */}
-                      <div
-                        className={`${
-                          showSpeakerNotes ? 'lg:col-span-8' : 'lg:col-span-12'
-                        } rounded-2xl border border-white/15 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/70 p-6 sm:p-8 flex flex-col justify-between space-y-6`}
-                      >
-                        <div className="space-y-5">
-                          <div className="flex items-center justify-between gap-3">
-                            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 px-3 py-1 text-xs font-bold text-emerald-300 font-mono-tabular">
-                              {isOr ? 'ସ୍ଲାଇଡ୍' : 'SLIDE'} {slide.slideNumber} / {slides.length}
-                            </span>
-                            <ReadAloudButton
-                              text={`${slide.title}. ${slide.bullets.join('. ')}`}
-                              lang={lang}
-                            />
-                          </div>
-
-                          <h3 className="text-2xl sm:text-3xl font-extrabold text-white leading-tight">
-                            {slide.title}
-                          </h3>
-
-                          <ul className="space-y-3.5 text-base sm:text-lg text-slate-100">
-                            {slide.bullets.map((bullet, idx) => (
-                              <li key={idx} className="flex items-start gap-3">
-                                <span className="w-6 h-6 rounded-lg bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-xs font-extrabold flex items-center justify-center shrink-0 mt-0.5">
-                                  {idx + 1}
-                                </span>
-                                <span className="leading-relaxed">{bullet}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-
-                        {/* Slide Navigation Strip */}
-                        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-white/10">
-                          <button
-                            type="button"
-                            disabled={activeSlideIdx <= 0}
-                            onClick={() => setActiveSlideIdx((i) => Math.max(0, i - 1))}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-35 px-4 py-2.5 text-xs sm:text-sm font-bold text-white cursor-pointer"
-                          >
-                            <ChevronLeft className="w-4 h-4" />
-                            <span>{isOr ? 'ପୂର୍ବ ସ୍ଲାଇଡ୍' : 'Previous'}</span>
-                          </button>
-
-                          <div className="flex items-center gap-1.5">
-                            {slides.map((s, idx) => (
-                              <button
-                                key={s.slideNumber}
-                                type="button"
-                                onClick={() => setActiveSlideIdx(idx)}
-                                className={`h-2.5 rounded-full transition-all cursor-pointer ${
-                                  idx === activeSlideIdx
-                                    ? 'w-8 bg-emerald-400'
-                                    : 'w-2.5 bg-white/25 hover:bg-white/40'
-                                }`}
-                                aria-label={`Slide ${idx + 1}`}
-                              />
-                            ))}
-                          </div>
-
-                          <button
-                            type="button"
-                            disabled={activeSlideIdx >= slides.length - 1}
-                            onClick={() =>
-                              setActiveSlideIdx((i) => Math.min(slides.length - 1, i + 1))
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-35 px-4 py-2.5 text-xs sm:text-sm font-extrabold text-slate-950 cursor-pointer"
-                          >
-                            <span>{isOr ? 'ପରବର୍ତ୍ତୀ ସ୍ଲାଇଡ୍' : 'Next Slide'}</span>
-                            <ChevronRight className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* TEACHER SPEAKER NOTES PANEL */}
-                      {showSpeakerNotes && (
-                        <aside className="lg:col-span-4 rounded-2xl border border-amber-400/30 bg-amber-950/35 p-5 flex flex-col justify-between space-y-4">
-                          <div className="space-y-3">
-                            <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-amber-300">
-                              <StickyNote className="w-4 h-4" />
-                              <span>{isOr ? 'ଶିକ୍ଷକ ବକ୍ତବ୍ୟ ନୋଟ୍' : 'Teacher Speaker Notes'}</span>
-                            </div>
-                            <p className="text-sm sm:text-base text-amber-50/95 leading-relaxed">
-                              {slide.speakerNotes}
-                            </p>
-                          </div>
-
-                          <div className="rounded-xl bg-white/5 border border-white/10 p-3.5 text-xs text-slate-300 space-y-1">
-                            <p className="font-bold text-white">
-                              {isOr ? 'ଅଧ୍ୟାୟ ସାରାଂଶ' : 'Lesson Overview'}
-                            </p>
-                            <p>{activeLaunchedKit.studyKit.summary}</p>
-                          </div>
-                        </aside>
-                      )}
-                    </div>
-                  );
-                })()
-              )
-            ) : activeLaunchedKit.attachment ? (
-              <div className="flex-1 rounded-2xl border border-white/15 bg-slate-900 p-5 flex flex-col items-center justify-center gap-4 text-center">
-                {activeLaunchedKit.attachment.mimeType.startsWith('image/') ? (
-                  <img
-                    src={activeLaunchedKit.attachment.dataUrl}
-                    alt={activeLaunchedKit.attachment.name}
-                    className="max-h-[440px] rounded-xl border border-white/15 object-contain"
-                  />
-                ) : activeLaunchedKit.attachment.mimeType === 'application/pdf' ? (
-                  <iframe
-                    title={activeLaunchedKit.attachment.name}
-                    src={activeLaunchedKit.attachment.dataUrl}
-                    className="w-full h-[460px] rounded-xl bg-white"
-                  />
-                ) : (
-                  <div className="space-y-3">
-                    <FileText className="w-12 h-12 text-emerald-400 mx-auto" />
-                    <p className="text-lg font-extrabold text-white">
-                      {activeLaunchedKit.attachment.name}
-                    </p>
-                    <a
-                      href={activeLaunchedKit.attachment.dataUrl}
-                      download={activeLaunchedKit.attachment.name}
-                      className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 text-slate-950 px-5 py-2.5 text-sm font-extrabold"
-                    >
-                      {isOr ? 'ଫାଇଲ୍ ଡାଉନଲୋଡ୍ / ଖୋଲନ୍ତୁ' : 'Open / Download Attached Slides'}
-                    </a>
-                  </div>
-                )}
-              </div>
-            ) : null}
-          </div>
-        ) : isStateForThisClass && liveState?.phase === 'handover_complete' && !activeLaunchedKit ? (
-          /* CASE B: HANDOVER COMPLETED, NO STUDY KIT ATTACHED -> CLEAN WELCOME BOARD + QUICK AI LESSON KIT */
-          <div className="flex-1 rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-slate-900 via-emerald-950/60 to-slate-900 p-8 flex flex-col items-center justify-center text-center space-y-5">
-            <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/20 border border-emerald-400/35 px-4 py-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-300">
-              <CheckCircle2 className="w-4 h-4" />
-              <span>
-                {isOr
-                  ? `ପିରିୟଡ୍ ${liveState.currentPeriodNumber} ଆରମ୍ଭ ହେଲା`
-                  : `Period ${liveState.currentPeriodNumber} Now Active`}
-              </span>
-            </div>
-
-            <div className="space-y-2 max-w-xl">
-              <h2 className="text-3xl sm:text-4xl font-extrabold text-white">
-                {liveState.className} · {liveState.currentSubject}
-              </h2>
-              <p className="text-base sm:text-lg font-semibold text-emerald-200">
-                {isOr ? 'ଶିକ୍ଷକ:' : 'Welcome,'} {liveState.currentTeacherName}
-                {liveState.nextIsSubstitute && (
-                  <span className="ml-2 inline-flex px-2.5 py-0.5 rounded-full text-xs bg-amber-400/20 text-amber-200 border border-amber-400/35">
-                    {isOr ? 'ବଦଳି ଶିକ୍ଷକ' : 'Substitute Teacher'}
-                  </span>
-                )}
-              </p>
-              <p className="text-sm text-slate-300 pt-1">
-                {isOr
-                  ? 'ଏହି ପିରିୟଡ୍ ପାଇଁ କୌଣସି ପୂର୍ବ-ନିର୍ଦ୍ଧାରିତ ଅଧ୍ୟୟନ କିଟ୍ କିମ୍ବା ସ୍ଲାଇଡ୍ ସଂଯୁକ୍ତ ନାହିଁ। ଗୋଟିଏ ଟ୍ୟାପ୍‌ରେ ତୁରନ୍ତ AI ପାଠ୍ୟ କିଟ୍ ତିଆରି କରନ୍ତୁ!'
-                  : 'No pre-scheduled Study Kit or slide deck is attached to this period yet. Generate a ready-to-teach lesson deck in one tap.'}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-              {onQuickAiLessonKit && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onQuickAiLessonKit({
-                      className: liveState.className,
-                      subject: liveState.currentSubject,
-                      periodNumber: liveState.currentPeriodNumber,
-                      teacherName: liveState.currentTeacherName,
-                    })
-                  }
-                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-6 py-3.5 text-sm font-extrabold cursor-pointer shadow-lg"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>{isOr ? 'ତୁରନ୍ତ AI ପାଠ୍ୟ କିଟ୍ ତିଆରି କରନ୍ତୁ' : 'Quick AI Lesson Kit'}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleReturnToBoard}
-                className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 hover:bg-white/15 text-white px-5 py-3.5 text-sm font-bold cursor-pointer"
-              >
-                <span>{isOr ? 'ସମୟସାରଣୀ ବୋର୍ଡ ଦେଖନ୍ତୁ' : 'View Classroom Board'}</span>
-              </button>
-            </div>
-          </div>
-        ) : (
-          /* CASE C: ACTIVE TEACHING BOARD (NEVER COVERED OR INTERRUPTED DURING GRACE WINDOW!) */
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 flex-1">
-            {/* Active Teaching Board Canvas */}
-            <div className="lg:col-span-7 rounded-2xl border border-white/15 bg-gradient-to-br from-slate-900 via-slate-900 to-teal-950/60 p-6 flex flex-col justify-between space-y-6">
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 rounded-full bg-emerald-500/20 border border-emerald-400/35 px-3.5 py-1 text-xs font-extrabold text-emerald-300">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    {isOr ? 'ସକ୍ରିୟ ଶିକ୍ଷାଦାନ ସ୍କ୍ରିନ୍' : 'ACTIVE TEACHING SCREEN'}
-                  </span>
-                  <span className="font-mono-tabular text-xl sm:text-2xl font-extrabold text-white">
-                    {now.toLocaleTimeString('en-IN', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      second: '2-digit',
-                      hour12: true,
-                    })}
-                  </span>
-                </div>
-
-                {activePeriod ? (
-                  <div className="space-y-2.5 pt-2">
+              {activePeriod ? (
+                <div className="space-y-5 pt-4">
+                  <div className="space-y-1">
                     <p className="text-xs font-bold uppercase tracking-widest text-slate-400">
-                      {activePeriod.className} ·{' '}
-                      {isOr ? `ପିରିୟଡ୍ ${activePeriod.periodNumber}` : `Period ${activePeriod.periodNumber}`}{' '}
-                      · {activePeriod.timeRange12h}
+                      {isOr ? 'ପିରିଅଡ୍ ସଂଖ୍ୟା' : 'Period Number'}
                     </p>
-                    <h2 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
+                    <p className="text-3xl sm:text-4xl font-extrabold font-mono-tabular text-emerald-300">
+                      {isOr ? `ପିରିଅଡ୍ ${activePeriod.periodNumber}` : `Period ${activePeriod.periodNumber}`}
+                    </p>
+                  </div>
+
+                  <div className="space-y-1 border-t border-white/10 pt-4">
+                    <p className="text-xs font-bold uppercase tracking-widest text-slate-400">
+                      {isOr ? 'ବିଷୟ' : 'Subject'}
+                    </p>
+                    <h2 className="text-4xl sm:text-5xl font-extrabold text-white tracking-tight">
                       {activePeriod.subject}
                     </h2>
-                    <div className="flex flex-wrap items-center gap-2.5 text-sm sm:text-base font-semibold text-emerald-200">
-                      <UserCheck className="w-4 h-4 shrink-0" />
+                  </div>
+
+                  <div className="space-y-1 border-t border-white/10 pt-4">
+                    <p className="text-xs font-bold uppercase tracking-widest text-slate-400">
+                      {isOr ? 'ଶିକ୍ଷକଙ୍କ ନାମ' : 'Teacher Name'}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-3 text-xl sm:text-2xl font-bold text-emerald-200">
+                      <UserCheck className="w-6 h-6 shrink-0" />
                       <span>{activePeriod.teacherName}</span>
                       {activePeriod.isSubstitute && (
                         <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-400/20 text-amber-200 border border-amber-400/35">
                           {isOr
-                            ? `ବଦଳି (${activePeriod.absentTeacherName} ଙ୍କ ସ୍ଥାନରେ)`
-                            : `Substitute for ${activePeriod.absentTeacherName}`}
+                            ? `ବଦଳି (${activePeriod.absentTeacherName})`
+                            : `Sub: ${activePeriod.absentTeacherName}`}
                         </span>
                       )}
                     </div>
                   </div>
-                ) : (
-                  <p className="text-lg font-bold text-slate-300">
-                    {isOr ? 'ଆଜି ପାଇଁ କୌଣସି ପିରିୟଡ୍ ନାହିଁ' : 'No scheduled periods for this class'}
-                  </p>
-                )}
-
-                <div className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-2">
-                  <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    {isOr ? 'ଅଣ-ବାଧାକାରୀ ପିରିୟଡ୍ ପରିବର୍ତ୍ତନ ସୁରକ୍ଷା' : 'Non-Intrusive Class Continuity Guard'}
-                  </p>
-                  <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-                    {isOr
-                      ? 'ପିରିୟଡ୍ ସମାପ୍ତ ହେଲେ ଏହି ଶିକ୍ଷାଦାନ ସ୍କ୍ରିନ୍ ହଠାତ୍ ବନ୍ଦ ହେବ ନାହିଁ — ତଳ-ଡାହାଣ କୋଣରେ "+3 Min Grace" ଓ "Hand Over Now" ବଟନ୍ ସହ ସୂଚନା ବ୍ୟାନର୍ ଦେଖାଯିବ।'
-                      : 'When a period ends, this active board stays completely uninterrupted. A soft single bell chime + voice announcement plays and a compact bottom-right corner banner offers +3 Min Grace or Hand Over Now.'}
-                  </p>
                 </div>
-              </div>
-
-              {/* Quick Actions for Active Period */}
-              {activePeriod && (
-                <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-white/10">
-                  {activePeriod.scheduledKit ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const openNow: ClassroomLiveState = {
-                          roomId: 'default',
-                          className: activePeriod.className,
-                          day: selectedDay,
-                          dateIso: todayIso,
-                          phase: 'handover_complete',
-                          currentPeriodNumber: activePeriod.periodNumber,
-                          currentSubject: activePeriod.subject,
-                          currentTeacherId: activePeriod.teacherId,
-                          currentTeacherName: activePeriod.teacherName,
-                          nextPeriodNumber: null,
-                          nextSubject: null,
-                          nextTeacherId: null,
-                          nextTeacherName: null,
-                          nextIsSubstitute: activePeriod.isSubstitute,
-                          nextAbsentTeacherName: activePeriod.absentTeacherName,
-                          graceEndsAtMs: null,
-                          graceExtendedCount: 0,
-                          incomingTeacherStatus: 'in_class',
-                          activeStudyKitId: activePeriod.scheduledKit?.id ?? null,
-                          demoMode: false,
-                          updatedAt: Date.now(),
-                        };
-                        setLiveState(openNow);
-                        setActiveSlideIdx(0);
-                        saveClassroomLiveState(openNow);
-                      }}
-                      className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-4 py-2.5 text-xs sm:text-sm font-extrabold cursor-pointer"
-                    >
-                      <Play className="w-4 h-4 fill-current" />
-                      <span>
-                        {isOr ? 'ସଂଯୁକ୍ତ ଅଧ୍ୟୟନ କିଟ୍ ଖୋଲନ୍ତୁ' : 'Open Attached Study Kit'}
-                      </span>
-                    </button>
-                  ) : (
-                    onQuickAiLessonKit && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onQuickAiLessonKit({
-                            className: activePeriod.className,
-                            subject: activePeriod.subject,
-                            periodNumber: activePeriod.periodNumber,
-                            teacherName: activePeriod.teacherName,
-                          })
-                        }
-                        className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 px-4 py-2.5 text-xs font-bold cursor-pointer"
-                      >
-                        <BookOpen className="w-4 h-4" />
-                        <span>{isOr ? 'Quick AI Lesson Kit' : 'Quick AI Lesson Kit'}</span>
-                      </button>
-                    )
-                  )}
-                </div>
+              ) : (
+                <p className="text-lg font-bold text-slate-300 pt-8">
+                  {isOr ? 'ଆଜି ପାଇଁ କୌଣସି ପିରିୟଡ୍ ନାହିଁ' : 'No scheduled periods for this class'}
+                </p>
               )}
             </div>
 
-            {/* RIGHT 5 COLS: TODAY'S CLASS PERIOD TIMELINE (TIMETABLE + SUBSTITUTES + ATTACHED KITS) */}
-            <div className="lg:col-span-5 rounded-2xl border border-white/15 bg-slate-900/90 p-5 space-y-3 overflow-y-auto max-h-[500px]">
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
-                <h4 className="text-sm font-extrabold text-white flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-emerald-400" />
-                  <span>
-                    {isOr
-                      ? `${selectedClass} — ଆଜିର ପିରିୟଡ୍ ସୂଚୀ`
-                      : `${selectedClass} — Today's Synced Schedule`}
-                  </span>
-                </h4>
-                <span className="text-[11px] text-slate-400 font-mono-tabular">
-                  {classPeriods.length} {isOr ? 'ପିରିୟଡ୍' : 'periods'}
-                </span>
+            {isStateForThisClass && liveState?.phase === 'handover_complete' && (
+              <div className="pt-4 border-t border-white/10 flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleReturnToBoard}
+                  className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 hover:bg-white/15 text-white px-4 py-2 text-xs font-bold cursor-pointer"
+                >
+                  <span>{isOr ? 'ଲାଇଭ୍ ସମୟସାରଣୀ' : 'Live Schedule'}</span>
+                </button>
               </div>
+            )}
+          </div>
 
-              <div className="space-y-2">
-                {classPeriods.map((period) => {
-                  const isCurrent = activePeriod?.periodNumber === period.periodNumber;
-                  const isNextIncoming =
-                    showFloatingGraceBanner && liveState?.nextPeriodNumber === period.periodNumber;
-                  return (
-                    <div
-                      key={period.periodNumber}
-                      className={`rounded-xl border p-3 transition-colors ${
-                        isNextIncoming
-                          ? 'border-amber-400/60 bg-amber-500/15'
-                          : isCurrent
-                          ? 'border-emerald-400/60 bg-emerald-500/15'
-                          : 'border-white/10 bg-white/5'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-xs font-mono-tabular font-extrabold px-2 py-0.5 rounded-md bg-white/10 text-white shrink-0">
-                            P{period.periodNumber}
-                          </span>
-                          <span className="text-sm font-bold text-white truncate">
-                            {period.subject}
-                          </span>
-                        </div>
-                        <span className="text-[11px] font-mono-tabular text-slate-300 shrink-0">
-                          {formatTime12h(period.startTime)}
+          {/* RIGHT 5 COLS: TODAY'S PERIOD LIST (Period Number, Subject, Teacher Name ONLY) */}
+          <div className="lg:col-span-5 rounded-2xl border border-white/15 bg-slate-900/90 p-5 space-y-3 overflow-y-auto max-h-[500px]">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+              <h4 className="text-sm font-extrabold text-white flex items-center gap-2">
+                <Clock className="w-4 h-4 text-emerald-400" />
+                <span>
+                  {isOr
+                    ? `${selectedClass} — ପିରିଅଡ୍ ତାଲିକା`
+                    : `${selectedClass} — Periods`}
+                </span>
+              </h4>
+              <span className="text-[11px] text-slate-400 font-mono-tabular">
+                {classPeriods.length} {isOr ? 'ପିରିୟଡ୍' : 'periods'}
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              {classPeriods.map((period) => {
+                const isCurrent = activePeriod?.periodNumber === period.periodNumber;
+                const isNextIncoming =
+                  showFloatingGraceBanner && liveState?.nextPeriodNumber === period.periodNumber;
+                return (
+                  <div
+                    key={period.periodNumber}
+                    className={`rounded-xl border p-3 transition-colors ${
+                      isNextIncoming
+                        ? 'border-amber-400/60 bg-amber-500/15'
+                        : isCurrent
+                        ? 'border-emerald-400/60 bg-emerald-500/15'
+                        : 'border-white/10 bg-white/5'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-mono-tabular font-extrabold px-2 py-0.5 rounded-md bg-white/10 text-white shrink-0">
+                          P{period.periodNumber}
+                        </span>
+                        <span className="text-sm font-bold text-white truncate">
+                          {period.subject}
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5 text-xs">
-                        <span className="text-slate-300 truncate">
-                          {period.teacherName}
-                          {period.isSubstitute && (
-                            <span className="ml-1.5 text-amber-300 font-bold">
-                              ({isOr ? 'ବଦଳି' : 'Sub'})
-                            </span>
-                          )}
-                        </span>
-                        {period.scheduledKit ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
-                            <Presentation className="w-3 h-3" />
-                            {isOr ? 'କିଟ୍ ସଂଯୁକ୍ତ' : 'Kit Ready'}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-slate-500">
-                            {isOr ? 'ସ୍ଲାଇଡ୍ ନାହିଁ' : 'No kit'}
+                      <span className="text-xs font-semibold text-slate-300 truncate max-w-[45%] text-right">
+                        {period.teacherName}
+                        {period.isSubstitute && (
+                          <span className="ml-1 text-amber-300 font-bold">
+                            ({isOr ? 'ବଦଳି' : 'Sub'})
                           </span>
                         )}
-                      </div>
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
-        )}
+        </div>
       </div>
 
       {/* ================================================================== */}

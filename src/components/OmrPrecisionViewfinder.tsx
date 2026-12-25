@@ -2,16 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Flashlight, Loader2, Upload, X, Zap } from 'lucide-react';
 import type { Language, RollDigitCount } from '../types';
 import {
-  buildEightPointFrameFromQuad,
+  build16PointFrameFromQuad,
   detectLiveFiducialsOnCanvas,
-  PERIMETER_SLOTS,
+  mapCanonicalToQuad,
+  OMR_16_POINT_FIDUCIALS,
   processOmrSheetWithRegistrationMarks,
   type CornerQuad,
+  type LiveFiducial16PointState,
   type LiveFiducialTrackingResult,
   type OmrOpticalPipelineResult,
   type PerimeterLineSlot,
-  type PerimeterSlot,
 } from '../utils/omrVisionEngine';
+import { getCanonicalOmrLayout } from '../utils/omrLayout';
 
 export interface ViewfinderCapturePayload {
   imageDataUrl: string;
@@ -43,11 +45,29 @@ const INSTANT_LOCK_FRAMES = 2;
 const TRACK_INTERVAL_MS = 70;
 const MAX_CORNER_JITTER_NORM = 0.028;
 
+const EMPTY_16_STATES: Record<string, LiveFiducial16PointState> = Object.fromEntries(
+  OMR_16_POINT_FIDUCIALS.map((spec) => [
+    spec.id,
+    {
+      id: spec.id,
+      kind: spec.kind,
+      detected: false,
+      point: null,
+      matched: false,
+      lineDistanceError: 1,
+      anchorDistanceError: 1,
+    },
+  ])
+);
+
 const EMPTY_TRACK: LiveFiducialTrackingResult = {
   found: false,
   detectedMarksCount: 0,
   detectedPerimeterCount: 0,
   matchedPerimeterCount: 0,
+  detected16PointCount: 0,
+  matched16PointCount: 0,
+  all16PointsLocked: false,
   dotToLineErrorNorm: 1,
   normalizedCorners: null,
   cornerStates: {
@@ -66,6 +86,7 @@ const EMPTY_TRACK: LiveFiducialTrackingResult = {
     bl: { detected: false, point: null, matched: false, lineDistanceError: 1, anchorDistanceError: 1 },
     lm: { detected: false, point: null, matched: false, lineDistanceError: 1, anchorDistanceError: 1 },
   },
+  fiducial16States: EMPTY_16_STATES,
   lineStates: {
     top: { locked: false, matchedDots: 0, maxLineError: 1 },
     right: { locked: false, matchedDots: 0, maxLineError: 1 },
@@ -249,7 +270,62 @@ export function OmrPrecisionViewfinder({
     [mediaRect.width, mediaRect.height]
   );
 
-  const frameEightPoints = useMemo(() => buildEightPointFrameFromQuad(frameQuad), [frameQuad]);
+  const frameSixteenPoints = useMemo(() => build16PointFrameFromQuad(frameQuad), [frameQuad]);
+  const canonicalLayout = useMemo(
+    () => getCanonicalOmrLayout(questionCount, rollDigits),
+    [questionCount, rollDigits]
+  );
+
+  // Build dynamic quad-mapped overlay geometry for roll grid, columns, rows, and option bubbles
+  const mappedOverlay = useMemo(() => {
+    const q = frameQuad;
+    const mapRectPolygon = (leftN: number, topN: number, widthN: number, heightN: number) => {
+      const p1 = mapCanonicalToQuad(leftN, topN, q);
+      const p2 = mapCanonicalToQuad(leftN + widthN, topN, q);
+      const p3 = mapCanonicalToQuad(leftN + widthN, topN + heightN, q);
+      const p4 = mapCanonicalToQuad(leftN, topN + heightN, q);
+      return `${p1.x * 1000},${p1.y * 1000} ${p2.x * 1000},${p2.y * 1000} ${p3.x * 1000},${p3.y * 1000} ${p4.x * 1000},${p4.y * 1000}`;
+    };
+
+    const rg = canonicalLayout.rollGrid;
+    const rollBoxPoly = mapRectPolygon(rg.leftN, rg.topN, rg.widthN, rg.heightN);
+
+    const frameWidthSvg = Math.max(1, (q.tr.x - q.tl.x) * 1000);
+    const columnBoxes = canonicalLayout.columns.map((col) => {
+      const poly = mapRectPolygon(col.leftN, col.topN, col.widthN, col.heightN);
+      const rows: Array<{
+        qNum: number;
+        leftPt: { x: number; y: number };
+        rightPt: { x: number; y: number };
+        bubbles: Array<{ x: number; y: number; r: number }>;
+      }> = [];
+
+      for (let qNum = col.startQ; qNum <= col.endQ; qNum++) {
+        const qBubbles = canonicalLayout.bubblesByQuestion.get(qNum);
+        if (!qBubbles || qBubbles.length === 0) continue;
+        const rowNy = qBubbles[0].ny;
+        const leftPt = mapCanonicalToQuad(col.leftN, rowNy, q);
+        const rightPt = mapCanonicalToQuad(col.leftN + col.widthN, rowNy, q);
+        rows.push({
+          qNum,
+          leftPt: { x: leftPt.x * 1000, y: leftPt.y * 1000 },
+          rightPt: { x: rightPt.x * 1000, y: rightPt.y * 1000 },
+          bubbles: qBubbles.map((b) => {
+            const p = mapCanonicalToQuad(b.nx, b.ny, q);
+            return {
+              x: p.x * 1000,
+              y: p.y * 1000,
+              r: Math.max(2.2, b.radiusNx * frameWidthSvg),
+            };
+          }),
+        });
+      }
+
+      return { colIndex: col.colIndex, poly, rows };
+    });
+
+    return { rollBoxPoly, columnBoxes };
+  }, [canonicalLayout, frameQuad]);
 
   const frameQuadRef = useRef<CornerQuad>(frameQuad);
   useEffect(() => {
@@ -703,7 +779,8 @@ export function OmrPrecisionViewfinder({
 
   const isLiveVisualReady = cameraReady || (simActive && simSheetReady);
   const allLocked = liveTrack.isPerfectlyAligned;
-  const matchedDots = liveTrack.matchedPerimeterCount;
+  const activeStrokeColor = allLocked ? '#10b981' : 'rgba(255, 255, 255, 0.42)';
+  const activeRowColor = allLocked ? 'rgba(16, 185, 129, 0.48)' : 'rgba(148, 163, 184, 0.28)';
 
   const perimeterLines: Array<{
     key: PerimeterLineSlot;
@@ -720,7 +797,7 @@ export function OmrPrecisionViewfinder({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="8-Point OMR Alignment Scanner"
+      aria-label="16-Point OMR Alignment Scanner"
       className="fixed inset-0 h-[100dvh] z-50 bg-slate-950 text-white flex flex-col select-none overflow-hidden"
     >
       <input
@@ -739,31 +816,33 @@ export function OmrPrecisionViewfinder({
       <header className="flex items-center justify-between gap-4 px-4 sm:px-6 h-14 bg-slate-950/95 border-b border-slate-800/80 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <span className="text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-            {isOr ? '8-Point OMR ସ୍କାନର୍' : '8-Point OMR Scanner'}
+            {isOr ? 'OMR ସ୍କାନର୍' : 'OMR Scanner'}
           </span>
           <span className="text-slate-600 hidden sm:inline" aria-hidden="true">
             ·
           </span>
-          <span className="text-xs text-slate-400 truncate hidden sm:inline">
+          <span className="text-xs text-slate-400 hidden sm:inline">
             {targetLabel} ({questionCount}Q)
           </span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <span
-            className={`font-mono-tabular text-xs font-semibold whitespace-nowrap ${
+            className={`text-xs font-semibold whitespace-nowrap ${
               allLocked ? 'text-emerald-400' : 'text-slate-300'
             }`}
           >
             {lockingAndDecoding
               ? isOr
                 ? 'ସ୍କାନ୍ ହେଉଛି...'
-                : 'Locking...'
+                : 'Scanning...'
               : allLocked
               ? isOr
-                ? '8/8 ଲକ୍'
-                : '8/8 Locked'
-              : `${matchedDots}/8 ${isOr ? 'ଡଟ୍' : 'Dots'}`}
+                ? 'ପ୍ରସ୍ତୁତ'
+                : 'Ready'
+              : isOr
+              ? 'ସିଟ୍ ମିଳାନ୍ତୁ'
+              : 'Align sheet'}
           </span>
 
           {torchSupported && !simActive && (
@@ -843,8 +922,8 @@ export function OmrPrecisionViewfinder({
             <Loader2 className="w-8 h-8 animate-spin text-emerald-400" />
             <p className="text-sm font-semibold text-white">
               {isOr
-                ? '8-Point ପର୍ସପେକ୍ଟିଭ୍ ଲକ୍ ଓ ଗ୍ରେଡିଂ ହେଉଛି...'
-                : '8-Point Perspective Locked — Scoring Sheet...'}
+                ? 'ସିଟ୍ ଯାଞ୍ଚ ଓ ସ୍କୋରିଂ ହେଉଛି...'
+                : 'Scoring sheet...'}
             </p>
           </div>
         )}
@@ -888,7 +967,7 @@ export function OmrPrecisionViewfinder({
           </div>
         )}
 
-        {/* PURE 8-POINT PERIMETER ALIGNMENT FRAME (ZERO COMPLEX OVERLAYS) */}
+        {/* DYNAMIC 16-POINT MATRIX & ROW-LOCKED BOUNDING OVERLAY */}
         {isLiveVisualReady && !lockingAndDecoding && (
           <div
             style={{
@@ -904,7 +983,65 @@ export function OmrPrecisionViewfinder({
               preserveAspectRatio="none"
               className="w-full h-full"
             >
-              {/* 4 Perimeter Alignment Lines (Direct Dot-to-Line Lock Feedback) */}
+              {/* Dynamic Roll Number Grid Bounding Box (auto-sizes for 2–5 roll digits) */}
+              <polygon
+                points={mappedOverlay.rollBoxPoly}
+                fill={allLocked ? 'rgba(16, 185, 129, 0.08)' : 'rgba(255, 255, 255, 0.03)'}
+                stroke={allLocked ? 'rgba(16, 185, 129, 0.72)' : 'rgba(255, 255, 255, 0.35)'}
+                strokeWidth="1.2"
+                strokeDasharray="6 4"
+                vectorEffect="non-scaling-stroke"
+              />
+
+              {/* Dynamic Answer Columns & Precision Row-Locked Option Target Markers */}
+              {mappedOverlay.columnBoxes.map((col) => (
+                <g key={`col-${col.colIndex}`}>
+                  <polygon
+                    points={col.poly}
+                    fill="none"
+                    stroke={activeStrokeColor}
+                    strokeWidth="1.2"
+                    vectorEffect="non-scaling-stroke"
+                  />
+
+                  {col.rows.map((row) => (
+                    <g key={`row-${row.qNum}`}>
+                      {/* Exact row center rail line & anchor tick so no row is skipped or shifted */}
+                      <line
+                        x1={row.leftPt.x}
+                        y1={row.leftPt.y}
+                        x2={row.rightPt.x}
+                        y2={row.rightPt.y}
+                        stroke={activeRowColor}
+                        strokeWidth="0.7"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                      <circle
+                        cx={row.leftPt.x}
+                        cy={row.leftPt.y}
+                        r="1.8"
+                        fill={allLocked ? '#10b981' : 'rgba(255, 255, 255, 0.55)'}
+                      />
+
+                      {/* Option A / B / C / D target bounding circles locked to exact printed centers */}
+                      {row.bubbles.map((b, bi) => (
+                        <circle
+                          key={`b-${row.qNum}-${bi}`}
+                          cx={b.x}
+                          cy={b.y}
+                          r={b.r}
+                          fill="none"
+                          stroke={allLocked ? 'rgba(52, 211, 153, 0.78)' : 'rgba(255, 255, 255, 0.36)'}
+                          strokeWidth="0.9"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      ))}
+                    </g>
+                  ))}
+                </g>
+              ))}
+
+              {/* 4 Perimeter Alignment Lines (5-Point Edge Lock Feedback) */}
               {perimeterLines.map((ln) => {
                 const locked = liveTrack.lineStates[ln.key].locked;
                 return (
@@ -914,52 +1051,54 @@ export function OmrPrecisionViewfinder({
                     y1={ln.a.y * 1000}
                     x2={ln.b.x * 1000}
                     y2={ln.b.y * 1000}
-                    stroke={locked ? '#10b981' : 'rgba(255, 255, 255, 0.72)'}
+                    stroke={locked ? '#10b981' : 'rgba(255, 255, 255, 0.78)'}
                     strokeWidth={locked ? '3' : '2'}
                     vectorEffect="non-scaling-stroke"
                   />
                 );
               })}
 
-              {/* Live Detected Perimeter Dots on Sheet (Direct Dot-to-Line Convergence Cue) */}
-              {PERIMETER_SLOTS.map((slot: PerimeterSlot) => {
-                const state = liveTrack.perimeterStates[slot];
-                if (!state.detected || !state.point) return null;
+              {/* Live Detected 16-Point Fiducial Dots on Sheet */}
+              {OMR_16_POINT_FIDUCIALS.map((spec) => {
+                const state = liveTrack.fiducial16States?.[spec.id];
+                if (!state || !state.detected || !state.point) return null;
                 return (
                   <circle
-                    key={`live-dot-${slot}`}
+                    key={`live-16-${spec.id}`}
                     cx={state.point.x * 1000}
                     cy={state.point.y * 1000}
-                    r="6"
-                    fill={state.matched ? '#10b981' : '#ffffff'}
-                    fillOpacity={state.matched ? '0.95' : '0.85'}
+                    r={spec.kind === 'corner' ? 6 : spec.kind === 'midpoint' ? 5 : 4}
+                    fill={state.matched ? '#10b981' : '#f59e0b'}
+                    fillOpacity="0.92"
                   />
                 );
               })}
 
-              {/* 8 Precision Perimeter Registration Dot Targets (TL, TM, TR, RM, BR, BM, BL, LM) */}
-              {PERIMETER_SLOTS.map((slot: PerimeterSlot) => {
-                const pt = frameEightPoints[slot];
-                const state = liveTrack.perimeterStates[slot];
-                const isCorner = slot === 'tl' || slot === 'tr' || slot === 'bl' || slot === 'br';
-                const matched = state.matched;
-                const outerR = isCorner ? 14 : 10;
+              {/* All 16 Precision Perimeter Target Markers (4 corners + 4 midpoints + 8 quarter dots) */}
+              {OMR_16_POINT_FIDUCIALS.map((spec) => {
+                const pt = frameSixteenPoints[spec.id];
+                const state = liveTrack.fiducial16States?.[spec.id];
+                const matched = Boolean(state?.matched);
+                const isCorner = spec.kind === 'corner';
+                const isMid = spec.kind === 'midpoint';
+                const outerR = isCorner ? 14 : isMid ? 10 : 7.5;
+                const innerR = isCorner ? 4 : isMid ? 3 : 2.2;
 
                 return (
-                  <g key={`target-${slot}`}>
+                  <g key={`target-16-${spec.id}`}>
                     <circle
                       cx={pt.x * 1000}
                       cy={pt.y * 1000}
                       r={outerR}
-                      fill={matched ? 'rgba(16, 185, 129, 0.28)' : 'rgba(2, 6, 23, 0.45)'}
+                      fill={matched ? 'rgba(16, 185, 129, 0.28)' : 'rgba(2, 6, 23, 0.48)'}
                       stroke={matched ? '#10b981' : '#ffffff'}
-                      strokeWidth={matched ? '3' : '2'}
+                      strokeWidth={matched ? '2.8' : isCorner ? '2.2' : '1.6'}
                       vectorEffect="non-scaling-stroke"
                     />
                     <circle
                       cx={pt.x * 1000}
                       cy={pt.y * 1000}
-                      r={isCorner ? 4 : 3}
+                      r={innerR}
                       fill={matched ? '#34d399' : '#ffffff'}
                     />
                   </g>
@@ -987,25 +1126,28 @@ export function OmrPrecisionViewfinder({
           <div className="flex flex-col items-center justify-center gap-1 text-center">
             <button
               type="button"
-              disabled={!isLiveVisualReady || lockingAndDecoding}
-              onClick={() => void executeInstantCapture(false)}
-              aria-label={isOr ? 'ତୁରନ୍ତ ସ୍କାନ୍ କରନ୍ତୁ' : 'Capture sheet'}
-              className={`flex items-center justify-center w-12 h-12 rounded-full border-2 transition-colors cursor-pointer disabled:opacity-40 ${
+              disabled={!isLiveVisualReady || lockingAndDecoding || !allLocked}
+              onClick={() => {
+                if (!allLocked) return;
+                void executeInstantCapture(false);
+              }}
+              aria-label={isOr ? 'ସ୍କାନ୍ କରନ୍ତୁ' : 'Scan sheet'}
+              className={`flex items-center justify-center w-12 h-12 rounded-full border-2 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
                 allLocked
                   ? 'border-emerald-400 bg-emerald-500 text-slate-950'
-                  : 'border-white/80 bg-white/10 hover:bg-white/20 text-white'
+                  : 'border-white/70 bg-white/10 text-white'
               }`}
             >
               <Camera className="w-5 h-5" />
             </button>
-            <p className="text-[11px] font-medium text-slate-300 whitespace-nowrap">
+            <p className="text-xs font-medium text-slate-300 whitespace-nowrap">
               {allLocked
                 ? isOr
-                  ? 'ଲକ୍ ହୋଇଛି — ଅଟୋ-କ୍ୟାପଚର୍'
-                  : 'Aligned — capturing'
+                  ? 'ସ୍କାନ୍ ହେଉଛି...'
+                  : 'Locked — capturing'
                 : isOr
-                ? '୮ଟି ପେରିମିଟର୍ ଡଟ୍ ରେଖାରେ ମିଳାନ୍ତୁ'
-                : 'Match 8 perimeter dots to frame lines'}
+                ? 'ସମ୍ପୂର୍ଣ୍ଣ OMR ସିଟ୍ ଫ୍ରେମ୍ ଭିତରେ ରଖନ୍ତୁ'
+                : 'Fit full OMR sheet inside frame'}
             </p>
           </div>
 

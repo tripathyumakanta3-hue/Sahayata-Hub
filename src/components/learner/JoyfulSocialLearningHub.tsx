@@ -240,8 +240,6 @@ export function JoyfulSocialLearningHub({ lang }: { lang: Language }) {
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
 
-  // Exhibition demo toggle for Rewards & Virtual Labs
-  const [demoUnlockedAll, setDemoUnlockedAll] = useState(false);
 
   // -------------------------------------------------------------------------
   // 1. PERSIST PERSONAL PROGRESS (LOCAL + DEBOUNCED FIRESTORE SYNC)
@@ -2072,36 +2070,11 @@ export function JoyfulSocialLearningHub({ lang }: { lang: Language }) {
                     : 'Complete Science Quest Levels 1–4 to unlock interactive virtual lab benches and physics/formula mini-games.'}
                 </p>
               </div>
-
-              <button
-                type="button"
-                onClick={() => setDemoUnlockedAll((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold cursor-pointer shrink-0 ${
-                  demoUnlockedAll
-                    ? 'bg-amber-50 border-amber-300 text-amber-950'
-                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                {demoUnlockedAll ? (
-                  <>
-                    <Unlock className="w-3.5 h-3.5 text-amber-700" />
-                    <span>
-                      {isOr ? 'ଡେମୋ ପ୍ରିଭ୍ୟୁ ସକ୍ରିୟ (ସବୁ ଖୋଲା)' : 'Demo Preview: All Unlocked'}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>{isOr ? 'ଡେମୋ ପାଇଁ ସବୁ ଲ୍ୟାବ୍ ଖୋଲନ୍ତୁ' : 'Preview All Labs (Demo)'}</span>
-                  </>
-                )}
-              </button>
             </div>
 
             <JoyfulVirtualLabsAndGames
               lang={lang}
               completedLevels={completedLevelsUnion}
-              demoUnlockedAll={demoUnlockedAll}
               formulaSprintBest={progress.formulaSprintBest}
               mirrorLevelsCleared={progress.mirrorLevelsCleared}
               onFormulaBestScore={(score) =>

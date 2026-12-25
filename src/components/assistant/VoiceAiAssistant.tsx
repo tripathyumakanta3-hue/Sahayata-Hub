@@ -4,10 +4,13 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   FileText,
   Globe,
   Loader2,
+  MessageSquare,
   Mic,
+  MicOff,
   RefreshCw,
   Send,
   Sparkles,
@@ -18,36 +21,38 @@ import {
   VolumeX,
   Wrench,
   X,
+  Maximize2,
 } from 'lucide-react';
 import type { Language, ModuleId } from '../../types';
 import {
   assistantVoicePlayer,
   blobToBase64DataUrl,
+  getPersonaGender,
   VOICE_LANGUAGE_OPTIONS,
   VOICE_PERSONA_OPTIONS,
   type AssistantAsrMetadata,
   type AssistantAvatarState,
   type AssistantChatResponse,
   type AssistantMessage,
+  type AssistantOperationMode,
   type AssistantUiAction,
   type GeneratedDocumentPayload,
   type VoiceLanguageCode,
   type VoicePersonaName,
 } from '../../utils/assistantVoiceEngine';
 import {
-  calculateDepositROI,
-  convertUnitValue,
-  LAND_UNITS,
-} from '../../utils/calculatorEngine';
-import { getMandiCropRates, MANDI_STATES } from '../../data/odishaMandiPrices';
-import { getVerifiedBuyersForCrop } from '../../data/offlineAiDemoCache';
-import { dispatchVoiceAction } from '../../utils/voiceCommands';
-import { setOfflineDemoPreference, useOfflineDemoMode } from '../../utils/offlineDemoMode';
+  getMitraVoiceProfile,
+  updateMitraVoiceProfile,
+} from '../../utils/mitraVoiceProfile';
+import { dispatchSubTabNavigation } from '../../utils/voiceCommands';
 import {
+  createCompressedAudioRecorder,
+  isEmbeddedInIframe,
   pickSupportedAudioMimeType,
   queryMicrophonePermissionState,
   requestVerifiedMicStream,
 } from '../../utils/geminiMediaRecorderAsr';
+import { geminiLiveClient } from '../../utils/geminiLiveClient';
 import { AssistantAvatar } from './AssistantAvatar';
 
 interface VoiceAiAssistantProps {
@@ -67,165 +72,106 @@ interface QuickPromptItem {
 
 const QUICK_VOICE_PROMPTS: QuickPromptItem[] = [
   {
-    labelEn: 'Sambalpuri Land Calc',
-    labelOr: 'ସମ୍ବଲପୁରୀ ଜମି ମାପ',
-    promptEn: 'ଜୁହାର, ମୋର୍ ୨.୫ ଏକର୍ ଜମି କେତେ ଡିସିମିଲ୍ ଆଉ କେତେ ବର୍ଗ ଫୁଟ୍ ହେବା? ବୁଝାଇ କହିଦେ।',
-    promptOr: 'ଜୁହାର, ମୋର୍ ୨.୫ ଏକର୍ ଜମି କେତେ ଡିସିମିଲ୍ ଆଉ କେତେ ବର୍ଗ ଫୁଟ୍ ହେବା? ବୁଝାଇ କହିଦେ।',
+    labelEn: 'MDM Calculation (45)',
+    labelOr: 'MDM ହିସାବ (୪୫)',
+    promptEn: 'Open MDM and calculate for 45 students.',
+    promptOr: 'MDM ଖୋଲ ଏବଂ ୪୫ ଜଣ ଛାତ୍ରଙ୍କ ପାଇଁ ହିସାବ କର।',
   },
   {
-    labelEn: 'FD Maturity (Odia)',
-    labelOr: 'FD ସୁଧ ହିସାବ',
-    promptEn: '₹୧,୫୦,୦୦୦ ଟଙ୍କାର ୫ ବର୍ଷିଆ FD ୭.୪% ସୁଧରେ କେତେ ହେବ? ପଦକ୍ଷେପ ଅନୁସାରେ ଓଡ଼ିଆରେ ବୁଝାଇ କୁହ।',
-    promptOr: '₹୧,୫୦,୦୦୦ ଟଙ୍କାର ୫ ବର୍ଷିଆ FD ୭.୪% ସୁଧରେ କେତେ ହେବ? ପଦକ୍ଷେପ ଅନୁସାରେ ବୁଝାଇ କୁହ।',
+    labelEn: 'Open Doubt Solver',
+    labelOr: 'ସନ୍ଦେହ ସମାଧାନ ଖୋଲନ୍ତୁ',
+    promptEn: 'Open School Setup to manage classes and rosters.',
+    promptOr: 'ଛାତ୍ର କେନ୍ଦ୍ରରେ AI ସନ୍ଦେହ ସମାଧାନ ଖୋଲ।',
   },
   {
     labelEn: 'Draft Odia Leave',
-    labelOr: 'ଦରଖାସ୍ତ ଲେଖନ୍ତୁ',
+    labelOr: 'ଛୁଟି ଦରଖାସ୍ତ',
     promptEn: 'ସ୍କୁଲ୍ ପ୍ରଧାନଶିକ୍ଷକଙ୍କ ପାଖକୁ ୨ ଦିନର ସ୍ୱାସ୍ଥ୍ୟଗତ ଛୁଟି ଦରଖାସ୍ତ ଓଡ଼ିଆରେ ଲେଖ ଏବଂ ପଢ଼ି ଶୁଣାଅ।',
     promptOr: 'ସ୍କୁଲ୍ ପ୍ରଧାନଶିକ୍ଷକଙ୍କ ପାଖକୁ ୨ ଦିନର ସ୍ୱାସ୍ଥ୍ୟଗତ ଛୁଟି ଦରଖାସ୍ତ ଓଡ଼ିଆରେ ଲେଖ ଏବଂ ପଢ଼ି ଶୁଣାଅ।',
   },
-  {
-    labelEn: 'Subarnapur Mandi',
-    labelOr: 'ମଣ୍ଡି ଦର ଓ କ୍ରେତା',
-    promptEn: 'ସୁବର୍ଣ୍ଣପୁରରେ ଆଜିର ଧାନ ମଣ୍ଡି ଦର, ୨୦ କ୍ୱିଣ୍ଟାଲ୍ ମୂଲ୍ୟ ଓ ସର୍ବୋତ୍ତମ ଯାଞ୍ଚିତ କ୍ରେତା ବିଷୟରେ କୁହ।',
-    promptOr: 'ସୁବର୍ଣ୍ଣପୁରରେ ଆଜିର ଧାନ ମଣ୍ଡି ଦର, ୨୦ କ୍ୱିଣ୍ଟାଲ୍ ମୂଲ୍ୟ ଓ ସର୍ବୋତ୍ତମ ଯାଞ୍ଚିତ କ୍ରେତା ବିଷୟରେ କୁହ।',
-  },
 ];
 
-interface OfflineVoiceDemoSample {
-  id: 'land' | 'fd' | 'mandi' | 'leave';
-  spokenSambalpuriOrOdia: string;
-  normalizedOdia: string;
-  dialect: 'sambalpuri' | 'odia';
-  detectedLanguage: 'sbp-IN' | 'or-IN';
-}
-
-const OFFLINE_VOICE_DEMO_SAMPLES: OfflineVoiceDemoSample[] = [
-  {
-    id: 'land',
-    spokenSambalpuriOrOdia:
-      'ଜୁହାର, ମୋର୍ ୨.୫ ଏକର୍ ଜମି କେତେ ଡିସିମିଲ୍ ଆଉ କେତେ ବର୍ଗ ଫୁଟ୍ ହେବା? ବୁଝାଇ କହିଦେ।',
-    normalizedOdia:
-      'ନମସ୍କାର, ମୋର ୨.୫ ଏକର ଜମି କେତେ ଡିସିମିଲ୍ ଏବଂ କେତେ ବର୍ଗ ଫୁଟ୍ ହେବ? ବୁଝାଇ କହିଦିଅ।',
-    dialect: 'sambalpuri',
-    detectedLanguage: 'sbp-IN',
-  },
-  {
-    id: 'fd',
-    spokenSambalpuriOrOdia:
-      '₹୧,୫୦,୦୦୦ ଟଙ୍କାର ୫ ବର୍ଷିଆ FD ୭.୪% ସୁଧରେ କେତେ ହେବ? ପଦକ୍ଷେପ ଅନୁସାରେ ଓଡ଼ିଆରେ ବୁଝାଇ କୁହ।',
-    normalizedOdia:
-      '₹୧,୫୦,୦୦୦ ଟଙ୍କାର ୫ ବର୍ଷିଆ FD ୭.୪% ସୁଧରେ କେତେ ହେବ? ପଦକ୍ଷେପ ଅନୁସାରେ ଓଡ଼ିଆରେ ବୁଝାଇ କୁହ।',
-    dialect: 'odia',
-    detectedLanguage: 'or-IN',
-  },
-  {
-    id: 'mandi',
-    spokenSambalpuriOrOdia:
-      'ଜୁହାର, ସୁବର୍ଣ୍ଣପୁରରେ ଆଜିର ଧାନ୍ ମଣ୍ଡି ଦାମ୍ ଆଉ ୨୦ କ୍ୱିଣ୍ଟାଲ୍ ମୂଲ୍ୟ କେତେ ହେବା?',
-    normalizedOdia:
-      'ନମସ୍କାର, ସୁବର୍ଣ୍ଣପୁରରେ ଆଜିର ଧାନ ମଣ୍ଡି ଦର ଏବଂ ୨୦ କ୍ୱିଣ୍ଟାଲ୍ ମୂଲ୍ୟ କେତେ ହେବ?',
-    dialect: 'sambalpuri',
-    detectedLanguage: 'sbp-IN',
-  },
-  {
-    id: 'leave',
-    spokenSambalpuriOrOdia:
-      'ସ୍କୁଲ୍ ପ୍ରଧାନଶିକ୍ଷକଙ୍କ ପାଖକୁ ୨ ଦିନର ସ୍ୱାସ୍ଥ୍ୟଗତ ଛୁଟି ଦରଖାସ୍ତ ଓଡ଼ିଆରେ ଲେଖ ଏବଂ ପଢ଼ି ଶୁଣାଅ।',
-    normalizedOdia:
-      'ସ୍କୁଲ୍ ପ୍ରଧାନଶିକ୍ଷକଙ୍କ ପାଖକୁ ୨ ଦିନର ସ୍ୱାସ୍ଥ୍ୟଗତ ଛୁଟି ଦରଖାସ୍ତ ଓଡ଼ିଆରେ ଲେଖ ଏବଂ ପଢ଼ି ଶୁଣାଅ।',
-    dialect: 'odia',
-    detectedLanguage: 'or-IN',
-  },
-];
-
-// Manual two-state MediaRecorder capture (15s max safety limit, zero RMS/silence rejection)
+// Manual two-state MediaRecorder capture (15s max safety limit, zero RMS/silence/duration rejection)
 const MAX_LISTEN_MS = 15_000;
-const MIN_RECORD_DURATION_MS = 500;
+
+type UserIntentInput =
+  | {
+      kind: 'text';
+      text: string;
+      detectedSpokenLang?: string;
+      asrMetadata?: AssistantAsrMetadata;
+      forceSpeak?: boolean;
+    }
+  | {
+      kind: 'audio';
+      blob: Blob;
+      mimeType: string;
+      label?: string;
+      forceSpeak?: boolean;
+    };
 
 function buildLocalOfflineResponse(query: string): AssistantChatResponse {
   const lower = query.toLowerCase();
-  const isLand =
-    query.includes('ଏକର') ||
-    query.includes('ଏକର୍') ||
-    query.includes('ଡିସିମିଲ୍') ||
-    lower.includes('acre') ||
-    lower.includes('decimal');
-  const isFd =
-    query.includes('FD') ||
-    query.includes('ସୁଧ') ||
-    lower.includes('fd') ||
-    lower.includes('fixed deposit');
-  const isMandi =
-    query.includes('ମଣ୍ଡି') ||
-    query.includes('ଧାନ') ||
-    query.includes('ସୁବର୍ଣ୍ଣପୁର') ||
-    lower.includes('mandi') ||
-    lower.includes('paddy');
+  const isMdm =
+    query.includes('ମଧ୍ୟାହ୍ନ') ||
+    query.includes('MDM') ||
+    lower.includes('mdm') ||
+    lower.includes('mid day') ||
+    lower.includes('mid-day');
+  const isStudyQuestion =
+    query.includes('ସଂଶ୍ଳେଷଣ') ||
+    query.includes('ବୁଝାଇ') ||
+    lower.includes('photosynthesis') ||
+    lower.includes('what is');
 
-  if (isLand) {
-    const dec = convertUnitValue(2.5, 'acre', 'decimal', LAND_UNITS);
-    const sqft = convertUnitValue(2.5, 'acre', 'sqft', LAND_UNITS);
-    const decVal = Math.round((Number.isFinite(dec) ? dec : 250) * 100) / 100;
-    const sqftVal = Math.round(Number.isFinite(sqft) ? sqft : 108900);
+  if (isMdm) {
+    const numMatch = query.match(/\d+/);
+    const students = numMatch ? Math.max(1, parseInt(numMatch[0], 10)) : 45;
+    const riceKg = Math.round(students * 0.1 * 100) / 100;
+    const costInr = Math.round(students * 6.19 * 100) / 100;
     const replyText =
-      `ଜୁହାର! ଅଫଲାଇନ୍ ଡେମୋ ମୋଡ୍‌ରେ ଆପଣଙ୍କ ଜମି ମାପର ସଠିକ୍ ହିସାବ ପ୍ରସ୍ତୁତ ଅଛି।\n\n` +
-      `ପଦକ୍ଷେପ ୧: ୧ ଏକର ଜମି = ୧୦୦ ଡିସିମିଲ୍। ତେଣୁ ୨.୫ ଏକର ଜମି = ${decVal} ଡିସିମିଲ୍ ହେବ।\n` +
-      `ପଦକ୍ଷେପ ୨: ୧ ଏକର = ୪୩,୫୬୦ ବର୍ଗ ଫୁଟ୍। ତେଣୁ ୨.୫ ଏକର = ${sqftVal.toLocaleString('en-IN')} ବର୍ଗ ଫୁଟ୍ ହେବ।`;
+      `ଜୁହାର! ଅଫଲାଇନ୍ ମୋଡ୍‌ରେ ${students} ଜଣ ପ୍ରାଥମିକ ଛାତ୍ରଙ୍କ ପାଇଁ PM POSHAN (MDM) ହିସାବ ପ୍ରସ୍ତୁତ ଅଛି।\n\n` +
+      `ପଦକ୍ଷେପ ୧: ଛାତ୍ର ପିଛା ୧୦୦ ଗ୍ରାମ୍ ହିସାବରେ ମୋଟ ଚାଉଳ = ${riceKg} କି.ଗ୍ରା.।\n` +
+      `ପଦକ୍ଷେପ ୨: ଛାତ୍ର ପିଛା ₹୬.୧୯ ହିସାବରେ ମୋଟ ରୋଷେଇ ଖର୍ଚ୍ଚ = ₹${costInr.toFixed(2)} ଟଙ୍କା।`;
     return {
+      activeMode: 'action',
       replyText,
       spokenScript: replyText.replace(/\n+/g, ' '),
       steps: [
-        `୧ ଏକର = ୧୦୦ ଡିସିମିଲ୍ → ୨.୫ × ୧୦୦ = ${decVal} ଡିସିମିଲ୍`,
-        `୧ ଏକର = ୪୩,୫୬୦ ବର୍ଗ ଫୁଟ୍ → ୨.୫ × ୪୩,୫୬୦ = ${sqftVal.toLocaleString('en-IN')} ବର୍ଗ ଫୁଟ୍`,
+        `${students} Primary students × 100g rice = ${riceKg} kg rice`,
+        `${students} Primary students × ₹6.19 = ₹${costInr.toFixed(2)} cooking cost`,
       ],
       executedTools: [
         {
-          name: 'convert_units',
-          label: 'ଜମି ମାପ ରୂପାନ୍ତର (Offline)',
-          summary: `2.5 Acre = ${decVal} Decimal (${sqftVal.toLocaleString('en-IN')} Sq.ft)`,
+          name: 'calculateMDM',
+          label: 'PM POSHAN MDM Calculator (Offline)',
+          summary: `${students} students · ${riceKg} kg rice · ₹${costInr.toFixed(2)}`,
         },
       ],
-      uiActions: [],
+      uiActions: [
+        {
+          type: 'navigate',
+          payload: 'teachers',
+          subTab: 'mdm',
+          label: 'Open Teachers Hub → MDM',
+        },
+      ],
       generatedDocument: null,
-      responseLanguage: 'sbp-IN',
-      detectedDialect: 'sambalpuri',
+      responseLanguage: 'or-IN',
+      detectedDialect: 'odia',
       enforceOdiaNative: true,
     };
   }
 
-  if (isFd) {
-    const res = calculateDepositROI({
-      type: 'fd',
-      amount: 150000,
-      annualRatePct: 7.4,
-      years: 5,
-      months: 0,
-      compoundingPerYear: 4,
-      seniorCitizenBonus: false,
-    });
-    const maturity = Math.round(res.maturityValue).toLocaleString('en-IN');
-    const interest = Math.round(res.totalInterest).toLocaleString('en-IN');
+  if (isStudyQuestion) {
     const replyText =
-      `ନମସ୍କାର! ଅଫଲାଇନ୍ ଡେମୋ ମୋଡ୍‌ରେ ଆପଣଙ୍କ ₹୧,୫୦,୦୦୦ ଟଙ୍କାର ୫ ବର୍ଷିଆ FD ହିସାବ ପ୍ରସ୍ତୁତ ଅଛି।\n\n` +
-      `ପଦକ୍ଷେପ ୧: ମୂଳ ଜମା ରାଶି ₹୧,୫୦,୦୦୦, ବାର୍ଷିକ ସୁଧ ହାର ୭.୪% (ତ୍ରୈମାସିକ ଚକ୍ରବୃଦ୍ଧି) ଏବଂ ସମୟ ୫ ବର୍ଷ।\n` +
-      `ପଦକ୍ଷେପ ୨: ମୋଟ ସୁଧ ଆୟ ₹${interest} ଟଙ୍କା ହେବ।\n` +
-      `ପଦକ୍ଷେପ ୩: ୫ ବର୍ଷ ପରେ ମୋଟ ମ୍ୟାଚୁରିଟି ରାଶି ₹${maturity} ଟଙ୍କା ମିଳିବ।`;
+      'ଆଲୋକ ସଂଶ୍ଳେଷଣ (Photosynthesis) ହେଉଛି ସେହି ପ୍ରକ୍ରିୟା ଯାହା ଦ୍ୱାରା ସବୁଜ ଉଦ୍ଭିଦ ସୂର୍ଯ୍ୟାଲୋକ, ପାଣି ଏବଂ ଅଙ୍ଗାରକାମ୍ଳ (CO₂) ବ୍ୟବହାର କରି ନିଜର ଖାଦ୍ୟ (ଗ୍ଲୁକୋଜ୍) ପ୍ରସ୍ତୁତ କରନ୍ତି ଏବଂ ଅମ୍ଳଜାନ (O₂) ଛାଡ଼ନ୍ତି।';
     return {
+      activeMode: 'chat',
       replyText,
-      spokenScript: replyText.replace(/\n+/g, ' '),
-      steps: [
-        'ମୂଳ ରାଶି: ₹୧,୫୦,୦୦୦ · ହାର: ୭.୪% (ତ୍ରୈମାସିକ) · ଅବଧି: ୫ ବର୍ଷ',
-        `ମୋଟ ଅର୍ଜିତ ସୁଧ: ₹${interest}`,
-        `ମ୍ୟାଚୁରିଟି ମୂଲ୍ୟ: ₹${maturity}`,
-      ],
-      executedTools: [
-        {
-          name: 'calculate_investment_roi',
-          label: 'FD ସୁଧ ହିସାବ (Offline)',
-          summary: `Maturity ₹${maturity} · Interest ₹${interest}`,
-        },
-      ],
+      spokenScript: replyText,
+      steps: [],
+      executedTools: [],
       uiActions: [],
       generatedDocument: null,
       responseLanguage: 'or-IN',
@@ -234,63 +180,11 @@ function buildLocalOfflineResponse(query: string): AssistantChatResponse {
     };
   }
 
-  if (isMandi) {
-    const odisha = MANDI_STATES.find((s) => s.id === 'odisha') ?? MANDI_STATES[0];
-    const subarnapur =
-      odisha.districts.find((d) => d.id.includes('subarnapur') || d.nameEn.toLowerCase().includes('subarnapur')) ??
-      odisha.districts[0];
-    const rates = getMandiCropRates({
-      stateId: odisha.id,
-      districtId: subarnapur.id,
-      mandiId: subarnapur.markets[0]?.id ?? 'all',
-    });
-    const paddy =
-      rates.find(
-        (r) =>
-          r.nameEn.toLowerCase().includes('paddy') || r.cropId.toLowerCase().includes('paddy')
-      ) || rates[0];
-    const modalPrice = paddy?.modalPrice ?? 2300;
-    const total20 = (modalPrice * 20).toLocaleString('en-IN');
-    const buyers = getVerifiedBuyersForCrop({
-      districtId: subarnapur.id,
-      category: paddy?.category ?? 'cereals',
-      modalPrice,
-      mspPrice: paddy?.mspPrice,
-    });
-    const topBuyer = buyers[0];
-    const topOffer = topBuyer?.offerPrice ?? modalPrice + 120;
-    const replyText =
-      `ଜୁହାର! ସୁବର୍ଣ୍ଣପୁର ମଣ୍ଡିରେ ଆଜି ଧାନର ହାରାହାରି ଦର କ୍ୱିଣ୍ଟାଲ୍ ପିଛା ₹${modalPrice.toLocaleString('en-IN')} ଟଙ୍କା ଅଛି।\n\n` +
-      `ପଦକ୍ଷେପ ୧: ୨୦ କ୍ୱିଣ୍ଟାଲ୍ ଧାନର ଆନୁମାନିକ ମୂଲ୍ୟ ₹${total20} ଟଙ୍କା ହେବ।\n` +
-      `ପଦକ୍ଷେପ ୨: ସର୍ବୋତ୍ତମ ଯାଞ୍ଚିତ କ୍ରେତା ହେଉଛନ୍ତି ${topBuyer?.nameOr || topBuyer?.nameEn || 'ସୁବର୍ଣ୍ଣପୁର ଫାର୍ମର୍ ପ୍ରଡ୍ୟୁସର୍ କମ୍ପାନୀ'} (ପ୍ରସ୍ତାବିତ ଦର ₹${topOffer.toLocaleString('en-IN')}/କ୍ୱିଣ୍ଟାଲ୍)।`;
-    return {
-      replyText,
-      spokenScript: replyText.replace(/\n+/g, ' '),
-      steps: [
-        `ସୁବର୍ଣ୍ଣପୁର ଧାନ ମଡାଲ୍ ଦର: ₹${modalPrice.toLocaleString('en-IN')}/କ୍ୱିଣ୍ଟାଲ୍`,
-        `୨୦ କ୍ୱିଣ୍ଟାଲ୍ ମୂଲ୍ୟ: ₹${total20}`,
-        `ଯାଞ୍ଚିତ କ୍ରେତା: ${topBuyer?.nameEn || 'Verified Buyer'} (₹${topOffer.toLocaleString('en-IN')}/Qtl)`,
-      ],
-      executedTools: [
-        {
-          name: 'lookup_mandi_prices_and_buyers',
-          label: 'ମଣ୍ଡି ଦର ଓ କ୍ରେତା (Offline)',
-          summary: `Paddy ₹${modalPrice}/qtl · 20 qtl = ₹${total20}`,
-        },
-      ],
-      uiActions: [],
-      generatedDocument: null,
-      responseLanguage: 'sbp-IN',
-      detectedDialect: 'sambalpuri',
-      enforceOdiaNative: true,
-    };
-  }
-
   const today = new Date().toLocaleDateString('en-IN');
   const doc: GeneratedDocumentPayload = {
     documentType: 'ଛୁଟି ଦରଖାସ୍ତ',
     title: 'ସ୍ୱାସ୍ଥ୍ୟଗତ କାରଣରୁ ୨ ଦିନର ଛୁଟି ଦରଖାସ୍ତ',
-    recipient: 'ମାନ୍ୟବର ପ୍ରଧାନଶିକ୍ଷକ, ଇଚ୍ଛାପୁର ଉଚ୍ଚ ବିଦ୍ୟାଳୟ',
+    recipient: 'ମାନ୍ୟବର ପ୍ରଧାନଶିକ୍ଷକ, ଉଚ୍ଚ ବିଦ୍ୟାଳୟ',
     date: today,
     subject: 'ସ୍ୱାସ୍ଥ୍ୟଗତ କାରଣରୁ ୨ ଦିନର ଛୁଟି ମଞ୍ଜୁର ପାଇଁ ଆବେଦନ।',
     body:
@@ -302,12 +196,13 @@ function buildLocalOfflineResponse(query: string): AssistantChatResponse {
   };
   const replyText = `ନମସ୍କାର! ଆପଣଙ୍କର ୨ ଦିନର ସ୍ୱାସ୍ଥ୍ୟଗତ ଛୁଟି ଦରଖାସ୍ତ ଓଡ଼ିଆରେ ପ୍ରସ୍ତୁତ ହୋଇଯାଇଛି। ପ୍ରତି: ${doc.recipient}। ବିଷୟ: ${doc.subject}। ${doc.body}`;
   return {
+    activeMode: 'action',
     replyText,
     spokenScript: `${replyText} ପରବର୍ତ୍ତୀ ପଦକ୍ଷେପ: ପଦକ୍ଷେପ ୧: ${doc.nextSteps[0]} ପଦକ୍ଷେପ ୨: ${doc.nextSteps[1]}`,
     steps: doc.nextSteps,
     executedTools: [
       {
-        name: 'generate_official_document',
+        name: 'draftDocument',
         label: 'ଦରଖାସ୍ତ ପ୍ରସ୍ତୁତ (Offline)',
         summary: doc.title,
       },
@@ -328,15 +223,25 @@ export function VoiceAiAssistant({
   onOpenSmartBell,
 }: VoiceAiAssistantProps) {
   const isOr = lang === 'or';
-  const { isOfflineDemoActive } = useOfflineDemoMode();
 
   const [isOpen, setIsOpen] = useState(false);
+  const [overlayVisible, setOverlayVisible] = useState(false);
+  const [overlayFading, setOverlayFading] = useState(false);
+  const [liveMode, setLiveMode] = useState(false);
   const [avatarState, setAvatarState] = useState<AssistantAvatarState>('idle');
   const [amplitude, setAmplitude] = useState(0);
-  const [voiceLanguage, setVoiceLanguage] = useState<VoiceLanguageCode>('odia-sambalpuri');
-  const [voicePersona, setVoicePersona] = useState<VoicePersonaName>('Kore');
+  const [voiceLanguage, setVoiceLanguage] = useState<VoiceLanguageCode>(
+    () => getMitraVoiceProfile().voiceLanguage
+  );
+  const [voicePersona, setVoicePersona] = useState<VoicePersonaName>(
+    () => getMitraVoiceProfile().voicePersona
+  );
+  const voiceGender = getPersonaGender(voicePersona);
+  const [assistantMode, setAssistantMode] = useState<AssistantOperationMode>('auto');
   const [autoSpeak, setAutoSpeak] = useState(true);
-  const [playbackRate, setPlaybackRate] = useState<number>(1.0);
+  const [playbackRate, setPlaybackRate] = useState<number>(
+    () => getMitraVoiceProfile().playbackRate
+  );
 
   const [inputText, setInputText] = useState('');
   const [statusDetail, setStatusDetail] = useState('');
@@ -345,6 +250,7 @@ export function VoiceAiAssistant({
   const [copiedDocId, setCopiedDocId] = useState<string | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
   const [micPermissionBlocked, setMicPermissionBlocked] = useState(false);
+  const [isIframeMicBlocked, setIsIframeMicBlocked] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -353,22 +259,38 @@ export function VoiceAiAssistant({
   const micAudioCtxRef = useRef<AudioContext | null>(null);
   const micRafRef = useRef<number | null>(null);
   const isListeningSessionRef = useRef<boolean>(false);
+  const liveModeRef = useRef<boolean>(false);
+  const isOpenRef = useRef<boolean>(isOpen);
+  isOpenRef.current = isOpen;
+  const discardOnStopRef = useRef<boolean>(false);
+  const autoResumeTimerRef = useRef<number | null>(null);
+  const speechDetectedInTurnRef = useRef<boolean>(false);
+  const lastSpeechAtRef = useRef<number>(0);
+  const noiseFloorRef = useRef<number>(0.012);
+  const startListeningRef = useRef<(() => Promise<void>) | null>(null);
   const listeningStartedAtRef = useRef<number>(0);
   const maxListenTimerRef = useRef<number | null>(null);
   const listenTickerRef = useRef<number | null>(null);
-  const offlineDemoIndexRef = useRef<number>(0);
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const liveApiActiveRef = useRef<boolean>(false);
+  const liveUserMsgIdRef = useRef<string | null>(null);
+  const liveUserTextRef = useRef<string>('');
+  const liveAssistantMsgIdRef = useRef<string | null>(null);
+  const liveAssistantTextRef = useRef<string>('');
   const messagesRef = useRef<AssistantMessage[]>(messages);
   messagesRef.current = messages;
+  const overlayFadeTimerRef = useRef<number | null>(null);
+  const overlayHideTimerRef = useRef<number | null>(null);
 
   const latestPropsRef = useRef({
     lang,
     activeModule,
     voiceLanguage,
     voicePersona,
+    assistantMode,
     autoSpeak,
     playbackRate,
-    isOfflineDemoActive,
     onNavigate,
     onChangeLang,
     onOpenSmartBell,
@@ -378,9 +300,9 @@ export function VoiceAiAssistant({
     activeModule,
     voiceLanguage,
     voicePersona,
+    assistantMode,
     autoSpeak,
     playbackRate,
-    isOfflineDemoActive,
     onNavigate,
     onChangeLang,
     onOpenSmartBell,
@@ -400,6 +322,13 @@ export function VoiceAiAssistant({
       listenTickerRef.current = null;
     }
     setListenSeconds(0);
+  }, []);
+
+  const clearAutoResumeTimer = useCallback(() => {
+    if (autoResumeTimerRef.current !== null) {
+      window.clearTimeout(autoResumeTimerRef.current);
+      autoResumeTimerRef.current = null;
+    }
   }, []);
 
   const stopMicResources = useCallback(() => {
@@ -422,21 +351,176 @@ export function VoiceAiAssistant({
   }, [clearListeningTimers]);
 
   const stopVoicePlayback = useCallback(() => {
+    clearAutoResumeTimer();
+    if (streamAbortRef.current) {
+      try {
+        streamAbortRef.current.abort();
+      } catch {
+        // ignore
+      }
+      streamAbortRef.current = null;
+    }
+    geminiLiveClient.clearPlaybackQueue();
     assistantVoicePlayer.stop();
     setAmplitude(0);
     setAvatarState((prev) => (prev === 'speaking' ? 'idle' : prev));
     setStatusDetail('');
-  }, []);
+  }, [clearAutoResumeTimer]);
+
+  const stopLiveSession = useCallback(
+    (statusNotice?: string) => {
+      liveModeRef.current = false;
+      liveApiActiveRef.current = false;
+      liveUserMsgIdRef.current = null;
+      liveUserTextRef.current = '';
+      liveAssistantMsgIdRef.current = null;
+      liveAssistantTextRef.current = '';
+      setLiveMode(false);
+      clearAutoResumeTimer();
+      clearListeningTimers();
+
+      if (streamAbortRef.current) {
+        try {
+          streamAbortRef.current.abort();
+        } catch {
+          // ignore
+        }
+        streamAbortRef.current = null;
+      }
+
+      geminiLiveClient.disconnect();
+
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        discardOnStopRef.current = true;
+        try {
+          recorder.stop();
+        } catch {
+          discardOnStopRef.current = false;
+          mediaRecorderRef.current = null;
+        }
+      }
+      stopMicResources();
+      assistantVoicePlayer.stop();
+      setAmplitude(0);
+      setAvatarState('idle');
+      setStatusDetail(statusNotice || '');
+    },
+    [clearAutoResumeTimer, clearListeningTimers, stopMicResources]
+  );
+
+  const scheduleLiveResume = useCallback(
+    (delayMs = 240) => {
+      clearAutoResumeTimer();
+      if (!liveModeRef.current) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      autoResumeTimerRef.current = window.setTimeout(() => {
+        autoResumeTimerRef.current = null;
+        if (!liveModeRef.current) return;
+        if (isListeningSessionRef.current) return;
+        void startListeningRef.current?.();
+      }, delayMs);
+    },
+    [clearAutoResumeTimer]
+  );
+
+  // Dynamic non-blocking overlay lifecycle:
+  // Show compact floating 3D overlay while active; automatically fade & dismiss after speech ends.
+  useEffect(() => {
+    const clearOverlayTimers = () => {
+      if (overlayFadeTimerRef.current !== null) {
+        window.clearTimeout(overlayFadeTimerRef.current);
+        overlayFadeTimerRef.current = null;
+      }
+      if (overlayHideTimerRef.current !== null) {
+        window.clearTimeout(overlayHideTimerRef.current);
+        overlayHideTimerRef.current = null;
+      }
+    };
+
+    if (isOpen) {
+      clearOverlayTimers();
+      setOverlayFading(false);
+      setOverlayVisible(false);
+      return clearOverlayTimers;
+    }
+
+    const isActiveTurn =
+      avatarState === 'speaking' ||
+      avatarState === 'thinking' ||
+      avatarState === 'listening';
+
+    if (isActiveTurn) {
+      clearOverlayTimers();
+      setOverlayFading(false);
+      setOverlayVisible(true);
+    } else if (overlayVisible && !liveMode) {
+      // Spoken audio completed — smoothly fade out & restore unobstructed primary screen
+      clearOverlayTimers();
+      overlayFadeTimerRef.current = window.setTimeout(() => {
+        setOverlayFading(true);
+        overlayHideTimerRef.current = window.setTimeout(() => {
+          setOverlayVisible(false);
+          setOverlayFading(false);
+        }, 360);
+      }, 1100);
+    } else if (overlayVisible && liveMode && avatarState === 'idle') {
+      // Pause briefly before gentle fade when waiting in hands-free mode
+      clearOverlayTimers();
+      overlayFadeTimerRef.current = window.setTimeout(() => {
+        setOverlayFading(true);
+        overlayHideTimerRef.current = window.setTimeout(() => {
+          setOverlayVisible(false);
+          setOverlayFading(false);
+        }, 360);
+      }, 1600);
+    }
+
+    return clearOverlayTimers;
+  }, [avatarState, isOpen, liveMode, overlayVisible]);
 
   useEffect(() => {
     return () => {
+      liveModeRef.current = false;
+      liveApiActiveRef.current = false;
+      clearAutoResumeTimer();
+      if (streamAbortRef.current) {
+        try {
+          streamAbortRef.current.abort();
+        } catch {
+          // ignore
+        }
+        streamAbortRef.current = null;
+      }
+      geminiLiveClient.disconnect();
+      discardOnStopRef.current = true;
       stopMicResources();
       assistantVoicePlayer.stop();
     };
-  }, [stopMicResources]);
+  }, [clearAutoResumeTimer, stopMicResources]);
+
+  // Keep live Gemini Flash Live API speed & context synchronized with zero reconnect overhead
+  useEffect(() => {
+    geminiLiveClient.setPlaybackRate(playbackRate);
+  }, [playbackRate]);
+
+  useEffect(() => {
+    if (liveApiActiveRef.current && geminiLiveClient.active) {
+      geminiLiveClient.updateContext({
+        voiceLanguage,
+        appLang: lang,
+        activeModule,
+        assistantMode,
+      });
+    }
+  }, [voiceLanguage, lang, activeModule, assistantMode]);
 
   const speakUtterance = useCallback(
-    async (text: string, responseLanguage?: string) => {
+    async (
+      text: string,
+      responseLanguage?: string,
+      options?: { allowLiveResume?: boolean }
+    ) => {
       const props = latestPropsRef.current;
       const targetLang =
         responseLanguage ||
@@ -454,6 +538,7 @@ export function VoiceAiAssistant({
         voiceName: props.voicePersona,
         playbackRate: props.playbackRate,
         appLang: targetLang === 'or-IN' || targetLang === 'sbp-IN' ? 'or' : props.lang,
+        preferInstantBrowser: false,
         onLoading: () => {
           setAvatarState('thinking');
           setStatusDetail(
@@ -465,11 +550,11 @@ export function VoiceAiAssistant({
           setStatusDetail(
             engine === 'neural'
               ? props.lang === 'or'
-                ? 'ମିତ୍ର କହୁଛନ୍ତି (Natural AI Voice)'
-                : 'Mitra is speaking (Natural AI Voice)'
+                ? 'ସହାୟକ AI କହୁଛନ୍ତି...'
+                : 'Sahayak AI is speaking...'
               : props.lang === 'or'
-                ? 'ମିତ୍ର କହୁଛନ୍ତି'
-                : 'Mitra is speaking'
+                ? 'ସହାୟକ AI କହୁଛନ୍ତି'
+                : 'Sahayak AI is speaking'
           );
         },
         onAmplitude: (level) => setAmplitude(level),
@@ -477,62 +562,101 @@ export function VoiceAiAssistant({
           setAmplitude(0);
           setAvatarState('idle');
           setStatusDetail('');
+          if (options?.allowLiveResume && liveModeRef.current) {
+            scheduleLiveResume(240);
+          }
         },
       });
     },
-    []
+    [scheduleLiveResume]
   );
 
   const executeUiActions = useCallback((actions: AssistantUiAction[]) => {
     const props = latestPropsRef.current;
+    const allowedModules = new Set<ModuleId>([
+      'home',
+      'setup',
+      'teachers',
+      'settings',
+    ]);
+    const teacherSubTabs = new Set([
+      'track',
+      'omr',
+      'subjective',
+      'paper',
+      'mdm',
+      'studykit',
+      'reportcard',
+      'timetable',
+      'smartbell',
+      'syllabus',
+      'panchapadi',
+      'knowledge',
+    ]);
     for (const act of actions) {
       if (act.type === 'navigate') {
-        props.onNavigate(act.payload as ModuleId, { preserveSpeech: true });
+        const rawTarget = String(act.payload || '').toLowerCase();
+        const targetMod: ModuleId =
+          rawTarget === 'learner'
+            ? act.subTab && teacherSubTabs.has(act.subTab.toLowerCase())
+              ? 'teachers'
+              : 'setup'
+            : allowedModules.has(rawTarget as ModuleId)
+              ? (rawTarget as ModuleId)
+              : 'home';
+        if (act.subTab) {
+          dispatchSubTabNavigation(targetMod, act.subTab);
+        }
+        props.onNavigate(targetMod, { preserveSpeech: true });
       } else if (act.type === 'switch_language') {
         props.onChangeLang(act.payload === 'or' ? 'or' : 'en');
       } else if (act.type === 'trigger_action') {
-        if (act.payload === 'start_camera') {
-          const handled = dispatchVoiceAction('start_camera');
-          if (!handled) {
-            props.onNavigate('vision', { preserveSpeech: true });
-            window.setTimeout(() => dispatchVoiceAction('start_camera'), 360);
-          }
-        } else if (act.payload === 'capture_photo') {
-          dispatchVoiceAction('capture_photo');
-        } else if (act.payload === 'close_camera') {
-          dispatchVoiceAction('close_camera');
-        } else if (act.payload === 'open_smart_bell') {
+        if (act.payload === 'open_smart_bell') {
           props.onOpenSmartBell();
-        } else if (act.payload === 'enable_offline_demo') {
-          setOfflineDemoPreference(true);
-        } else if (act.payload === 'disable_offline_demo') {
-          setOfflineDemoPreference(false);
         }
       }
     }
   }, []);
 
-  const submitQuery = useCallback(
-    async (
-      rawQuery: string,
-      detectedSpokenLang?: string,
-      asrMetadata?: AssistantAsrMetadata,
-      options?: { forceSpeak?: boolean }
-    ) => {
-      const trimmed = rawQuery.trim();
-      if (!trimmed) return;
-
+  // ============================================================================
+  // UNIFIED processUserIntent(input) PIPELINE
+  // Routes typed text, live MediaRecorder voice blobs, AND uploaded audio files
+  // through the exact same /api/voice-assistant/chat Gemini Function Calling flow
+  // (gemini-2.5-flash, thinkingBudget: 0, instant UI actions + instant voice TTS)
+  // ============================================================================
+  const processUserIntent = useCallback(
+    async (input: UserIntentInput) => {
       const props = latestPropsRef.current;
-      const shouldSpeak = Boolean(options?.forceSpeak) || props.autoSpeak;
+      const isOdiaMode =
+        props.lang === 'or' ||
+        props.voiceLanguage === 'odia-sambalpuri' ||
+        props.voiceLanguage === 'or-IN' ||
+        props.voiceLanguage === 'sbp-IN';
+
+      if (input.kind === 'text' && !input.text.trim()) return;
+
+      const shouldSpeak = Boolean(input.forceSpeak) || props.autoSpeak;
       stopVoicePlayback();
       setMicError(null);
-      setInputText('');
+      if (input.kind === 'text') {
+        setInputText('');
+      }
+
+      const userMsgId = `u-${Date.now()}`;
+      const placeholderUserText =
+        input.kind === 'text'
+          ? input.text.trim()
+          : input.label
+            ? `🎙️ ${input.label}`
+            : props.lang === 'or'
+              ? '🎙️ ଭଏସ୍ କମାଣ୍ଡ ବିଶ୍ଳେଷଣ ହେଉଛି...'
+              : '🎙️ Processing voice command...';
 
       const userMsg: AssistantMessage = {
-        id: `u-${Date.now()}`,
+        id: userMsgId,
         role: 'user',
-        text: trimmed,
-        asrMetadata,
+        text: placeholderUserText,
+        asrMetadata: input.kind === 'text' ? input.asrMetadata : undefined,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
 
@@ -544,87 +668,408 @@ export function VoiceAiAssistant({
       setMessages((prev) => [...prev, userMsg]);
       setAvatarState('thinking');
       setStatusDetail(
-        props.lang === 'or' || props.voiceLanguage === 'odia-sambalpuri' || props.voiceLanguage === 'or-IN' || props.voiceLanguage === 'sbp-IN'
-          ? 'ଓଡ଼ିଆ/ସମ୍ବଲପୁରୀ ବିଶ୍ଳେଷଣ ଓ ଆପ୍ ଟୁଲ୍ ଚାଲୁଅଛି...'
-          : 'Thinking & running app tools...'
+        input.kind === 'audio'
+          ? isOdiaMode
+            ? 'ଭଏସ୍ ବୁଝି ଆପ୍ ଟୁଲ୍ ଚଲାଉଛି...'
+            : 'Understanding voice & running tools...'
+          : isOdiaMode
+            ? 'ଓଡ଼ିଆ/ସମ୍ବଲପୁରୀ ବିଶ୍ଳେଷଣ ଓ ଆପ୍ ଟୁଲ୍ ଚାଲୁଅଛି...'
+            : 'Thinking & running app tools...'
       );
 
       try {
-        // True offline execution path: use genuine local calculators/mandi data when browser has no internet
+        // True offline execution path for text queries
         if (typeof navigator !== 'undefined' && !navigator.onLine) {
-          const offlineData = buildLocalOfflineResponse(trimmed);
-          const assistantMsg: AssistantMessage = {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            text: offlineData.replyText,
-            spokenScript: offlineData.spokenScript,
-            responseLanguage: offlineData.responseLanguage,
-            steps: offlineData.steps,
-            executedTools: offlineData.executedTools,
-            generatedDocument: offlineData.generatedDocument,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          };
-          setMessages((prev) => [...prev, assistantMsg]);
-          if (shouldSpeak && assistantMsg.spokenScript) {
-            await speakUtterance(assistantMsg.spokenScript, assistantMsg.responseLanguage);
-          } else {
-            setAvatarState('idle');
-            setStatusDetail('');
+          if (input.kind === 'text') {
+            const offlineData = buildLocalOfflineResponse(input.text.trim());
+            const assistantMsg: AssistantMessage = {
+              id: `a-${Date.now()}`,
+              role: 'assistant',
+              text: offlineData.replyText,
+              spokenScript: offlineData.spokenScript,
+              responseLanguage: offlineData.responseLanguage,
+              steps: offlineData.steps,
+              executedTools: offlineData.executedTools,
+              generatedDocument: offlineData.generatedDocument,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            };
+            setMessages((prev) => [...prev, assistantMsg]);
+            if (shouldSpeak && assistantMsg.spokenScript) {
+              void speakUtterance(assistantMsg.spokenScript, assistantMsg.responseLanguage);
+            } else {
+              setAvatarState('idle');
+              setStatusDetail('');
+            }
+            return;
           }
+          // Offline audio fallback notice
+          const msgText =
+            props.lang === 'or'
+              ? 'ଇଣ୍ଟରନେଟ୍ ସଂଯୋଗ ନାହିଁ। ଅଫଲାଇନ୍‌ରେ ଟେକ୍ସଟ୍ କମାଣ୍ଡ ଲେଖନ୍ତୁ କିମ୍ବା ଇଣ୍ଟରନେଟ୍ ଚାଲୁ କରନ୍ତୁ।'
+              : 'You appear to be offline. Connect to the internet to use voice commands, or type a quick command below.';
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `e-${Date.now()}`,
+              role: 'assistant',
+              text: msgText,
+              spokenScript: msgText,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              isError: true,
+            },
+          ]);
+          setAvatarState('idle');
+          setStatusDetail('');
           return;
         }
 
+        // Build unified payload for ultra-low-latency /api/voice-assistant/chat-stream
+        const requestBody: Record<string, unknown> = {
+          history: historyPayload,
+          voiceLanguage:
+            props.voiceLanguage !== 'auto'
+              ? props.voiceLanguage
+              : input.kind === 'text' && input.detectedSpokenLang
+                ? input.detectedSpokenLang
+                : 'odia-sambalpuri',
+          appLang: props.lang,
+          activeModule: props.activeModule,
+          assistantMode: props.assistantMode,
+        };
+
+        if (input.kind === 'audio') {
+          const audioBase64 = await blobToBase64DataUrl(input.blob);
+          const audioMime = input.blob.type || input.mimeType || 'audio/webm;codecs=opus';
+          requestBody.audioBase64 = audioBase64;
+          requestBody.mimeType = audioMime;
+        } else {
+          requestBody.message = input.text.trim();
+          requestBody.asrMetadata = input.asrMetadata;
+        }
+
+        const sseCtrl = new AbortController();
+        streamAbortRef.current = sseCtrl;
+
+        let streamedSuccessfully = false;
+        const assistantMsgId = `a-${Date.now()}`;
+        const assistantTimestamp = new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        let queueSessionId = -1;
+        let accumulatedText = '';
+        let clauseCount = 0;
+
+        const isMalePersona = getPersonaGender(props.voicePersona) === 'male';
+        const speakerNameEn = isMalePersona ? 'Sahayak' : 'Sahayak AI';
+        const speakerNameOr = isMalePersona ? 'ସହାୟକ' : 'ସହାୟକ AI';
+
+        if (shouldSpeak) {
+          queueSessionId = assistantVoicePlayer.startClauseQueue({
+            onLoading: () => {
+              setAvatarState('thinking');
+              setStatusDetail(
+                props.lang === 'or'
+                  ? 'ପ୍ରାକୃତିକ ସ୍ୱର ପ୍ରସ୍ତୁତ ହେଉଛି...'
+                  : 'Preparing natural voice...'
+              );
+            },
+            onStart: () => {
+              setAvatarState('speaking');
+              setStatusDetail(
+                props.lang === 'or'
+                  ? `${speakerNameOr} କହୁଛନ୍ତି...`
+                  : `${speakerNameEn} is speaking...`
+              );
+            },
+            onAmplitude: (level) => setAmplitude(level),
+            onEnd: () => {
+              setAmplitude(0);
+              setAvatarState('idle');
+              setStatusDetail('');
+              if (liveModeRef.current) {
+                scheduleLiveResume(180);
+              }
+            },
+          });
+        }
+
+        const defaultTargetLang =
+          props.voiceLanguage === 'odia-sambalpuri'
+            ? 'or-IN'
+            : props.voiceLanguage !== 'auto'
+              ? props.voiceLanguage
+              : props.lang === 'or'
+                ? 'or-IN'
+                : 'en-IN';
+
+        try {
+          const streamRes = await fetch('/api/voice-assistant/chat-stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(requestBody),
+            signal: sseCtrl.signal,
+          });
+
+          if (streamRes.ok && streamRes.body) {
+            const reader = streamRes.body.getReader();
+            const decoder = new TextDecoder();
+            let rawBuffer = '';
+            let currentEvent = 'message';
+            let bubbleInserted = false;
+            const streamState: {
+              donePayload: (Partial<AssistantChatResponse> & { error?: string }) | null;
+              streamError: string | null;
+            } = { donePayload: null, streamError: null };
+
+            const handleSseBlock = (eventName: string, dataStr: string) => {
+              if (!dataStr) return;
+              let payload: Record<string, unknown>;
+              try {
+                payload = JSON.parse(dataStr) as Record<string, unknown>;
+              } catch {
+                return;
+              }
+
+              if (eventName === 'action') {
+                const acts = payload.uiActions as AssistantUiAction[] | undefined;
+                if (Array.isArray(acts) && acts.length > 0) {
+                  executeUiActions(acts);
+                }
+              } else if (eventName === 'delta') {
+                const delta = typeof payload.text === 'string' ? payload.text : '';
+                if (delta) {
+                  accumulatedText += delta;
+                  if (!bubbleInserted) {
+                    bubbleInserted = true;
+                    setMessages((prev) => [
+                      ...prev,
+                      {
+                        id: assistantMsgId,
+                        role: 'assistant',
+                        text: accumulatedText,
+                        timestamp: assistantTimestamp,
+                      },
+                    ]);
+                  } else {
+                    setMessages((prev) =>
+                      prev.map((m) =>
+                        m.id === assistantMsgId ? { ...m, text: accumulatedText } : m
+                      )
+                    );
+                  }
+                }
+              } else if (eventName === 'clause') {
+                const clauseText = typeof payload.text === 'string' ? payload.text.trim() : '';
+                const clauseLang =
+                  typeof payload.responseLanguage === 'string'
+                    ? payload.responseLanguage
+                    : defaultTargetLang;
+                if (shouldSpeak && clauseText && queueSessionId >= 0) {
+                  clauseCount += 1;
+                  assistantVoicePlayer.enqueueClause({
+                    sessionId: queueSessionId,
+                    text: clauseText,
+                    language: clauseLang,
+                    voiceName: props.voicePersona,
+                    playbackRate: props.playbackRate,
+                    appLang: clauseLang === 'or-IN' || clauseLang === 'sbp-IN' ? 'or' : props.lang,
+                  });
+                }
+              } else if (eventName === 'done') {
+                streamState.donePayload = payload as Partial<AssistantChatResponse>;
+              } else if (eventName === 'error') {
+                streamState.streamError =
+                  typeof payload.error === 'string'
+                    ? payload.error
+                    : 'Streaming assistant failed.';
+              }
+            };
+
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              rawBuffer += decoder.decode(value, { stream: true });
+              const lines = rawBuffer.split(/\r?\n/);
+              rawBuffer = lines.pop() ?? '';
+              for (const line of lines) {
+                if (line.startsWith('event:')) {
+                  currentEvent = line.slice(6).trim();
+                } else if (line.startsWith('data:')) {
+                  handleSseBlock(currentEvent, line.slice(5).trim());
+                } else if (line.trim() === '') {
+                  currentEvent = 'message';
+                }
+              }
+            }
+
+            if (streamState.streamError && !streamState.donePayload && !accumulatedText) {
+              throw new Error(streamState.streamError);
+            }
+
+            const finalDone = streamState.donePayload;
+            if (finalDone || accumulatedText) {
+              streamedSuccessfully = true;
+              const finalText =
+                finalDone?.replyText || finalDone?.spokenScript || accumulatedText || '';
+              if (input.kind === 'audio' && finalDone?.userTranscript) {
+                const tr = finalDone.userTranscript.trim();
+                if (tr) {
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === userMsgId ? { ...m, text: tr } : m))
+                  );
+                }
+              } else if (input.kind === 'audio') {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === userMsgId && m.text.includes('Processing voice command')
+                      ? {
+                          ...m,
+                          text: props.lang === 'or' ? '🎙️ ଭଏସ୍ ପ୍ରଶ୍ନ' : '🎙️ Voice command',
+                        }
+                      : m
+                  )
+                );
+              }
+
+              const finalizedMsg: AssistantMessage = {
+                id: assistantMsgId,
+                role: 'assistant',
+                text: finalText,
+                activeMode: finalDone?.activeMode,
+                spokenScript: finalDone?.spokenScript || finalText,
+                responseLanguage: finalDone?.responseLanguage || defaultTargetLang,
+                steps: finalDone?.steps || [],
+                executedTools: finalDone?.executedTools || [],
+                generatedDocument: finalDone?.generatedDocument || null,
+                timestamp: assistantTimestamp,
+              };
+
+              if (!bubbleInserted) {
+                setMessages((prev) => [...prev, finalizedMsg]);
+              } else {
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === assistantMsgId ? finalizedMsg : m))
+                );
+              }
+
+              if (shouldSpeak && queueSessionId >= 0) {
+                if (clauseCount === 0 && finalizedMsg.spokenScript) {
+                  assistantVoicePlayer.enqueueClause({
+                    sessionId: queueSessionId,
+                    text: finalizedMsg.spokenScript,
+                    language: finalizedMsg.responseLanguage || defaultTargetLang,
+                    voiceName: props.voicePersona,
+                    playbackRate: props.playbackRate,
+                    appLang:
+                      finalizedMsg.responseLanguage === 'or-IN' ||
+                      finalizedMsg.responseLanguage === 'sbp-IN'
+                        ? 'or'
+                        : props.lang,
+                  });
+                }
+                assistantVoicePlayer.finishClauseQueue(queueSessionId);
+              } else {
+                setAvatarState('idle');
+                setStatusDetail('');
+                if (liveModeRef.current) {
+                  scheduleLiveResume(200);
+                }
+              }
+            }
+          }
+        } catch (streamErr) {
+          if (sseCtrl.signal.aborted) {
+            return;
+          }
+          console.warn('[Sahayak AI] SSE stream unavailable, falling back to /chat:', streamErr);
+        } finally {
+          if (streamAbortRef.current === sseCtrl) {
+            streamAbortRef.current = null;
+          }
+        }
+
+        if (streamedSuccessfully) return;
+
+        // Clean unary fallback only if /chat-stream was unreachable
         const res = await fetch('/api/voice-assistant/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: trimmed,
-            history: historyPayload,
-            voiceLanguage:
-              props.voiceLanguage !== 'auto'
-                ? props.voiceLanguage
-                : detectedSpokenLang || 'odia-sambalpuri',
-            appLang: props.lang,
-            activeModule: props.activeModule,
-            asrMetadata,
-          }),
+          body: JSON.stringify(requestBody),
         });
 
         const data = (await res.json()) as Partial<AssistantChatResponse> & { error?: string };
         if (!res.ok) {
-          throw new Error(data.error || 'Assistant request failed.');
+          throw new Error(data.error || `Assistant request failed (HTTP ${res.status}).`);
+        }
+
+        if (input.kind === 'audio') {
+          const recognizedText =
+            data.userTranscript?.trim() || data.asrMetadata?.rawTranscript?.trim();
+          if (recognizedText) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === userMsgId
+                  ? {
+                      ...m,
+                      text: recognizedText,
+                      asrMetadata: data.asrMetadata || m.asrMetadata,
+                    }
+                  : m
+              )
+            );
+          }
         }
 
         const assistantMsg: AssistantMessage = {
-          id: `a-${Date.now()}`,
+          id: assistantMsgId,
           role: 'assistant',
           text: data.replyText || data.spokenScript || '',
+          activeMode: data.activeMode,
           spokenScript: data.spokenScript || data.replyText || '',
           responseLanguage: data.responseLanguage,
           steps: data.steps || [],
           executedTools: data.executedTools || [],
           generatedDocument: data.generatedDocument || null,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          timestamp: assistantTimestamp,
         };
 
         setMessages((prev) => [...prev, assistantMsg]);
 
-        // Execute live UI actions (navigate / switch language / trigger camera or offline demo)
         if (Array.isArray(data.uiActions) && data.uiActions.length > 0) {
           executeUiActions(data.uiActions);
         }
 
-        // Crucially articulate all results, steps, and generated documents back in natural voice
         if (shouldSpeak && assistantMsg.spokenScript) {
-          await speakUtterance(assistantMsg.spokenScript, assistantMsg.responseLanguage);
+          if (queueSessionId >= 0) {
+            assistantVoicePlayer.enqueueClause({
+              sessionId: queueSessionId,
+              text: assistantMsg.spokenScript,
+              language: assistantMsg.responseLanguage || defaultTargetLang,
+              voiceName: props.voicePersona,
+              playbackRate: props.playbackRate,
+              appLang:
+                assistantMsg.responseLanguage === 'or-IN' ||
+                assistantMsg.responseLanguage === 'sbp-IN'
+                  ? 'or'
+                  : props.lang,
+            });
+            assistantVoicePlayer.finishClauseQueue(queueSessionId);
+          } else {
+            void speakUtterance(assistantMsg.spokenScript, assistantMsg.responseLanguage, {
+              allowLiveResume: liveModeRef.current,
+            });
+          }
         } else {
           setAvatarState('idle');
           setStatusDetail('');
+          if (liveModeRef.current) {
+            scheduleLiveResume(200);
+          }
         }
       } catch (err) {
-        // If Offline Demo Mode is active or forced voice demo, fall back cleanly to local Odia computation + TTS
-        if (props.isOfflineDemoActive || options?.forceSpeak) {
-          const offlineData = buildLocalOfflineResponse(trimmed);
+        if (input.kind === 'text' && input.forceSpeak) {
+          const offlineData = buildLocalOfflineResponse(input.text.trim());
           const assistantMsg: AssistantMessage = {
             id: `a-${Date.now()}`,
             role: 'assistant',
@@ -638,7 +1083,7 @@ export function VoiceAiAssistant({
           };
           setMessages((prev) => [...prev, assistantMsg]);
           if (shouldSpeak && assistantMsg.spokenScript) {
-            await speakUtterance(assistantMsg.spokenScript, assistantMsg.responseLanguage);
+            void speakUtterance(assistantMsg.spokenScript, assistantMsg.responseLanguage);
           } else {
             setAvatarState('idle');
             setStatusDetail('');
@@ -662,42 +1107,65 @@ export function VoiceAiAssistant({
           isError: true,
         };
         setMessages((prev) => [...prev, errMsg]);
+        // Pause Live Mode on API error to prevent infinite error retry loops
+        liveModeRef.current = false;
+        setLiveMode(false);
+        clearAutoResumeTimer();
         setAvatarState('idle');
         setStatusDetail('');
       }
     },
-    [executeUiActions, speakUtterance, stopVoicePlayback]
+    [clearAutoResumeTimer, executeUiActions, scheduleLiveResume, speakUtterance, stopVoicePlayback]
   );
 
-  // Immediately run a realistic Odia/Sambalpuri voice query with guaranteed spoken TTS output
-  const triggerPreloadedVoiceDemo = useCallback(
-    (reasonNotice?: string) => {
-      const idx = offlineDemoIndexRef.current % OFFLINE_VOICE_DEMO_SAMPLES.length;
-      offlineDemoIndexRef.current += 1;
-      const sample = OFFLINE_VOICE_DEMO_SAMPLES[idx];
-      setAutoSpeak(true);
-      setMicError(reasonNotice || null);
-      setMicPermissionBlocked(false);
-      const demoMeta: AssistantAsrMetadata = {
-        rawTranscript: sample.spokenSambalpuriOrOdia,
-        normalizedOdia: sample.normalizedOdia,
-        detectedDialect: sample.dialect,
-        detectedLanguage: sample.detectedLanguage,
-        confidence: 0.99,
-        asrEngine: 'offline-odia-sambalpuri-demo',
-      };
-      void submitQuery(sample.spokenSambalpuriOrOdia, sample.detectedLanguage, demoMeta, {
-        forceSpeak: true,
+  // Thin wrapper for typed text & quick prompt buttons
+  // When a Gemini Flash Live API socket is already open, send text directly for <600ms native voice!
+  const submitQuery = useCallback(
+    async (
+      rawQuery: string,
+      detectedSpokenLang?: string,
+      asrMetadata?: AssistantAsrMetadata,
+      options?: { forceSpeak?: boolean }
+    ) => {
+      const clean = rawQuery.trim();
+      if (!clean) return;
+      if (
+        liveApiActiveRef.current &&
+        geminiLiveClient.active &&
+        !options?.forceSpeak &&
+        !asrMetadata &&
+        latestPropsRef.current.autoSpeak
+      ) {
+        setInputText('');
+        liveUserMsgIdRef.current = null;
+        liveUserTextRef.current = '';
+        liveAssistantMsgIdRef.current = null;
+        liveAssistantTextRef.current = '';
+        const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        setMessages((prev) => [
+          ...prev,
+          { id: `u-${Date.now()}`, role: 'user', text: clean, timestamp: ts },
+        ]);
+        setAvatarState('thinking');
+        const sent = geminiLiveClient.sendText(clean);
+        if (sent) return;
+      }
+      await processUserIntent({
+        kind: 'text',
+        text: rawQuery,
+        detectedSpokenLang,
+        asrMetadata,
+        forceSpeak: options?.forceSpeak,
       });
     },
-    [submitQuery]
+    [processUserIntent]
   );
 
   // ============================================================================
-  // MANUAL TWO-STATE MediaRecorder -> Base64 -> GEMINI MULTIMODAL AUDIO PIPELINE
-  // - Tap 1: Start recording (Android WebView safe constraints, 15s max ceiling)
-  // - Tap 2: Immediately stop MediaRecorder & send Base64 audio directly to Gemini
-  // - ZERO RMS / decibel silence rejection so soft voices always reach Gemini!
+  // MANUAL TWO-STATE MediaRecorder (16kbps opus) -> UNIFIED processUserIntent()
+  // - Tap 1: Start recording (Android WebView safe constraints, 16kbps bitrate)
+  // - Tap 2: Immediately stop MediaRecorder & send compressed blob to Gemini
+  // - ZERO RMS / decibel / duration silence rejection!
   // ============================================================================
   const stopListeningAndSend = useCallback(() => {
     isListeningSessionRef.current = false;
@@ -710,131 +1178,23 @@ export function VoiceAiAssistant({
           recorder.requestData();
         }
       } catch (err) {
-        console.warn('[Mitra AI] recorder.requestData skipped:', err);
+        console.warn('[Sahayak AI] recorder.requestData skipped:', err);
       }
       recorder.stop();
       return;
     }
 
     stopMicResources();
-    if (latestPropsRef.current.isOfflineDemoActive || !navigator.onLine) {
-      triggerPreloadedVoiceDemo();
-    } else {
-      setAvatarState('idle');
-      setStatusDetail('');
-    }
-  }, [clearListeningTimers, stopMicResources, triggerPreloadedVoiceDemo]);
-
-  const sendAudioBlobToGemini = useCallback(
-    async (blob: Blob, mimeType: string, elapsedMs: number) => {
-      const curProps = latestPropsRef.current;
-      const isOdiaOrSambalpuriMode =
-        curProps.voiceLanguage === 'odia-sambalpuri' ||
-        curProps.voiceLanguage === 'or-IN' ||
-        curProps.voiceLanguage === 'sbp-IN';
-
-      setAvatarState('thinking');
-      setStatusDetail(
-        isOdiaOrSambalpuriMode || curProps.lang === 'or'
-          ? 'Gemini ଅଡିଓ ବିଶ୍ଳେଷଣ ଚାଲିଛି (ଓଡ଼ିଆ/ସମ୍ବଲପୁରୀ/ହିନ୍ଦୀ/English)...'
-          : 'Sending audio directly to Gemini multimodal ASR...'
-      );
-
-      try {
-        const audioBase64 = await blobToBase64DataUrl(blob);
-        const sttRes = await fetch('/api/voice-assistant/transcribe', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            audioBase64,
-            mimeType: blob.type || mimeType || 'audio/webm',
-            preferredLanguage: curProps.voiceLanguage,
-          }),
-        });
-
-        const sttData = (await sttRes.json()) as AssistantAsrMetadata & {
-          transcript?: string;
-          error?: string;
-        };
-
-        if (!sttRes.ok) {
-          console.warn('[Mitra AI] /api/voice-assistant/transcribe non-OK:', sttRes.status, sttData);
-          if (curProps.isOfflineDemoActive) {
-            triggerPreloadedVoiceDemo();
-            return;
-          }
-          setMicError(
-            sttData.error ||
-              (curProps.lang === 'or'
-                ? `Gemini ଅଡିଓ ଟ୍ରାନ୍ସକ୍ରିପ୍ସନ୍ ବିଫଳ ହେଲା (HTTP ${sttRes.status})।`
-                : `Gemini audio transcription error (HTTP ${sttRes.status}).`)
-          );
-          setAvatarState('idle');
-          setStatusDetail('');
-          return;
-        }
-
-        const finalTranscript = (sttData.rawTranscript || sttData.transcript || '').trim();
-        if (finalTranscript) {
-          const asrMeta: AssistantAsrMetadata = {
-            rawTranscript: sttData.rawTranscript || finalTranscript,
-            normalizedOdia: sttData.normalizedOdia,
-            detectedDialect: sttData.detectedDialect,
-            detectedLanguage: sttData.detectedLanguage,
-            confidence: sttData.confidence,
-            glossaryMatches: sttData.glossaryMatches,
-            scriptCorrected: sttData.scriptCorrected,
-            asrEngine: sttData.asrEngine,
-          };
-          void submitQuery(finalTranscript, sttData.detectedLanguage, asrMeta);
-          return;
-        }
-
-        console.warn('[Mitra AI] Gemini returned empty transcript for audio blob:', {
-          bytes: blob.size,
-          mime: blob.type || mimeType,
-          elapsedMs,
-        });
-
-        if (curProps.isOfflineDemoActive) {
-          triggerPreloadedVoiceDemo(
-            curProps.lang === 'or'
-              ? 'ଅଫଲାଇନ୍ ଡେମୋ ମୋଡ୍: ପ୍ରି-ଲୋଡେଡ୍ ଓଡ଼ିଆ/ସମ୍ବଲପୁରୀ ଭଏସ୍ ପ୍ରଶ୍ନ ଚାଲୁଅଛି।'
-              : 'Offline Demo Mode: running pre-loaded Odia/Sambalpuri voice demo query.'
-          );
-          return;
-        }
-
-        setMicError(
-          curProps.lang === 'or'
-            ? `ଅଡିଓ ପଠାଗଲା (${Math.round(blob.size / 1024)} KB) କିନ୍ତୁ Gemini କୌଣସି କଥା ଶୁଣିପାରିଲା ନାହିଁ। ମାଇକ୍ ଅନମ୍ୟୁଟ୍ ଅଛି କି ଯାଞ୍ଚ କରନ୍ତୁ କିମ୍ବା ତଳେ ଭଏସ୍ ଡେମୋ ଚଲାନ୍ତୁ।`
-            : `Audio (${Math.round(blob.size / 1024)} KB) reached Gemini but contained no spoken words. Check if your mic is muted, or tap Try Odia/Sambalpuri Voice Demo below.`
-        );
-        setAvatarState('idle');
-        setStatusDetail('');
-      } catch (uploadErr) {
-        console.warn('[Mitra AI] Audio upload/transcription exception:', uploadErr);
-        if (curProps.isOfflineDemoActive) {
-          triggerPreloadedVoiceDemo();
-          return;
-        }
-        setMicError(
-          curProps.lang === 'or'
-            ? 'ନେଟୱାର୍କ ତ୍ରୁଟି ହେତୁ ଅଡିଓ ପଠାଯାଇପାରିଲା ନାହିଁ। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ କିମ୍ବା ଭଏସ୍ ଡେମୋ ଚଲାନ୍ତୁ।'
-            : 'Could not upload audio to Gemini. Check connection or tap Try Odia/Sambalpuri Voice Demo below.'
-        );
-        setAvatarState('idle');
-        setStatusDetail('');
-      }
-    },
-    [submitQuery, triggerPreloadedVoiceDemo]
-  );
+    setAvatarState('idle');
+    setStatusDetail('');
+  }, [clearListeningTimers, stopMicResources]);
 
   const startListening = useCallback(async () => {
     const props = latestPropsRef.current;
     stopVoicePlayback();
     setMicError(null);
     setMicPermissionBlocked(false);
+    setIsIframeMicBlocked(false);
 
     // 1. Check browser / WebView MediaRecorder + getUserMedia availability
     if (
@@ -842,36 +1202,33 @@ export function VoiceAiAssistant({
       !navigator.mediaDevices?.getUserMedia ||
       typeof MediaRecorder === 'undefined'
     ) {
-      console.warn('[Mitra AI] MediaRecorder or getUserMedia unavailable in this WebView/browser.');
-      if (props.isOfflineDemoActive || !navigator.onLine) {
-        triggerPreloadedVoiceDemo(
-          props.lang === 'or'
-            ? 'ଅଫଲାଇନ୍ ଡେମୋ ମୋଡ୍: ପ୍ରି-ଲୋଡେଡ୍ ଓଡ଼ିଆ/ସମ୍ବଲପୁରୀ ଭଏସ୍ ପ୍ରଶ୍ନ ଚାଲୁଅଛି।'
-            : 'Offline Demo Mode: running pre-loaded Odia/Sambalpuri voice demo query.'
-        );
-        return;
-      }
+      console.warn('[Sahayak AI] MediaRecorder or getUserMedia unavailable in this WebView/browser.');
+      const inIframe = isEmbeddedInIframe();
       setMicPermissionBlocked(true);
+      setIsIframeMicBlocked(inIframe);
       setMicError(
         props.lang === 'or'
-          ? 'ଏହି ବ୍ରାଉଜର/WebView ରେ ସିଧା ମାଇକ୍ ରେକର୍ଡିଂ ଉପଲବ୍ଧ ନାହିଁ। ତଳେ "ଅଡିଓ ରେକର୍ଡ୍ / ଅପଲୋଡ୍" କିମ୍ବା "ଭଏସ୍ ଡେମୋ" ବ୍ୟବହାର କରନ୍ତୁ।'
-          : 'Live MediaRecorder is unavailable in this browser/WebView. Use Record / Upload Audio or Try Voice Demo below.'
+          ? inIframe
+            ? 'ଏହି ଏମ୍ବେଡେଡ୍ ଫ୍ରେମ୍‌ରେ ମାଇକ୍ ବ୍ଲକ୍ ଅଛି। ମାଇକ୍ ବ୍ୟବହାର ପାଇଁ ତଳେ "ନୂଆ ଟ୍ୟାବ୍‌ରେ ଖୋଲନ୍ତୁ" କିମ୍ବା "ଅଡିଓ ରେକର୍ଡ୍ / ଅପଲୋଡ୍" ଦବାନ୍ତୁ।'
+            : 'ଏହି ବ୍ରାଉଜର/WebView ରେ ସିଧା ମାଇକ୍ ରେକର୍ଡିଂ ଉପଲବ୍ଧ ନାହିଁ। ତଳେ "ଅଡିଓ ରେକର୍ଡ୍ / ଅପଲୋଡ୍" ବ୍ୟବହାର କରନ୍ତୁ।'
+          : inIframe
+            ? 'Microphone recording is blocked inside this embedded frame. Open the app in a full browser tab for live mic access, or use Record / Upload Audio below.'
+            : 'Live MediaRecorder is unavailable in this browser/WebView. Use Record / Upload Audio below.'
       );
       return;
     }
 
-    // 2. If truly offline right when mic is tapped, immediately run spoken Odia/Sambalpuri voice demo
+    // 2. If truly offline right when mic is tapped, notify clearly
     if (!navigator.onLine) {
-      triggerPreloadedVoiceDemo(
+      setMicError(
         props.lang === 'or'
-          ? 'ଅଫଲାଇନ୍ ମୋଡ୍: ପ୍ରି-ଲୋଡେଡ୍ ଓଡ଼ିଆ/ସମ୍ବଲପୁରୀ ଭଏସ୍ ଡେମୋ ପ୍ରଶ୍ନ ଚାଲୁଅଛି।'
-          : 'Offline Mode: running pre-loaded Odia/Sambalpuri voice demo query.'
+          ? 'ଇଣ୍ଟରନେଟ୍ ସଂଯୋଗ ନାହିଁ। ଭଏସ୍ ବ୍ୟବହାର ପାଇଁ ଦୟାକରି ଇଣ୍ଟରନେଟ୍ ଚାଲୁ କରନ୍ତୁ।'
+          : 'You are currently offline. Connect to the internet to use live voice input.'
       );
       return;
     }
 
-    // 3. Request mic stream using WebView/Android-safe constraints
-    // (echoCancellation: false, noiseSuppression: false, autoGainControl: true)
+    // 3. Request mic stream wrapped in try/catch inspecting error.name (NotAllowedError, NotFoundError, SecurityError)
     const permState = await queryMicrophonePermissionState();
     setAvatarState('thinking');
     setStatusDetail(
@@ -884,14 +1241,24 @@ export function VoiceAiAssistant({
     try {
       stream = await requestVerifiedMicStream();
     } catch (permErr) {
-      const errName = permErr instanceof DOMException ? permErr.name : permErr instanceof Error ? permErr.name : 'MicError';
+      const errName =
+        permErr instanceof DOMException
+          ? permErr.name
+          : permErr instanceof Error
+            ? permErr.name
+            : 'MicError';
       const errDetail = permErr instanceof Error ? permErr.message : String(permErr);
-      console.warn('[Mitra AI] Microphone access blocked or unavailable:', {
+      const inIframe = isEmbeddedInIframe();
+      console.warn('[Sahayak AI] Microphone access blocked or unavailable:', {
         errName,
         errDetail,
         permState,
+        inIframe,
       });
       stopMicResources();
+      liveModeRef.current = false;
+      setLiveMode(false);
+      clearAutoResumeTimer();
       setAvatarState('idle');
       setStatusDetail('');
 
@@ -903,27 +1270,23 @@ export function VoiceAiAssistant({
       const isMissing = errName === 'NotFoundError' || errName === 'DevicesNotFoundError';
       const isBusy = errName === 'NotReadableError' || errName === 'TrackStartError';
 
-      if (props.isOfflineDemoActive && !isDenied) {
-        triggerPreloadedVoiceDemo(
-          props.lang === 'or'
-            ? 'ମାଇକ୍ ନଥିବାରୁ ଅଫଲାଇନ୍ ଡେମୋ ଓଡ଼ିଆ/ସମ୍ବଲପୁରୀ ଭଏସ୍ ପ୍ରଶ୍ନ ଚାଲୁଅଛି।'
-            : 'No mic detected — running pre-loaded Odia/Sambalpuri Offline Voice Demo.'
-        );
-        return;
-      }
-
       setMicPermissionBlocked(true);
+      setIsIframeMicBlocked(isDenied && (inIframe || errName === 'SecurityError'));
       if (isDenied) {
         setMicError(
-          props.lang === 'or'
-            ? 'ମାଇକ୍ରୋଫୋନ୍ ଅନୁମତି ବ୍ଲକ୍ ଅଛି। ବ୍ରାଉଜର address bar (🔒) କିମ୍ବା Android App Settings ରେ Microphone = Allow କରନ୍ତୁ, ନଚେତ୍ ତଳେ "ଅଡିଓ ରେକର୍ଡ୍ / ଅପଲୋଡ୍" କିମ୍ବା "ଭଏସ୍ ଡେମୋ" ଚଲାନ୍ତୁ।'
-            : 'Microphone permission is blocked in this browser/preview. Allow Microphone in site settings (🔒 icon) or Android app settings, or use Record / Upload Audio or Try Voice Demo below.'
+          inIframe || errName === 'SecurityError'
+            ? props.lang === 'or'
+              ? 'ଏହି preview/iframe ନୀତି ମାଇକ୍ରୋଫୋନ୍‌କୁ ବ୍ଲକ୍ କରୁଛି। ସିଧା ମାଇକ୍ ବ୍ୟବହାର ପାଇଁ "ନୂଆ ଟ୍ୟାବ୍‌ରେ ଖୋଲନ୍ତୁ" ଦବାନ୍ତୁ କିମ୍ବା "ଅଡିଓ ରେକର୍ଡ୍ / ଅପଲୋଡ୍" ବ୍ୟବହାର କରନ୍ତୁ।'
+              : 'Microphone is blocked by this iframe or WebView permission policy. Tap "Open in Full Tab" to use your live mic, or use Record / Upload Audio below.'
+            : props.lang === 'or'
+              ? 'ମାଇକ୍ରୋଫୋନ୍ ଅନୁମତି ବ୍ଲକ୍ ଅଛି। ବ୍ରାଉଜର address bar (🔒) ରେ Microphone = Allow କରନ୍ତୁ, ନଚେତ୍ "ନୂଆ ଟ୍ୟାବ୍‌ରେ ଖୋଲନ୍ତୁ" କିମ୍ବା "ଅଡିଓ ରେକର୍ଡ୍ / ଅପଲୋଡ୍" ବ୍ୟବହାର କରନ୍ତୁ।'
+              : 'Microphone permission was denied. Allow Microphone in your browser site settings (🔒), open in a full tab, or use Record / Upload Audio below.'
         );
       } else if (isMissing) {
         setMicError(
           props.lang === 'or'
-            ? 'କୌଣସି ମାଇକ୍ରୋଫୋନ୍ ଡିଭାଇସ୍ ମିଳିଲା ନାହିଁ। ତଳେ ଅଡିଓ ଅପଲୋଡ୍ କରନ୍ତୁ କିମ୍ବା ଭଏସ୍ ଡେମୋ ଚଲାନ୍ତୁ।'
-            : 'No microphone device found. Connect a mic, upload an audio clip, or tap Try Voice Demo below.'
+            ? 'କୌଣସି ମାଇକ୍ରୋଫୋନ୍ ଡିଭାଇସ୍ ମିଳିଲା ନାହିଁ (NotFoundError)। ତଳେ ଅଡିଓ ଅପଲୋଡ୍ କରନ୍ତୁ କିମ୍ବା ଭଏସ୍ ଡେମୋ ଚଲାନ୍ତୁ।'
+            : 'No microphone device found (NotFoundError). Connect a mic, upload an audio clip, or tap Try Voice Demo below.'
         );
       } else if (isBusy) {
         setMicError(
@@ -941,7 +1304,7 @@ export function VoiceAiAssistant({
       return;
     }
 
-    // 4. Verified live mic stream acquired! Start MediaRecorder (with MIME fallback: webm/opus, mp4, ogg)
+    // 4. Verified live mic stream acquired! Start low-bitrate 16kbps MediaRecorder (audio/webm;codecs=opus)
     mediaStreamRef.current = stream;
     recordedChunksRef.current = [];
     isListeningSessionRef.current = true;
@@ -950,33 +1313,26 @@ export function VoiceAiAssistant({
     const preferredMime = pickSupportedAudioMimeType();
     let recorder: MediaRecorder;
     try {
-      recorder = preferredMime
-        ? new MediaRecorder(stream, { mimeType: preferredMime })
-        : new MediaRecorder(stream);
-    } catch (recInitErr) {
-      console.warn('[Mitra AI] MediaRecorder constructor fallback:', recInitErr, 'preferredMime=', preferredMime);
-      try {
-        recorder = new MediaRecorder(stream);
-      } catch (fallbackRecErr) {
-        console.warn('[Mitra AI] MediaRecorder default constructor unavailable:', fallbackRecErr);
-        stopMicResources();
-        setAvatarState('idle');
-        setStatusDetail('');
-        const msg = fallbackRecErr instanceof Error ? fallbackRecErr.message : String(fallbackRecErr);
-        setMicError(
-          props.lang === 'or'
-            ? `MediaRecorder ଆରମ୍ଭ ହୋଇପାରିଲା ନାହିଁ (${msg})। ତଳେ ଅଡିଓ ରେକର୍ଡ୍ / ଭଏସ୍ ଡେମୋ ଚଲାନ୍ତୁ।`
-            : `MediaRecorder failed to initialize (${msg}). Use Record / Upload Audio or Try Voice Demo below.`
-        );
-        return;
-      }
+      recorder = createCompressedAudioRecorder(stream, preferredMime);
+    } catch (fallbackRecErr) {
+      console.warn('[Sahayak AI] MediaRecorder initialization unavailable:', fallbackRecErr);
+      stopMicResources();
+      setAvatarState('idle');
+      setStatusDetail('');
+      const msg = fallbackRecErr instanceof Error ? fallbackRecErr.message : String(fallbackRecErr);
+      setMicError(
+        props.lang === 'or'
+          ? `MediaRecorder ଆରମ୍ଭ ହୋଇପାରିଲା ନାହିଁ (${msg})। ତଳେ ଅଡିଓ ରେକର୍ଡ୍ / ଭଏସ୍ ଡେମୋ ଚଲାନ୍ତୁ।`
+          : `MediaRecorder failed to initialize (${msg}). Use Record / Upload Audio or Try Voice Demo below.`
+      );
+      return;
     }
 
     mediaRecorderRef.current = recorder;
 
     recorder.onerror = (ev) => {
       const recErr = (ev as unknown as { error?: DOMException }).error;
-      console.warn('[Mitra AI] MediaRecorder runtime event:', recErr || ev);
+      console.warn('[Sahayak AI] MediaRecorder runtime event:', recErr || ev);
       setMicError(
         latestPropsRef.current.lang === 'or'
           ? `ଅଡିଓ ରେକର୍ଡିଂ ତ୍ରୁଟି (${recErr?.name || 'MediaRecorderError'})। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।`
@@ -993,64 +1349,66 @@ export function VoiceAiAssistant({
     recorder.onstop = async () => {
       const elapsedMs = Date.now() - listeningStartedAtRef.current;
       const chunks = [...recordedChunksRef.current];
-      const finalMime = recorder.mimeType || preferredMime || 'audio/webm';
+      const finalMime = recorder.mimeType || preferredMime || 'audio/webm;codecs=opus';
       recordedChunksRef.current = [];
       mediaRecorderRef.current = null;
       stopMicResources();
 
-      const curProps = latestPropsRef.current;
-      if (!navigator.onLine) {
-        triggerPreloadedVoiceDemo(
-          curProps.lang === 'or'
-            ? 'ଅଫଲାଇନ୍ ମୋଡ୍: ପ୍ରି-ଲୋଡେଡ୍ ଓଡ଼ିଆ/ସମ୍ବଲପୁରୀ ଭଏସ୍ ଡେମୋ ପ୍ରଶ୍ନ ଚାଲୁଅଛି।'
-            : 'Offline Mode: running pre-loaded Odia/Sambalpuri voice demo query.'
-        );
+      if (discardOnStopRef.current) {
+        discardOnStopRef.current = false;
+        setAvatarState('idle');
+        setStatusDetail('');
         return;
       }
 
-      // Always encode & send recorded MediaRecorder blob as Base64 to Gemini multimodal API
-      // (no RMS/volume threshold rejection!) as long as chunks exist or recording >= 0.5s
+      const curProps = latestPropsRef.current;
+      if (!navigator.onLine) {
+        liveModeRef.current = false;
+        setLiveMode(false);
+        setMicError(
+          curProps.lang === 'or'
+            ? 'ଇଣ୍ଟରନେଟ୍ ସଂଯୋଗ ନାହିଁ। ଭଏସ୍ ବ୍ୟବହାର ପାଇଁ ଇଣ୍ଟରନେଟ୍ ଚାଲୁ କରନ୍ତୁ।'
+            : 'You are currently offline. Connect to the internet to process voice audio.'
+        );
+        setAvatarState('idle');
+        setStatusDetail('');
+        return;
+      }
+
       const blob = new Blob(chunks, { type: finalMime });
       if (blob.size === 0) {
-        console.warn('[Mitra AI] MediaRecorder produced 0-byte audio blob', {
+        console.warn('[Sahayak AI] MediaRecorder produced 0-byte audio blob', {
           elapsedMs,
           chunkCount: chunks.length,
           finalMime,
         });
-        if (curProps.isOfflineDemoActive) {
-          triggerPreloadedVoiceDemo();
-          return;
-        }
+        liveModeRef.current = false;
+        setLiveMode(false);
         setMicError(
           curProps.lang === 'or'
-            ? `ମାଇକ୍ରୋଫୋନ୍ ରୁ ଅଡିଓ ଡାଟା ଆସିଲା ନାହିଁ (0 bytes, ${finalMime})। "ଅଡିଓ ରେକର୍ଡ୍ / ଅପଲୋଡ୍" କିମ୍ବା "ଭଏସ୍ ଡେମୋ" ଚଲାନ୍ତୁ।`
-            : `Audio recorder returned 0 bytes (${finalMime}, ${Math.round(elapsedMs)}ms). Use Record / Upload Audio or Try Voice Demo below.`
+            ? `ମାଇକ୍ରୋଫୋନ୍ ରୁ ଅଡିଓ ଡାଟା ଆସିଲା ନାହିଁ (0 bytes, ${finalMime})। "ଅଡିଓ ରେକର୍ଡ୍ / ଅପଲୋଡ୍" ବ୍ୟବହାର କରନ୍ତୁ।`
+            : `Audio recorder returned 0 bytes (${finalMime}, ${Math.round(elapsedMs)}ms). Use Record / Upload Audio below.`
         );
         setAvatarState('idle');
         setStatusDetail('');
         return;
       }
 
-      if (elapsedMs < MIN_RECORD_DURATION_MS && blob.size < 800) {
-        setMicError(
-          curProps.lang === 'or'
-            ? 'ଦୟାକରି ଅତି କମ୍‌ରେ ଅଧ ସେକେଣ୍ଡ (0.5s) କହି ତାପରେ "ପଠାନ୍ତୁ" ଦବାନ୍ତୁ।'
-            : 'Please speak for at least 0.5 seconds before tapping Send.'
-        );
-        setAvatarState('idle');
-        setStatusDetail('');
-        return;
-      }
-
-      await sendAudioBlobToGemini(blob, blob.type || finalMime, elapsedMs);
+      await processUserIntent({
+        kind: 'audio',
+        blob,
+        mimeType: blob.type || finalMime,
+      });
     };
 
     // Start MediaRecorder with 250ms timeslice so every chunk is captured reliably across browsers & WebViews
     try {
       recorder.start(250);
     } catch (startErr) {
-      console.warn('[Mitra AI] MediaRecorder.start(250) failed:', startErr);
+      console.warn('[Sahayak AI] MediaRecorder.start(250) failed:', startErr);
       stopMicResources();
+      liveModeRef.current = false;
+      setLiveMode(false);
       setAvatarState('idle');
       setStatusDetail('');
       setMicError(
@@ -1061,15 +1419,25 @@ export function VoiceAiAssistant({
       return;
     }
 
+    // Reset VAD state for the new turn
+    speechDetectedInTurnRef.current = false;
+    lastSpeechAtRef.current = 0;
+    noiseFloorRef.current = 0.012;
+    discardOnStopRef.current = false;
+
     setAvatarState('listening');
     setListenSeconds(0);
     setStatusDetail(
-      props.lang === 'or'
-        ? 'ଶୁଣୁଛି... କଥା କହି ସାରିଲେ "ପଠାନ୍ତୁ" ଦବାନ୍ତୁ'
-        : 'Listening... Tap to Send when finished'
+      liveModeRef.current
+        ? props.lang === 'or'
+          ? 'ଲାଇଭ୍ ମୋଡ୍ · କୁହନ୍ତୁ (ଚୁପ୍ ରହିଲେ ~୦.୭s ରେ ଅଟୋ-ପଠାଯିବ)'
+          : 'Live Mode · Speak naturally (auto-sends after ~0.7s pause)'
+        : props.lang === 'or'
+          ? 'ଶୁଣୁଛି... କଥା କହି ସାରିଲେ "ପଠାନ୍ତୁ" ଦବାନ୍ତୁ'
+          : 'Listening... Tap to Send when finished'
     );
 
-    // Visual-only avatar waveform meter (NEVER used to reject or auto-stop recording!)
+    // Visual waveform meter + Ultra-fast adaptive Hands-Free VAD (<0.8s silence timeout)
     try {
       const AudioCtxCtor =
         window.AudioContext ||
@@ -1083,6 +1451,9 @@ export function VoiceAiAssistant({
         src.connect(analyser);
         const buf = new Uint8Array(analyser.frequencyBinCount);
 
+        const VAD_SILENCE_MS = 720;
+        const VAD_NO_SPEECH_TIMEOUT_MS = 12000;
+
         const pollWaveform = () => {
           if (!mediaStreamRef.current || !isListeningSessionRef.current) return;
           analyser.getByteTimeDomainData(buf);
@@ -1093,6 +1464,42 @@ export function VoiceAiAssistant({
           }
           const rms = Math.sqrt(sum / buf.length);
           setAmplitude(Math.min(1, Math.max(0.12, rms * 4.5)));
+
+          if (liveModeRef.current) {
+            const now = Date.now();
+            const elapsed = now - listeningStartedAtRef.current;
+            // Adaptive noise floor during initial ~260ms settle period
+            if (elapsed < 260) {
+              noiseFloorRef.current = Math.min(0.03, Math.max(noiseFloorRef.current, rms * 1.15));
+            } else {
+              const speechThreshold = Math.max(0.032, noiseFloorRef.current * 2.5);
+              if (rms > speechThreshold) {
+                if (!speechDetectedInTurnRef.current) {
+                  speechDetectedInTurnRef.current = true;
+                }
+                lastSpeechAtRef.current = now;
+              } else if (
+                speechDetectedInTurnRef.current &&
+                now - lastSpeechAtRef.current >= VAD_SILENCE_MS
+              ) {
+                // Adaptive VAD (<0.8s pause): auto-stop & dispatch utterance immediately!
+                stopListeningAndSend();
+                return;
+              } else if (
+                !speechDetectedInTurnRef.current &&
+                elapsed >= VAD_NO_SPEECH_TIMEOUT_MS
+              ) {
+                // Graceful idle pause if nobody spoke for 12s (never spins endlessly)
+                stopLiveSession(
+                  latestPropsRef.current.lang === 'or'
+                    ? 'କୌଣସି ଶବ୍ଦ ମିଳିଲା ନାହିଁ · ପୁଣି ଆରମ୍ଭ କରିବାକୁ ମାଇକ୍ ଦବାନ୍ତୁ'
+                    : 'No speech detected · Tap mic to start again'
+                );
+                return;
+              }
+            }
+          }
+
           micRafRef.current = requestAnimationFrame(pollWaveform);
         };
         micRafRef.current = requestAnimationFrame(pollWaveform);
@@ -1116,18 +1523,229 @@ export function VoiceAiAssistant({
         stopListeningAndSend();
       }
     }, MAX_LISTEN_MS);
-  }, [sendAudioBlobToGemini, stopListeningAndSend, stopMicResources, stopVoicePlayback, triggerPreloadedVoiceDemo]);
+  }, [
+    clearAutoResumeTimer,
+    processUserIntent,
+    stopListeningAndSend,
+    stopLiveSession,
+    stopMicResources,
+    stopVoicePlayback,
+  ]);
+
+  startListeningRef.current = startListening;
+
+  // Launch direct Gemini Flash Live API (gemini-4-live) WebSocket session:
+  // ZERO sequential STT -> LLM -> TTS round-trips, ZERO MediaRecorder wait, <600ms first syllable!
+  const startDirectLiveSession = useCallback(async (): Promise<boolean> => {
+    const props = latestPropsRef.current;
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.onLine ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      return false;
+    }
+
+    stopVoicePlayback();
+    setMicError(null);
+    setMicPermissionBlocked(false);
+    setIsIframeMicBlocked(false);
+    setAvatarState('thinking');
+    setStatusDetail(
+      props.lang === 'or'
+        ? 'ଲାଇଭ୍ ଷ୍ଟ୍ରିମିଂ ସଂଯୋଗ ହେଉଛି...'
+        : 'Connecting real-time Flash Live stream...'
+    );
+
+    let stream: MediaStream;
+    try {
+      stream = await requestVerifiedMicStream();
+    } catch {
+      // Let startListening handle full permission recovery banner cleanly
+      setAvatarState('idle');
+      setStatusDetail('');
+      return false;
+    }
+
+    const speakerNameEn = getPersonaGender(props.voicePersona) === 'male' ? 'Sahayak' : 'Sahayak AI';
+    const speakerNameOr = getPersonaGender(props.voicePersona) === 'male' ? 'ସହାୟକ' : 'ସହାୟକ AI';
+
+    try {
+      await geminiLiveClient.connect({
+        voiceLanguage: props.voiceLanguage,
+        voicePersona: props.voicePersona,
+        appLang: props.lang,
+        activeModule: props.activeModule,
+        assistantMode: props.assistantMode,
+        playbackRate: props.playbackRate,
+        onInputTranscript: (chunk) => {
+          const text = chunk.trim();
+          if (!text) return;
+          liveUserTextRef.current = `${liveUserTextRef.current} ${text}`.replace(/\s+/g, ' ').trim();
+          const currentText = liveUserTextRef.current;
+          const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          if (!liveUserMsgIdRef.current) {
+            const id = `lu-${Date.now()}`;
+            liveUserMsgIdRef.current = id;
+            setMessages((prev) => [...prev, { id, role: 'user', text: currentText, timestamp: ts }]);
+          } else {
+            const id = liveUserMsgIdRef.current;
+            setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, text: currentText } : m)));
+          }
+        },
+        onOutputTranscript: (chunk) => {
+          if (!chunk) return;
+          liveAssistantTextRef.current += chunk;
+          const currentText = liveAssistantTextRef.current;
+          const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          if (!liveAssistantMsgIdRef.current) {
+            const id = `la-${Date.now()}`;
+            liveAssistantMsgIdRef.current = id;
+            setMessages((prev) => [
+              ...prev,
+              { id, role: 'assistant', text: currentText, timestamp: ts },
+            ]);
+          } else {
+            const id = liveAssistantMsgIdRef.current;
+            setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, text: currentText } : m)));
+          }
+        },
+        onAudioStart: () => {
+          setAvatarState('speaking');
+          setStatusDetail(
+            latestPropsRef.current.lang === 'or'
+              ? `${speakerNameOr} ସିଧା କହୁଛନ୍ତି...`
+              : `${speakerNameEn} speaking live...`
+          );
+        },
+        onAudioEnd: () => {
+          setAmplitude(0);
+          if (liveApiActiveRef.current) {
+            setAvatarState('listening');
+            setStatusDetail(
+              latestPropsRef.current.lang === 'or'
+                ? 'ଲାଇଭ୍ ମୋଡ୍ · ସିଧା କଥା ହୁଅନ୍ତୁ'
+                : 'Live Stream · Speak naturally'
+            );
+          } else {
+            setAvatarState('idle');
+            setStatusDetail('');
+          }
+        },
+        onInterrupted: () => {
+          setAmplitude(0);
+          liveAssistantMsgIdRef.current = null;
+          liveAssistantTextRef.current = '';
+          if (liveApiActiveRef.current) {
+            setAvatarState('listening');
+          }
+        },
+        onTurnComplete: () => {
+          liveUserMsgIdRef.current = null;
+          liveUserTextRef.current = '';
+          liveAssistantMsgIdRef.current = null;
+          liveAssistantTextRef.current = '';
+        },
+        onAmplitude: (level) => setAmplitude(level),
+        onToolResult: ({ uiActions, executedTools, generatedDocument }) => {
+          if (uiActions.length > 0) {
+            executeUiActions(uiActions);
+          }
+          if (executedTools.length > 0 || generatedDocument) {
+            const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            if (liveAssistantMsgIdRef.current) {
+              const id = liveAssistantMsgIdRef.current;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === id
+                    ? {
+                        ...m,
+                        activeMode: 'action',
+                        executedTools: [...(m.executedTools || []), ...executedTools],
+                        generatedDocument: generatedDocument || m.generatedDocument,
+                      }
+                    : m
+                )
+              );
+            } else {
+              const id = `la-${Date.now()}`;
+              liveAssistantMsgIdRef.current = id;
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id,
+                  role: 'assistant',
+                  text: liveAssistantTextRef.current || executedTools.map((t) => t.summary).join(' · '),
+                  activeMode: 'action',
+                  executedTools,
+                  generatedDocument,
+                  timestamp: ts,
+                },
+              ]);
+            }
+          }
+        },
+        onError: (message, shouldFallback) => {
+          console.warn('[Sahayak AI Live API] Error:', message);
+          if (shouldFallback) {
+            liveApiActiveRef.current = false;
+            geminiLiveClient.disconnect();
+            void startListeningRef.current?.();
+          }
+        },
+        onClose: () => {
+          if (liveApiActiveRef.current) {
+            liveApiActiveRef.current = false;
+            liveModeRef.current = false;
+            setLiveMode(false);
+            setAvatarState('idle');
+            setStatusDetail('');
+          }
+        },
+      });
+
+      await geminiLiveClient.startMicStreaming(stream);
+      liveApiActiveRef.current = true;
+      liveModeRef.current = true;
+      setLiveMode(true);
+      setAvatarState('listening');
+      setStatusDetail(
+        props.lang === 'or'
+          ? 'ଲାଇଭ୍ ମୋଡ୍ · ସିଧା କଥା ହୁଅନ୍ତୁ'
+          : 'Live Stream · Speak naturally'
+      );
+      return true;
+    } catch (liveErr) {
+      console.warn('[Sahayak AI Live API] Direct WS unavailable, falling back to SSE stream:', liveErr);
+      stream.getTracks().forEach((t) => t.stop());
+      geminiLiveClient.disconnect();
+      liveApiActiveRef.current = false;
+      return false;
+    }
+  }, [executeUiActions, stopVoicePlayback]);
 
   const handleToggleMic = useCallback(() => {
+    if (liveApiActiveRef.current) {
+      stopLiveSession();
+      return;
+    }
     if (avatarState === 'listening') {
       stopListeningAndSend();
     } else if (avatarState !== 'thinking') {
-      setIsOpen(true);
-      void startListening();
+      // Launch in non-blocking floating overlay mode (do NOT block the school app screen!)
+      liveModeRef.current = true;
+      setLiveMode(true);
+      setOverlayFading(false);
+      setOverlayVisible(true);
+      void startDirectLiveSession().then((connected) => {
+        if (!connected && liveModeRef.current) {
+          void startListening();
+        }
+      });
     }
-  }, [avatarState, startListening, stopListeningAndSend]);
+  }, [avatarState, startDirectLiveSession, startListening, stopListeningAndSend, stopLiveSession]);
 
-  // Global Alt+V shortcut to summon Mitra & start voice capture hands-free
+  // Global Alt+V shortcut to summon Sahayak AI & start voice capture hands-free
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.altKey || e.key.toLowerCase() !== 'v') return;
@@ -1197,28 +1815,170 @@ export function VoiceAiAssistant({
         : 'Odia & Sambalpuri Tuned ASR Ready · Native Odia Voice & Tools'
       : '');
 
+  const latestAssistantMsg = [...messages]
+    .reverse()
+    .find((m) => m.role === 'assistant');
+  const latestUserMsg = [...messages]
+    .reverse()
+    .find((m) => m.role === 'user');
+  const overlayCaptionText =
+    avatarState === 'listening'
+      ? latestUserMsg?.text ||
+        (isOr
+          ? 'କଥା କୁହନ୍ତୁ — ମୁଁ ଶୁଣୁଛି...'
+          : 'Speak naturally — I am listening...')
+      : avatarState === 'thinking'
+        ? isOr
+          ? 'ଉତ୍ତର ପ୍ରସ୍ତୁତ ହେଉଛି...'
+          : 'Preparing instant response...'
+        : latestAssistantMsg?.text || defaultHeroStatus;
+
   return (
     <aside
-      aria-label={isOr ? 'ମିତ୍ର AI ଭଏସ୍ ସହାୟକ' : 'Mitra Voice AI Assistant'}
-      className="no-print print:hidden fixed bottom-[80px] right-3.5 sm:bottom-[86px] sm:right-6 z-40 flex flex-col items-end gap-2.5 max-w-[calc(100vw-1.5rem)]"
+      aria-label={isOr ? 'ସହାୟକ AI ଭଏସ୍ ସହାୟକ' : 'Sahayak AI Voice Assistant'}
+      className="no-print print:hidden pointer-events-none fixed bottom-[76px] right-3.5 sm:bottom-[82px] sm:right-6 z-40 flex flex-col items-end gap-2.5 max-w-[calc(100vw-1.5rem)]"
     >
-      {/* EXPANDED MULTILINGUAL VOICE AI STUDIO PANEL */}
+      {/* DYNAMIC NON-BLOCKING FLOATING OVERLAY (Background UI stays 100% clear & interactable) */}
+      {!isOpen && overlayVisible && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`pointer-events-auto w-[312px] sm:w-[356px] max-w-[calc(100vw-1.5rem)] rounded-2xl border shadow-2xl overflow-hidden transition-all duration-350 ease-out bg-white/95 ${
+            overlayFading
+              ? 'opacity-0 translate-y-2 pointer-events-none'
+              : 'opacity-100 translate-y-0'
+          } ${
+            avatarState === 'listening'
+              ? 'border-rose-500/80'
+              : avatarState === 'speaking'
+                ? 'border-emerald-700/80'
+                : 'border-slate-200'
+          }`}
+        >
+          <div className="p-2.5 flex items-center gap-3">
+            {/* Compact live 3D WebGL presenter avatar (NO backdrop-filter over WebGL!) */}
+            <div className="w-[74px] h-[74px] rounded-xl overflow-hidden border border-slate-200 bg-[#d5e4d6] shrink-0 flex items-center justify-center">
+              <AssistantAvatar
+                state={avatarState}
+                gender={voiceGender}
+                amplitude={amplitude}
+                size="compact"
+              />
+            </div>
+
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold text-slate-900 truncate">
+                  {voiceGender === 'male'
+                    ? isOr
+                      ? 'ସହାୟକ AI'
+                      : 'Sahayak AI'
+                    : isOr
+                      ? 'ସହାୟକ AI'
+                      : 'Sahayak AI'}
+                  <span className="font-normal text-slate-500">
+                    {' · '}
+                    {avatarState === 'speaking'
+                      ? isOr
+                        ? 'କହୁଛନ୍ତି'
+                        : 'Speaking'
+                      : avatarState === 'listening'
+                        ? isOr
+                          ? 'ଶୁଣୁଛି'
+                          : 'Listening'
+                        : avatarState === 'thinking'
+                          ? isOr
+                            ? 'ଚିନ୍ତା କରୁଛି'
+                            : 'Working'
+                          : isOr
+                            ? 'ସମ୍ପୂର୍ଣ୍ଣ'
+                            : 'Done'}
+                  </span>
+                </p>
+
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsOpen(true)}
+                    aria-label={isOr ? 'ପୂର୍ଣ୍ଣ ଚାଟ୍ ଖୋଲନ୍ତୁ' : 'Expand full chat'}
+                    title={isOr ? 'ପୂର୍ଣ୍ଣ ଚାଟ୍' : 'Expand Chat'}
+                    className="w-7 h-7 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 inline-flex items-center justify-center cursor-pointer"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopLiveSession();
+                      setOverlayVisible(false);
+                      setOverlayFading(false);
+                    }}
+                    aria-label={isOr ? 'ବନ୍ଦ କରନ୍ତୁ' : 'Dismiss overlay'}
+                    title={isOr ? 'ବନ୍ଦ କରନ୍ତୁ' : 'Dismiss'}
+                    className="w-7 h-7 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 inline-flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-700 leading-snug line-clamp-2">
+                {overlayCaptionText}
+              </p>
+
+              <div className="flex items-center gap-1.5 pt-0.5">
+                {avatarState === 'speaking' && (
+                  <button
+                    type="button"
+                    onClick={stopVoicePlayback}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 px-2 py-1 text-[10.5px] font-semibold text-slate-800 cursor-pointer"
+                  >
+                    <Square className="w-2.5 h-2.5 fill-current" />
+                    <span>{isOr ? 'ଥମ୍' : 'Stop'}</span>
+                  </button>
+                )}
+                {liveMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopLiveSession();
+                      setOverlayVisible(false);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-rose-600 hover:bg-rose-700 px-2 py-1 text-[10.5px] font-semibold text-white cursor-pointer"
+                  >
+                    <MicOff className="w-2.5 h-2.5" />
+                    <span>{isOr ? 'ମ୍ୟୁଟ୍' : 'Mute'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EXPANDED MULTILINGUAL VOICE AI STUDIO PANEL (On-Demand, Zero Dimming Backdrop) */}
       {isOpen && (
         <div
           role="dialog"
-          aria-label={isOr ? 'ମିତ୍ର ଭଏସ୍ AI ସହାୟକ' : 'Mitra Voice AI Assistant'}
-          className="app-sheet-enter w-[430px] max-w-[calc(100vw-1.5rem)] max-h-[78vh] sm:max-h-[80vh] rounded-3xl border border-slate-200 bg-white shadow-2xl flex flex-col overflow-hidden"
+          aria-label={isOr ? 'ସହାୟକ AI ଭଏସ୍ ସହାୟକ' : 'Sahayak AI Voice Assistant'}
+          className="pointer-events-auto app-sheet-enter w-[420px] sm:w-[456px] max-w-[calc(100vw-1.5rem)] max-h-[82vh] sm:max-h-[84vh] rounded-3xl border border-slate-200 bg-white shadow-2xl flex flex-col overflow-hidden"
         >
           {/* Top Bar */}
           <div className="px-4 py-3 bg-slate-950 text-white flex items-center justify-between gap-2 shrink-0">
             <div className="min-w-0">
               <h2 className="text-sm font-extrabold tracking-tight truncate">
-                {isOr ? 'ମିତ୍ର AI · ଭଏସ୍ ସହାୟକ' : 'Mitra AI · Voice Assistant'}
+                {voiceGender === 'male'
+                  ? isOr
+                    ? 'ସହାୟକ AI · ଭଏସ୍ ସହାୟକ'
+                    : 'Sahayak AI · Voice Assistant'
+                  : isOr
+                    ? 'ସହାୟକ AI · ଭଏସ୍ ସହାୟକ'
+                    : 'Sahayak AI · Voice Assistant'}
               </h2>
               <p className="text-[11px] text-slate-300 truncate">
                 {isOr
-                  ? 'ବହୁଭାଷୀ ଭଏସ୍ · ଆପ୍ ନିୟନ୍ତ୍ରଣ · ହିସାବ · ଦସ୍ତାବିଜ୍'
-                  : 'Multilingual Voice · Tools · Calculations · Docs'}
+                  ? 'ସ୍କୁଲ୍ ସହାୟକ · ସ୍ମାର୍ଟ ରୁଟିନ୍ · MDM · ଦସ୍ତାବିଜ୍'
+                  : 'School Sahayak · Smart Routine · MDM · Study Help'}
               </p>
             </div>
 
@@ -1267,7 +2027,7 @@ export function VoiceAiAssistant({
               <button
                 type="button"
                 onClick={() => {
-                  if (avatarState === 'listening') stopMicResources();
+                  stopLiveSession();
                   setIsOpen(false);
                 }}
                 aria-label={isOr ? 'ବନ୍ଦ କରନ୍ତୁ' : 'Close assistant'}
@@ -1285,7 +2045,11 @@ export function VoiceAiAssistant({
               <select
                 aria-label={isOr ? 'ଭଏସ୍ ଭାଷା' : 'Voice language'}
                 value={voiceLanguage}
-                onChange={(e) => setVoiceLanguage(e.target.value as VoiceLanguageCode)}
+                onChange={(e) => {
+                  const next = e.target.value as VoiceLanguageCode;
+                  setVoiceLanguage(next);
+                  updateMitraVoiceProfile({ voiceLanguage: next });
+                }}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-bold text-slate-900 min-h-[36px]"
               >
                 {VOICE_LANGUAGE_OPTIONS.map((opt) => (
@@ -1299,7 +2063,17 @@ export function VoiceAiAssistant({
             <select
               aria-label={isOr ? 'ସ୍ୱର ବାଛନ୍ତୁ' : 'Voice persona'}
               value={voicePersona}
-              onChange={(e) => setVoicePersona(e.target.value as VoicePersonaName)}
+              onChange={(e) => {
+                const next = e.target.value as VoicePersonaName;
+                setVoicePersona(next);
+                updateMitraVoiceProfile({ voicePersona: next });
+                latestPropsRef.current.voicePersona = next;
+                if (liveApiActiveRef.current) {
+                  geminiLiveClient.disconnect();
+                  liveApiActiveRef.current = false;
+                  void startDirectLiveSession();
+                }
+              }}
               className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-bold text-slate-900 min-h-[36px]"
             >
               {VOICE_PERSONA_OPTIONS.map((v) => (
@@ -1312,19 +2086,80 @@ export function VoiceAiAssistant({
             <select
               aria-label={isOr ? 'ଗତି' : 'Speech speed'}
               value={playbackRate}
-              onChange={(e) => setPlaybackRate(Number(e.target.value))}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setPlaybackRate(next);
+                updateMitraVoiceProfile({ playbackRate: next });
+              }}
               className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono-tabular font-bold text-slate-900 min-h-[36px]"
             >
-              <option value={0.85}>0.85×</option>
-              <option value={1}>1.0×</option>
+              <option value={1}>1.00×</option>
+              <option value={1.08}>1.08×</option>
+              <option value={1.1}>1.10×</option>
               <option value={1.15}>1.15×</option>
+              <option value={1.22}>1.22×</option>
             </select>
           </div>
 
-          {/* Visual Avatar Stage */}
-          <div className="px-4 py-4 bg-gradient-to-b from-slate-50 to-white border-b border-slate-200/80 flex flex-col items-center gap-2 shrink-0">
+          {/* Dual-Mode Explicit Task Routing Bar (Auto / Mode 1 App Control / Mode 2 General Chat) */}
+          <div
+            role="radiogroup"
+            aria-label={isOr ? 'ସହାୟକ ମୋଡ୍' : 'Assistant routing mode'}
+            className="px-4 py-2 bg-white border-b border-slate-200 grid grid-cols-3 gap-1.5 shrink-0"
+          >
+            {(
+              [
+                {
+                  id: 'auto' as const,
+                  labelEn: 'Auto Route',
+                  labelOr: 'ଅଟୋ ରୁଟିଂ',
+                  icon: Sparkles,
+                },
+                {
+                  id: 'action' as const,
+                  labelEn: 'App Control',
+                  labelOr: 'ଆପ୍ କଣ୍ଟ୍ରୋଲ୍',
+                  icon: Wrench,
+                },
+                {
+                  id: 'chat' as const,
+                  labelEn: 'General Chat',
+                  labelOr: 'ସାଧାରଣ ଚାଟ୍',
+                  icon: MessageSquare,
+                },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              const selected = assistantMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => setAssistantMode(opt.id)}
+                  className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition-colors cursor-pointer min-h-[34px] border ${
+                    selected
+                      ? opt.id === 'action'
+                        ? 'bg-emerald-900 text-white border-emerald-950'
+                        : opt.id === 'chat'
+                          ? 'bg-slate-900 text-white border-slate-950'
+                          : 'bg-emerald-50 text-emerald-950 border-emerald-600'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{isOr ? opt.labelOr : opt.labelEn}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Visual Photorealistic 3D Presenter Avatar Stage */}
+          <div className="px-3 pt-3 pb-2.5 bg-gradient-to-b from-slate-50 to-white border-b border-slate-200/80 flex flex-col items-center gap-2 shrink-0">
             <AssistantAvatar
               state={avatarState}
+              gender={voiceGender}
               amplitude={amplitude}
               size="hero"
               statusLabel={defaultHeroStatus}
@@ -1333,30 +2168,64 @@ export function VoiceAiAssistant({
             {avatarState === 'listening' && (
               <div className="flex flex-col items-center gap-2 w-full">
                 <p className="text-[11px] font-semibold text-slate-600 font-mono-tabular text-center">
-                  {isOr
-                    ? `ରେକର୍ଡିଂ ଚାଲିଛି · 0:${String(listenSeconds).padStart(2, '0')} / 0:${Math.floor(MAX_LISTEN_MS / 1000)}`
-                    : `Recording · 0:${String(listenSeconds).padStart(2, '0')} / 0:${Math.floor(MAX_LISTEN_MS / 1000)}`}
+                  {liveApiActiveRef.current
+                    ? isOr
+                      ? 'ସିଧା ଲାଇଭ୍ ଷ୍ଟ୍ରିମିଂ ଚାଲୁଛି · ମୁକ୍ତ ଭାବରେ କଥା ହୁଅନ୍ତୁ'
+                      : 'Direct Flash Live Stream · Speak naturally (zero-delay audio)'
+                    : liveMode
+                      ? isOr
+                        ? `ଲାଇଭ୍ ମୋଡ୍ · 0:${String(listenSeconds).padStart(2, '0')} · ଚୁପ୍ ରହିଲେ ଅଟୋ-ପଠାଯିବ`
+                        : `Live Mode · 0:${String(listenSeconds).padStart(2, '0')} · Auto-sends after pause`
+                      : isOr
+                        ? `ରେକର୍ଡିଂ ଚାଲିଛି · 0:${String(listenSeconds).padStart(2, '0')} / 0:${Math.floor(MAX_LISTEN_MS / 1000)}`
+                        : `Recording · 0:${String(listenSeconds).padStart(2, '0')} / 0:${Math.floor(MAX_LISTEN_MS / 1000)}`}
                 </p>
-                <button
-                  type="button"
-                  onClick={stopListeningAndSend}
-                  className="app-tactile inline-flex items-center gap-2 rounded-xl border border-rose-700 bg-rose-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-700 shadow-sm cursor-pointer min-h-[40px]"
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  <span>{isOr ? 'ଶୁଣୁଛି... ପଠାଇବାକୁ ଟ୍ୟାପ୍ କରନ୍ତୁ' : 'Listening... Tap to Send'}</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {!liveApiActiveRef.current && (
+                    <button
+                      type="button"
+                      onClick={stopListeningAndSend}
+                      className="app-tactile inline-flex items-center gap-1.5 rounded-xl border border-emerald-800 bg-emerald-800 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-emerald-900 shadow-sm cursor-pointer min-h-[40px]"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{isOr ? 'ଏବେ ପଠାନ୍ତୁ' : 'Send Now'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => stopLiveSession()}
+                    className="app-tactile inline-flex items-center gap-1.5 rounded-xl border border-rose-700 bg-rose-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-rose-700 shadow-sm cursor-pointer min-h-[40px]"
+                  >
+                    <MicOff className="w-3.5 h-3.5" />
+                    <span>{isOr ? 'ବନ୍ଦ / ମ୍ୟୁଟ୍' : 'Stop / Mute'}</span>
+                  </button>
+                </div>
               </div>
             )}
 
-            {avatarState === 'speaking' && (
-              <button
-                type="button"
-                onClick={stopVoicePlayback}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-900 hover:bg-rose-100 cursor-pointer min-h-[36px]"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                <span>{isOr ? 'କହିବା ବନ୍ଦ କରନ୍ତୁ' : 'Stop Speaking'}</span>
-              </button>
+            {avatarState !== 'listening' && (liveMode || avatarState === 'speaking') && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {avatarState === 'speaking' && (
+                  <button
+                    type="button"
+                    onClick={stopVoicePlayback}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 cursor-pointer min-h-[36px]"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>{isOr ? 'ଶୁଣା ବନ୍ଦ' : 'Skip Speech'}</span>
+                  </button>
+                )}
+                {liveMode && (
+                  <button
+                    type="button"
+                    onClick={() => stopLiveSession()}
+                    className="app-tactile inline-flex items-center gap-1.5 rounded-xl border border-rose-700 bg-rose-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-rose-700 shadow-sm cursor-pointer min-h-[38px]"
+                  >
+                    <MicOff className="w-3.5 h-3.5" />
+                    <span>{isOr ? 'ଲାଇଭ୍ ବନ୍ଦ / ମ୍ୟୁଟ୍' : 'Stop / Mute'}</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
@@ -1366,22 +2235,9 @@ export function VoiceAiAssistant({
               <div className="space-y-3">
                 <p className="text-xs font-semibold text-slate-600 leading-relaxed text-center">
                   {isOr
-                    ? 'ମାଇକ୍ ଦବାଇ ଓଡ଼ିଆ, ସମ୍ବଲପୁରୀ, ହିନ୍ଦୀ କିମ୍ବା English ରେ କୁହନ୍ତୁ, ତାପରେ "ପଠାନ୍ତୁ" ଦବାନ୍ତୁ — ମୁଁ ହିସାବ କରିବି, ମାପ ବଦଳାଇବି ଓ ଦସ୍ତାବିଜ୍ ପଢ଼ି ଶୁଣାଇବି।'
-                    : 'Tap the mic to speak in Odia, Sambalpuri, Hindi, or English, then tap Send — Mitra runs live calculations, conversions, and reads answers aloud.'}
+                    ? 'ମାଇକ୍ ଦବାଇ ଓଡ଼ିଆ, ସମ୍ବଲପୁରୀ, ହିନ୍ଦୀ କିମ୍ବା English ରେ କୁହନ୍ତୁ — ମୁଁ ପାଠ୍ୟ ସନ୍ଦେହ ବୁଝାଇବି, MDM ହିସାବ କରିବି ଓ ସ୍କୁଲ୍ ସହାୟକ / ରୁଟିନ୍ ଖୋଲିବି।'
+                    : 'Tap the mic to speak in Odia, Sambalpuri, Hindi, or English — Sahayak AI opens School Sahayak or Smart Routine tools, calculates MDM, and explains concepts aloud.'}
                 </p>
-
-                <button
-                  type="button"
-                  onClick={() => triggerPreloadedVoiceDemo()}
-                  className="app-tactile w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-800 px-3.5 py-2.5 text-xs font-bold text-white hover:bg-emerald-900 cursor-pointer min-h-[42px]"
-                >
-                  <Sparkles className="w-4 h-4 shrink-0" />
-                  <span>
-                    {isOr
-                      ? 'ଓଡ଼ିଆ/ସମ୍ବଲପୁରୀ ଭଏସ୍ ଡେମୋ ଚଲାନ୍ତୁ (ସ୍ୱର ସହିତ)'
-                      : 'Try Odia/Sambalpuri Voice Demo (with Spoken Reply)'}
-                  </span>
-                </button>
 
                 <div className="grid grid-cols-2 gap-2">
                   {QUICK_VOICE_PROMPTS.map((item) => (
@@ -1447,7 +2303,31 @@ export function VoiceAiAssistant({
                           : 'border-slate-200 bg-slate-50/80 text-slate-900'
                       }`}
                     >
-                      {/* Executed Function Call Metadata (clean unboxed text, zero static pills) */}
+                      {/* Dual-Mode Attribution + Executed Tool Metadata (clean unboxed text) */}
+                      {msg.activeMode && !msg.isError && (
+                        <p
+                          className={`text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 ${
+                            msg.activeMode === 'action' ? 'text-emerald-800' : 'text-slate-500'
+                          }`}
+                        >
+                          {msg.activeMode === 'action' ? (
+                            <>
+                              <Wrench className="w-3 h-3 shrink-0" />
+                              <span>
+                                {isOr ? 'ମୋଡ୍ ୧ · ଆପ୍ କଣ୍ଟ୍ରୋଲ୍' : 'Mode 1 · App Control'}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <MessageSquare className="w-3 h-3 shrink-0" />
+                              <span>
+                                {isOr ? 'ମୋଡ୍ ୨ · ସାଧାରଣ ଚାଟ୍' : 'Mode 2 · General Chat'}
+                              </span>
+                            </>
+                          )}
+                        </p>
+                      )}
+
                       {msg.executedTools && msg.executedTools.length > 0 && (
                         <div className="space-y-1 pb-2 border-b border-slate-200/80">
                           {msg.executedTools.map((tool, tIdx) => (
@@ -1455,7 +2335,13 @@ export function VoiceAiAssistant({
                               key={`${tool.name}-${tIdx}`}
                               className="text-[11px] font-semibold text-emerald-900 flex items-start gap-1.5"
                             >
-                              <Wrench className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                              {msg.executedTools!.length > 1 ? (
+                                <span className="font-mono-tabular font-extrabold text-emerald-800 shrink-0">
+                                  {tIdx + 1}.
+                                </span>
+                              ) : (
+                                <Wrench className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                              )}
                               <span>
                                 <strong>{tool.label}</strong> · {tool.summary}
                               </span>
@@ -1615,7 +2501,7 @@ export function VoiceAiAssistant({
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Hidden native OS audio recorder / file picker fallback (works even when WebView/iframe blocks getUserMedia) */}
+          {/* Hidden native OS audio recorder / file picker fallback (routed through unified processUserIntent) */}
           <input
             ref={audioFileInputRef}
             type="file"
@@ -1628,12 +2514,18 @@ export function VoiceAiAssistant({
               if (file) {
                 setMicError(null);
                 setMicPermissionBlocked(false);
-                void sendAudioBlobToGemini(file, file.type || 'audio/mp4', 1000);
+                setIsIframeMicBlocked(false);
+                void processUserIntent({
+                  kind: 'audio',
+                  blob: file,
+                  mimeType: file.type || 'audio/mp4',
+                  label: file.name,
+                });
               }
             }}
           />
 
-          {/* Mic Permission / Recovery Banner */}
+          {/* Mic Permission / Iframe Recovery Banner */}
           {micError && (
             <div
               role="alert"
@@ -1644,22 +2536,19 @@ export function VoiceAiAssistant({
                 <span>{micError}</span>
               </div>
               <div className="flex flex-wrap items-center gap-2 pl-6">
-                <button
-                  type="button"
-                  onClick={() => void startListening()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-2.5 py-1.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100 cursor-pointer min-h-[34px]"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>
-                    {micPermissionBlocked
-                      ? isOr
-                        ? 'ମାଇକ୍ ଅନୁମତି ପୁଣି ଯାଞ୍ଚ କରନ୍ତୁ'
-                        : 'Retry Mic Permission'
-                      : isOr
-                        ? 'ପୁଣି କୁହନ୍ତୁ'
-                        : 'Retry Mic'}
-                  </span>
-                </button>
+                {(isIframeMicBlocked || micPermissionBlocked) && typeof window !== 'undefined' && (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-950 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 cursor-pointer min-h-[34px]"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>
+                      {isOr ? 'ନୂଆ ଟ୍ୟାବ୍‌ରେ ଖୋଲନ୍ତୁ (ମାଇକ୍ ପାଇଁ)' : 'Open in Full Tab for Mic'}
+                    </span>
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => audioFileInputRef.current?.click()}
@@ -1670,12 +2559,18 @@ export function VoiceAiAssistant({
                 </button>
                 <button
                   type="button"
-                  onClick={() => triggerPreloadedVoiceDemo()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-800 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-900 cursor-pointer min-h-[34px]"
+                  onClick={() => void startListening()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-2.5 py-1.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100 cursor-pointer min-h-[34px]"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <RefreshCw className="w-3.5 h-3.5" />
                   <span>
-                    {isOr ? 'ଓଡ଼ିଆ/ସମ୍ବଲପୁରୀ ଭଏସ୍ ଡେମୋ ଚଲାନ୍ତୁ' : 'Try Odia/Sambalpuri Voice Demo'}
+                    {micPermissionBlocked
+                      ? isOr
+                        ? 'ମାଇକ୍ ପୁଣି ଯାଞ୍ଚ କରନ୍ତୁ'
+                        : 'Retry Mic'
+                      : isOr
+                        ? 'ପୁଣି କୁହନ୍ତୁ'
+                        : 'Retry Mic'}
                   </span>
                 </button>
               </div>
@@ -1702,7 +2597,7 @@ export function VoiceAiAssistant({
                     : 'Stop recording and send'
                   : isOr
                     ? 'କଥା କୁହନ୍ତୁ'
-                    : 'Speak to Mitra'
+                    : 'Speak to Sahayak AI'
               }
               className={`app-tactile w-12 h-12 rounded-2xl inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-50 ${
                 avatarState === 'listening'
@@ -1732,6 +2627,18 @@ export function VoiceAiAssistant({
               className="flex-1 min-w-0 h-12 rounded-2xl border border-slate-300 bg-white px-3.5 text-sm text-slate-950 focus:outline-none focus:border-emerald-700"
             />
 
+            {liveMode && (
+              <button
+                type="button"
+                onClick={() => stopLiveSession()}
+                aria-label={isOr ? 'ଲାଇଭ୍ ବନ୍ଦ / ମ୍ୟୁଟ୍' : 'Stop and mute live voice'}
+                title={isOr ? 'ଲାଇଭ୍ ବନ୍ଦ / ମ୍ୟୁଟ୍' : 'Stop / Mute Live Voice'}
+                className="app-tactile w-12 h-12 rounded-2xl bg-rose-600 text-white hover:bg-rose-700 inline-flex items-center justify-center shrink-0 cursor-pointer shadow-md shadow-rose-900/20"
+              >
+                <MicOff className="w-5 h-5" />
+              </button>
+            )}
+
             <button
               type="submit"
               disabled={!inputText.trim() || avatarState === 'thinking'}
@@ -1745,26 +2652,41 @@ export function VoiceAiAssistant({
       )}
 
       {/* FLOATING VISUAL AVATAR LAUNCHER (Single Unified Voice Companion) */}
-      <div className="flex items-center gap-2">
-        {/* Direct 1-Tap Quick-Talk Mic Trigger */}
+      <div className="pointer-events-auto flex items-center gap-2">
+        {liveMode && (
+          <button
+            type="button"
+            onClick={() => stopLiveSession()}
+            aria-label={isOr ? 'ଲାଇଭ୍ ବନ୍ଦ / ମ୍ୟୁଟ୍' : 'Stop and mute live voice'}
+            title={isOr ? 'ଲାଇଭ୍ ବନ୍ଦ / ମ୍ୟୁଟ୍' : 'Stop / Mute'}
+            className="app-tactile inline-flex items-center justify-center gap-1.5 h-12 px-3 rounded-2xl border border-rose-800 bg-rose-600 text-white text-xs font-extrabold shadow-lg cursor-pointer hover:bg-rose-700"
+          >
+            <MicOff className="w-4 h-4" />
+            <span className="hidden sm:inline">{isOr ? 'ବନ୍ଦ' : 'Mute'}</span>
+          </button>
+        )}
+
+        {/* Direct 1-Tap Quick-Talk Live Mic Trigger */}
         <button
           type="button"
           onClick={handleToggleMic}
-          aria-pressed={avatarState === 'listening'}
+          aria-pressed={avatarState === 'listening' || liveMode}
           aria-label={
             avatarState === 'listening'
               ? isOr
                 ? 'ଭଏସ୍ ବନ୍ଦ କରି ପଠାନ୍ତୁ'
                 : 'Stop listening and send'
               : isOr
-                ? 'ସିଧା କଥା କୁହନ୍ତୁ (Alt+V)'
-                : 'Quick voice talk (Alt+V)'
+                ? 'ସିଧା ଲାଇଭ୍ କଥା ଆରମ୍ଭ କରନ୍ତୁ (Alt+V)'
+                : 'Start hands-free live voice (Alt+V)'
           }
-          title={isOr ? 'ସିଧା କଥା କୁହନ୍ତୁ (Alt+V)' : 'Speak to Mitra AI (Alt+V)'}
+          title={isOr ? 'ଲାଇଭ୍ କଥା କୁହନ୍ତୁ (Alt+V)' : 'Hands-free Live Voice (Alt+V)'}
           className={`app-tactile inline-flex items-center justify-center w-12 h-12 rounded-2xl border shadow-lg cursor-pointer ${
             avatarState === 'listening'
               ? 'bg-rose-600 text-white border-rose-800 ring-2 ring-rose-300'
-              : 'bg-white text-emerald-900 border-slate-200 hover:border-emerald-600 hover:bg-emerald-50'
+              : liveMode
+                ? 'bg-emerald-700 text-white border-emerald-900 ring-2 ring-emerald-300'
+                : 'bg-white text-emerald-900 border-slate-200 hover:border-emerald-600 hover:bg-emerald-50'
           }`}
         >
           {avatarState === 'listening' ? (
@@ -1781,10 +2703,21 @@ export function VoiceAiAssistant({
           aria-expanded={isOpen}
           className="app-tactile inline-flex items-center gap-2.5 rounded-2xl bg-slate-950 text-white pl-1.5 pr-3.5 sm:pr-4 py-1.5 border border-slate-800 shadow-xl hover:bg-slate-900 cursor-pointer min-h-[56px]"
         >
-          <AssistantAvatar state={avatarState} amplitude={amplitude} size="fab" />
+          <AssistantAvatar
+            state={avatarState}
+            gender={voiceGender}
+            amplitude={amplitude}
+            size="fab"
+          />
           <div className="hidden sm:block text-left pr-0.5">
             <p className="text-xs font-extrabold leading-tight whitespace-nowrap">
-              {isOr ? 'ମିତ୍ର AI' : 'Mitra AI'}
+              {voiceGender === 'male'
+                ? isOr
+                  ? 'ସହାୟକ AI'
+                  : 'Sahayak AI'
+                : isOr
+                  ? 'ସହାୟକ AI'
+                  : 'Sahayak AI'}
             </p>
             <p className="text-[10px] font-medium text-emerald-300 leading-tight whitespace-nowrap">
               {avatarState === 'speaking'

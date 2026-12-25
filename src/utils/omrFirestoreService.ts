@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -15,7 +16,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   OmrBatchRecord,
   OmrBreakdownRow,
@@ -29,9 +30,12 @@ import type {
 import { clampRollDigits, formatRollDigits } from './omrRosterStore';
 import {
   clampExamQuestionCount,
+  clampMarksPerQuestion,
+  clampNegativeMarks,
   normalizeExamDate,
   normalizeSetCode,
   sanitizeAnswerKeys,
+  sanitizeEnabledSetCodes,
 } from './omrExamStore';
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -80,6 +84,25 @@ function sanitizeBreakdown(breakdown: OmrBreakdownRow[]): Array<Record<string, u
   });
 }
 
+const ensuredTeacherIds = new Set<string>();
+
+function isOfflineError(error: unknown): boolean {
+  if (!error) return false;
+  const code =
+    typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code).toLowerCase()
+      : '';
+  if (code === 'unavailable') return true;
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return msg.includes('offline') || msg.includes('unavailable');
+}
+
+function getErrorCode(error: unknown): string {
+  return error && typeof error === 'object' && 'code' in error
+    ? String((error as { code?: unknown }).code)
+    : '';
+}
+
 /**
  * Ensures the signed-in teacher's root profile document `/teachers/{uid}` exists.
  * Required by Firestore security rules Master Gate before creating classes or OMR results.
@@ -121,13 +144,23 @@ export async function ensureTeacherProfile(user: User): Promise<void> {
         await updateDoc(ref, patch);
       }
     }
+    ensuredTeacherIds.add(uid);
   } catch (error) {
     // When completely offline on an already-cached returning session, ignore offline fetch errors
-    if (error instanceof Error && error.message.toLowerCase().includes('offline')) {
+    if (isOfflineError(error)) {
       return;
     }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+async function ensureTeacherDocReady(teacherId: string): Promise<void> {
+  if (ensuredTeacherIds.has(teacherId)) return;
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== teacherId || !currentUser.emailVerified) {
+    return;
+  }
+  await ensureTeacherProfile(currentUser);
 }
 
 /**
@@ -465,17 +498,34 @@ export function subscribeTeacherExams(
                   typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= questionCount
               )
             : [];
+          const subject = d.subject ? truncateStr(d.subject, 80) : undefined;
+          const section = d.section ? truncateStr(d.section, 40) : undefined;
+          const enabledSetCodes = sanitizeEnabledSetCodes(d.enabledSetCodes, d.useSetCodes === true);
+          const useSetCodes = enabledSetCodes.length > 0;
           return {
             id: docSnap.id,
             name: truncateStr(d.name, 120) || 'Untitled Exam',
+            ...(subject ? { subject } : {}),
+            ...(section ? { section } : {}),
             examDate: normalizeExamDate(d.examDate),
             classSectionId: truncateStr(d.classSectionId, 128),
             classSectionLabel: truncateStr(d.classSectionLabel, 80),
             questionCount,
+            marksPerQuestion: clampMarksPerQuestion(d.marksPerQuestion),
+            negativeMarks: clampNegativeMarks(d.negativeMarks),
             rollDigits: clampRollDigits(d.rollDigits),
-            activeSetCode: normalizeSetCode(d.activeSetCode, 'A'),
+            useSetCodes,
+            enabledSetCodes,
+            activeSetCode: normalizeSetCode(d.activeSetCode, enabledSetCodes[0] || 'A'),
             answerKeys: sanitizeAnswerKeys(d.answerKeys),
             examGraceQuestions: rawGrace.slice(0, 100),
+            ...(Array.isArray(d.savedKeySets)
+              ? { savedKeySets: sanitizeEnabledSetCodes(d.savedKeySets, false) }
+              : {}),
+            ...(typeof d.isLocked === 'boolean' ? { isLocked: d.isLocked } : {}),
+            ...(typeof d.savedAt === 'string' && d.savedAt.length >= 10
+              ? { savedAt: truncateStr(d.savedAt, 40) }
+              : {}),
             createdAt: timestampToIso(d.createdAt),
             updatedAt: timestampToIso(d.updatedAt),
           };
@@ -494,6 +544,16 @@ export function subscribeTeacherExams(
   );
 }
 
+function sanitizeFirestoreAnswerKeys(raw: unknown): Record<OmrSetCode, string> {
+  const sanitized = sanitizeAnswerKeys(raw);
+  return {
+    A: sanitized.A.slice(0, 1200),
+    B: sanitized.B.slice(0, 1200),
+    C: sanitized.C.slice(0, 1200),
+    D: sanitized.D.slice(0, 1200),
+  };
+}
+
 /**
  * Creates or overwrites an OMR Exam document under `/teachers/{teacherId}/exams/{examId}`.
  */
@@ -505,7 +565,7 @@ export async function saveOmrExamToFirestore(
   const path = `teachers/${teacherId}/exams/${examId}`;
   const ref = doc(db, 'teachers', teacherId, 'exams', examId);
 
-  const questionCount = clampExamQuestionCount(exam.questionCount);
+  const questionCount = Math.max(1, Math.min(100, clampExamQuestionCount(exam.questionCount)));
   const cleanGrace = (exam.examGraceQuestions || [])
     .filter((n) => Number.isInteger(n) && n >= 1 && n <= questionCount)
     .slice(0, 100);
@@ -513,28 +573,42 @@ export async function saveOmrExamToFirestore(
   const payload: Record<string, unknown> = {
     teacherId,
     name: truncateStr(exam.name, 120) || 'Untitled Exam',
+    subject: truncateStr(exam.subject, 80),
+    section: truncateStr(exam.section, 40),
     examDate: normalizeExamDate(exam.examDate),
     classSectionId: exam.classSectionId ? sanitizeDocId(exam.classSectionId, 'cls') : '',
     classSectionLabel: truncateStr(exam.classSectionLabel, 80),
     questionCount,
+    marksPerQuestion: clampMarksPerQuestion(exam.marksPerQuestion),
+    negativeMarks: clampNegativeMarks(exam.negativeMarks),
     rollDigits: clampRollDigits(exam.rollDigits),
+    useSetCodes: sanitizeEnabledSetCodes(exam.enabledSetCodes, exam.useSetCodes === true).length > 0,
+    enabledSetCodes: sanitizeEnabledSetCodes(exam.enabledSetCodes, exam.useSetCodes === true),
     activeSetCode: normalizeSetCode(exam.activeSetCode, 'A'),
-    answerKeys: sanitizeAnswerKeys(exam.answerKeys),
+    answerKeys: sanitizeFirestoreAnswerKeys(exam.answerKeys),
     examGraceQuestions: cleanGrace,
+    savedKeySets: sanitizeEnabledSetCodes(exam.savedKeySets, false),
+    isLocked: Boolean(exam.isLocked),
+    ...(exam.savedAt ? { savedAt: truncateStr(exam.savedAt, 40) } : {}),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
   try {
+    await ensureTeacherDocReady(teacherId);
     await setDoc(ref, payload);
   } catch (error) {
+    if (getErrorCode(error) === 'permission-denied') {
+      ensuredTeacherIds.delete(teacherId);
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
 /**
  * Updates an existing OMR Exam (metadata, per-set Master Answer Keys, or grace questions).
- * Automatically falls back to creating the document if it does not exist yet in Firestore.
+ * Automatically creates the document via `setDoc` when it does not exist yet in Firestore
+ * (avoiding Firestore rule `permission-denied` when `updateDoc` runs against a missing doc).
  */
 export async function updateOmrExamInFirestore(
   teacherId: string,
@@ -544,32 +618,77 @@ export async function updateOmrExamInFirestore(
   const path = `teachers/${teacherId}/exams/${examId}`;
   const ref = doc(db, 'teachers', teacherId, 'exams', examId);
 
-  const questionCount = clampExamQuestionCount(exam.questionCount);
+  const questionCount = Math.max(1, Math.min(100, clampExamQuestionCount(exam.questionCount)));
   const cleanGrace = (exam.examGraceQuestions || [])
     .filter((n) => Number.isInteger(n) && n >= 1 && n <= questionCount)
     .slice(0, 100);
 
   const patch: Record<string, unknown> = {
     name: truncateStr(exam.name, 120) || 'Untitled Exam',
+    subject: truncateStr(exam.subject, 80),
+    section: truncateStr(exam.section, 40),
     examDate: normalizeExamDate(exam.examDate),
     classSectionId: exam.classSectionId ? sanitizeDocId(exam.classSectionId, 'cls') : '',
     classSectionLabel: truncateStr(exam.classSectionLabel, 80),
     questionCount,
+    marksPerQuestion: clampMarksPerQuestion(exam.marksPerQuestion),
+    negativeMarks: clampNegativeMarks(exam.negativeMarks),
     rollDigits: clampRollDigits(exam.rollDigits),
+    useSetCodes: sanitizeEnabledSetCodes(exam.enabledSetCodes, exam.useSetCodes === true).length > 0,
+    enabledSetCodes: sanitizeEnabledSetCodes(exam.enabledSetCodes, exam.useSetCodes === true),
     activeSetCode: normalizeSetCode(exam.activeSetCode, 'A'),
-    answerKeys: sanitizeAnswerKeys(exam.answerKeys),
+    answerKeys: sanitizeFirestoreAnswerKeys(exam.answerKeys),
     examGraceQuestions: cleanGrace,
+    savedKeySets: sanitizeEnabledSetCodes(exam.savedKeySets, false),
+    isLocked: Boolean(exam.isLocked),
+    ...(exam.savedAt ? { savedAt: truncateStr(exam.savedAt, 40) } : {}),
     updatedAt: serverTimestamp(),
   };
 
   try {
+    await ensureTeacherDocReady(teacherId);
+
+    // Check document existence first: security rules read resource.data on `update`,
+    // so calling updateDoc() on a missing document returns `permission-denied` instead of `not-found`.
+    let docExists = true;
+    try {
+      const snap = await getDoc(ref);
+      docExists = snap.exists();
+    } catch (readErr) {
+      if (isOfflineError(readErr)) {
+        // Offline with no cached copy yet: create/upsert safely via setDoc
+        docExists = false;
+      } else {
+        throw readErr;
+      }
+    }
+
+    if (!docExists) {
+      await saveOmrExamToFirestore(teacherId, exam);
+      return;
+    }
+
     await updateDoc(ref, patch);
   } catch (error) {
-    const code =
-      error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code) : '';
+    const code = getErrorCode(error);
     if (code === 'not-found') {
       await saveOmrExamToFirestore(teacherId, exam);
       return;
+    }
+    if (code === 'permission-denied') {
+      // Handle stale local cache where the exam doc no longer exists on the server,
+      // or where the teacher root profile doc was missing on the server.
+      ensuredTeacherIds.delete(teacherId);
+      try {
+        await ensureTeacherDocReady(teacherId);
+        const serverSnap = await getDocFromServer(ref);
+        if (!serverSnap.exists()) {
+          await saveOmrExamToFirestore(teacherId, exam);
+          return;
+        }
+      } catch {
+        // Fall through to report the original update permission error
+      }
     }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -647,6 +766,11 @@ export function subscribeTeacherOmrResults(
             scanDurationMs: typeof d.scanDurationMs === 'number' ? d.scanDurationMs : 0,
             result: {
               totalQuestions: Number(d.totalQuestions) || rawBreakdown.length || 20,
+              attemptedCount: Math.max(
+                0,
+                (Number(d.totalQuestions) || rawBreakdown.length || 20) -
+                  (Number(d.unattemptedCount) || 0)
+              ),
               correctCount: Number(d.correctCount) || 0,
               incorrectCount: Number(d.incorrectCount) || 0,
               unattemptedCount: Number(d.unattemptedCount) || 0,

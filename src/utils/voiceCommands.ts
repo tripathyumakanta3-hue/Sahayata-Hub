@@ -64,6 +64,65 @@ export function subscribeVoiceAction(
   return () => window.removeEventListener(VOICE_ACTION_EVENT, handler);
 }
 
+const SUBTAB_NAV_EVENT = 'sahayata-hub:navigate-subtab';
+const SUBTAB_STORAGE_PREFIX = 'sahayata_pending_subtab_';
+
+export interface SubTabNavDetail {
+  moduleId: string;
+  subTab: string;
+}
+
+export function dispatchSubTabNavigation(moduleId: string, subTab: string): void {
+  if (typeof window === 'undefined' || !moduleId || !subTab) return;
+  try {
+    sessionStorage.setItem(`${SUBTAB_STORAGE_PREFIX}${moduleId}`, subTab);
+  } catch {
+    // ignore storage errors
+  }
+  window.dispatchEvent(
+    new CustomEvent<SubTabNavDetail>(SUBTAB_NAV_EVENT, {
+      detail: { moduleId, subTab },
+    })
+  );
+}
+
+export function subscribeSubTabNavigation(
+  moduleId: string,
+  onSubTab: (subTab: string) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const storageKey = `${SUBTAB_STORAGE_PREFIX}${moduleId}`;
+
+  const consumePending = () => {
+    try {
+      const pending = sessionStorage.getItem(storageKey);
+      if (pending) {
+        sessionStorage.removeItem(storageKey);
+        onSubTab(pending);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  consumePending();
+
+  const handler = (event: Event) => {
+    const detail = (event as CustomEvent<SubTabNavDetail>).detail;
+    if (detail && detail.moduleId === moduleId && detail.subTab) {
+      try {
+        sessionStorage.removeItem(storageKey);
+      } catch {
+        // ignore
+      }
+      onSubTab(detail.subTab);
+    }
+  };
+
+  window.addEventListener(SUBTAB_NAV_EVENT, handler);
+  return () => window.removeEventListener(SUBTAB_NAV_EVENT, handler);
+}
+
 export interface WebSpeechRecognitionResult {
   isFinal: boolean;
   length: number;
@@ -125,10 +184,6 @@ function hasAnyPhrase(text: string, phrases: string[]): boolean {
   return false;
 }
 
-/**
- * Parses a spoken English or Odia transcript into a structured global navigation or action command.
- * Ordered so specific multi-word actions take precedence over broader single-word keywords.
- */
 export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | null {
   const text = normalizeTranscript(rawTranscript);
   if (!text) return null;
@@ -153,67 +208,7 @@ export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | n
     };
   }
 
-  // 2. Camera actions
-  if (
-    hasAnyPhrase(text, [
-      'close camera',
-      'stop camera',
-      'cancel camera',
-      'turn off camera',
-      'exit camera',
-      'କ୍ୟାମେରା ବନ୍ଦ',
-    ])
-  ) {
-    return {
-      kind: 'action',
-      action: 'close_camera',
-      labelEn: 'Close Camera',
-      labelOr: 'କ୍ୟାମେରା ବନ୍ଦ କରନ୍ତୁ',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'capture photo',
-      'take photo',
-      'take picture',
-      'click photo',
-      'capture image',
-      'snap photo',
-      'capture',
-      'ଫଟୋ ଉଠା',
-      'ଫଟୋ ନିଅ',
-    ])
-  ) {
-    return {
-      kind: 'action',
-      action: 'capture_photo',
-      labelEn: 'Capture Photo',
-      labelOr: 'ଫଟୋ ଉଠାନ୍ତୁ',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'start camera',
-      'open camera',
-      'launch camera',
-      'turn on camera',
-      'camera on',
-      'camera',
-      'କ୍ୟାମେରା ଖୋଲ',
-      'କ୍ୟାମେରା',
-    ])
-  ) {
-    return {
-      kind: 'action',
-      action: 'start_camera',
-      labelEn: 'Start Camera',
-      labelOr: 'କ୍ୟାମେରା ଖୋଲନ୍ତୁ',
-    };
-  }
-
-  // 3. Read Aloud / Stop Audio actions
+  // 2. Read Aloud / Stop Audio actions
   if (
     hasAnyPhrase(text, [
       'stop reading',
@@ -262,7 +257,7 @@ export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | n
     };
   }
 
-  // 4. Language switching
+  // 3. Language switching
   if (
     hasAnyPhrase(text, [
       'switch to odia',
@@ -298,383 +293,76 @@ export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | n
     };
   }
 
-  // 5. Module Navigation
+  // 4. Scoped Module Navigation (Teachers Hub, Students Hub, Settings, Home)
   if (
     hasAnyPhrase(text, [
-      'krishi',
-      'krushi',
-      'kisan',
-      'farmer',
-      'farming',
-      'crop',
-      'paddy',
-      'rice',
-      'soil',
-      'fertilizer',
-      'agriculture',
-      'କୃଷି',
-      'କୃଷି ମିତ୍ର',
-      'ଚାଷୀ',
-      'ଧାନ',
-      'ମାଟି',
-    ])
-  ) {
-    return {
-      kind: 'navigate',
-      module: 'krishi',
-      labelEn: 'Opening Krishi Mitra',
-      labelOr: 'କୃଷି ମିତ୍ର ଖୋଲୁଛି',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'learner',
-      'learning',
-      'learn',
-      'student',
-      'study',
-      'school',
       'teacher',
-      'quiz',
+      'teachers hub',
+      'panchapadi',
+      'panchpadi',
+      'knowledge',
+      'pdf',
       'omr',
-      'timetable',
-      'planner',
-      'question paper',
-      'homework',
-      'ଶିକ୍ଷାର୍ଥୀ',
-      'ପାଠପଢ଼ା',
-      'ବିଦ୍ୟାଳୟ',
-      'ଛାତ୍ର',
-    ])
-  ) {
-    return {
-      kind: 'navigate',
-      module: 'learner',
-      labelEn: 'Opening Learner Hub',
-      labelOr: 'ଶିକ୍ଷାର୍ଥୀ କେନ୍ଦ୍ର ଖୋଲୁଛି',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'vision',
-      'smart vision',
-      'blind',
-      'elderly',
-      'medicine',
-      'expiry',
-      'currency',
-      'scene',
-      'ଦିବ୍ୟ ଦୃଷ୍ଟି',
-      'ଦୃଷ୍ଟି',
-      'ଔଷଧ',
-    ])
-  ) {
-    return {
-      kind: 'navigate',
-      module: 'vision',
-      labelEn: 'Opening Smart Vision',
-      labelOr: 'ଦିବ୍ୟ ଦୃଷ୍ଟି ଖୋଲୁଛି',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'weather',
-      'forecast',
-      'rain',
-      'storm',
-      'cyclone',
-      'disaster',
-      'temperature',
-      'ପାଣିପାଗ',
-      'ବର୍ଷା',
-      'ବାତ୍ୟା',
-    ])
-  ) {
-    return {
-      kind: 'navigate',
-      module: 'weather',
-      labelEn: 'Opening Weather Alert',
-      labelOr: 'ପାଣିପାଗ ସତର୍କତା ଖୋଲୁଛି',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'sign bridge',
-      'sign language',
-      'sign',
-      'gesture',
-      'deaf',
-      'hand sign',
-      'ସଙ୍କେତ',
-      'ସଙ୍କେତ ସେତୁ',
-      'ହାତ ଠାର',
-    ])
-  ) {
-    return {
-      kind: 'navigate',
-      module: 'sign',
-      labelEn: 'Opening Sign Bridge',
-      labelOr: 'ସଙ୍କେତ ସେତୁ ଖୋଲୁଛି',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'rojgar',
-      'rozgar',
-      'rojgar seba',
-      'plumber',
-      'electrician',
-      'carpenter',
-      'mason',
-      'daily wage',
-      'labor',
-      'labour',
-      'worker',
-      'ରୋଜଗାର',
-      'ରୋଜଗାର ସେବା',
-      'ଶ୍ରମିକ',
-      'ପ୍ଲମ୍ବର',
-      'ଇଲେକ୍ଟ୍ରିସିଆନ୍',
-    ])
-  ) {
-    return {
-      kind: 'navigate',
-      module: 'rojgar',
-      labelEn: 'Opening Rojgar Seba in HELPDESK',
-      labelOr: 'ହେଲ୍ପଡେସ୍କରେ ରୋଜଗାର ସେବା ଖୋଲୁଛି',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'finance',
-      'expense',
-      'expenses',
-      'budget',
-      'money',
-      'income',
-      'savings',
-      'kharcha',
-      'wallet',
-      'calculator',
-      'calculate',
-      'construction',
-      'bricks',
-      'cement',
-      'income tax',
-      'tax',
-      'bmi',
-      'mid day meal',
       'mdm',
-      'ration',
-      'converter',
-      'ଅର୍ଥ',
-      'ଖର୍ଚ୍ଚ',
-      'ସଞ୍ଚୟ',
-      'କାଲକୁଲେଟର',
-      'ହିସାବ',
-      'ଆୟକର',
+      'mid day meal',
+      'timetable',
+      'smart bell',
+      'question paper',
+      'attendance',
+      'subjective',
+      'report card',
+      'ଶିକ୍ଷକ',
+      'ପଞ୍ଚପଦୀ',
       'ମଧ୍ୟାହ୍ନ ଭୋଜନ',
+      'ଉପସ୍ଥାନ',
     ])
   ) {
     return {
       kind: 'navigate',
-      module: 'calculator',
-      labelEn: 'Opening Finance & Calculators',
-      labelOr: 'ଅର୍ଥ ଓ କାଲକୁଲେଟର୍ ଖୋଲୁଛି',
+      module: 'teachers',
+      labelEn: 'Opening Teachers Hub',
+      labelOr: 'ଶିକ୍ଷକ କେନ୍ଦ୍ର ଖୋଲୁଛି',
     };
   }
 
   if (
     hasAnyPhrase(text, [
-      'swasthya',
-      'swastha',
-      'health',
-      'medication',
-      'pill',
-      'pills',
-      'dosage',
-      'water intake',
-      'hydration',
-      'step counter',
-      'steps',
-      'pedometer',
-      'emergency',
-      'ambulance',
-      'medical id',
-      'doctor',
-      'ସ୍ୱାସ୍ଥ୍ୟ',
-      'ଆମ୍ବୁଲାନ୍ସ',
-      'ଜରୁରୀକାଳୀନ',
-      'ପାଣି',
+      'school setup',
+      'setup',
+      'master roster',
+      'roster',
+      'udise',
+      'add student',
+      'add class',
+      'classes',
+      'ସେଟଅପ୍',
+      'ରୋଷ୍ଟର୍',
     ])
   ) {
     return {
       kind: 'navigate',
-      module: 'swasthya',
-      labelEn: 'Opening Swasthya Health Care',
-      labelOr: 'ସ୍ୱାସ୍ଥ୍ୟ ସେବା ଖୋଲୁଛି',
+      module: 'setup',
+      labelEn: 'Opening School Setup',
+      labelOr: 'ବିଦ୍ୟାଳୟ ସେଟଅପ୍ ଖୋଲୁଛି',
     };
   }
 
   if (
     hasAnyPhrase(text, [
-      'routine',
-      'smart routine',
-      'daily routine',
-      'diary',
-      'daily diary',
-      'journal',
-      'alarm',
-      'wake up',
-      'briefing',
-      'morning briefing',
-      'agenda',
-      'bedtime',
-      'sleep',
-      'bhajan',
-      'story',
-      'stories',
-      'ରୁଟିନ୍',
-      'ଡାଏରୀ',
-      'ଆଲାର୍ମ',
-      'ଭଜନ',
-      'କାହାଣୀ',
-      'ଶୋଇବା',
+      'settings',
+      'profile',
+      'pin',
+      'pin lock',
+      'preferences',
+      'ସେଟିଂସ୍',
+      'ପ୍ରୋଫାଇଲ୍',
     ])
   ) {
     return {
       kind: 'navigate',
-      module: 'routine',
-      labelEn: 'Opening Smart Routine & Daily Planner',
-      labelOr: 'ସ୍ମାର୍ଟ ରୁଟିନ୍ ଓ ଦୈନିକ ଯୋଜନା ଖୋଲୁଛି',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'kaushal',
-      'kaushal hub',
-      'skill course',
-      'skill courses',
-      'vocational',
-      'pmkvy',
-      'certification',
-      'କୌଶଳ',
-      'କୌଶଳ ହବ୍',
-      'ପ୍ରଶିକ୍ଷଣ',
-    ])
-  ) {
-    return {
-      kind: 'navigate',
-      module: 'kaushal',
-      labelEn: 'Opening Kaushal Hub in HELPDESK',
-      labelOr: 'ହେଲ୍ପଡେସ୍କରେ କୌଶଳ ହବ୍ ଖୋଲୁଛି',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'scheme',
-      'schemes',
-      'government scheme',
-      'welfare',
-      'yojana',
-      'subhadra',
-      'pension',
-      'scholarship',
-      'pm kisan',
-      'ayushman',
-      'ଯୋଜନା',
-      'ସରକାରୀ ଯୋଜନା',
-      'ସୁଭଦ୍ରା',
-      'ଭତ୍ତା',
-      'ଛାତ୍ରବୃତ୍ତି',
-    ])
-  ) {
-    return {
-      kind: 'navigate',
-      module: 'schemes',
-      labelEn: 'Opening Scheme Helpdesk in HELPDESK',
-      labelOr: 'ହେଲ୍ପଡେସ୍କରେ ଯୋଜନା ହେଲ୍ପଡେସ୍କ ଖୋଲୁଛି',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'helpdesk',
-      'help desk',
-      'citizen helpdesk',
-      'citizen services',
-      'ହେଲ୍ପଡେସ୍କ',
-      'ନାଗରିକ ସେବା',
-    ])
-  ) {
-    return {
-      kind: 'navigate',
-      module: 'helpdesk',
-      labelEn: 'Opening HELPDESK',
-      labelOr: 'ହେଲ୍ପଡେସ୍କ ଖୋଲୁଛି',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'career',
-      'opportunity',
-      'vacancy',
-      'vacancies',
-      'govt job',
-      'government job',
-      'private job',
-      'jobs',
-      'recruitment',
-      'ossc',
-      'opsc',
-      'osssc',
-      'ଚାକିରି',
-      'କ୍ୟାରିଅର',
-      'ନିଯୁକ୍ତି',
-      'ସୁଯୋଗ',
-    ])
-  ) {
-    return {
-      kind: 'navigate',
-      module: 'career',
-      labelEn: 'Opening Career & Opportunity',
-      labelOr: 'କ୍ୟାରିଅର ଓ ସୁଯୋଗ ଖୋଲୁଛି',
-    };
-  }
-
-  if (
-    hasAnyPhrase(text, [
-      'civic',
-      'civic issue',
-      'grievance',
-      'complaint',
-      'pothole',
-      'sanitation',
-      'garbage',
-      'streetlight',
-      'street light',
-      'municipal',
-      'panchayat',
-      'ନାଗରିକ',
-      'ଅଭିଯୋଗ',
-      'ପରିମଳ',
-      'ଷ୍ଟ୍ରିଟଲାଇଟ',
-    ])
-  ) {
-    return {
-      kind: 'navigate',
-      module: 'civic',
-      labelEn: 'Opening Civic Issues Reporter',
-      labelOr: 'ନାଗରିକ ସମସ୍ୟା ରିପୋର୍ଟର ଖୋଲୁଛି',
+      module: 'settings',
+      labelEn: 'Opening Settings & Profile',
+      labelOr: 'ସେଟିଂସ୍ ଓ ପ୍ରୋଫାଇଲ୍ ଖୋଲୁଛି',
     };
   }
 
@@ -684,7 +372,6 @@ export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | n
       'dashboard',
       'main menu',
       'go back',
-      'all services',
       'ମୁଖ୍ୟ ପୃଷ୍ଠା',
       'ହୋମ୍',
     ])
@@ -692,7 +379,7 @@ export function parseVoiceCommand(rawTranscript: string): ParsedVoiceCommand | n
     return {
       kind: 'navigate',
       module: 'home',
-      labelEn: 'Opening Home Dashboard',
+      labelEn: 'Opening Home',
       labelOr: 'ମୁଖ୍ୟ ପୃଷ୍ଠା ଖୋଲୁଛି',
     };
   }
@@ -710,116 +397,25 @@ export interface VoiceCommandExample {
 
 export const VOICE_COMMAND_EXAMPLES: VoiceCommandExample[] = [
   {
-    phraseEn: '"HELPDESK"',
-    phraseOr: '"ହେଲ୍ପଡେସ୍କ" / "HELPDESK"',
-    descEn: 'Open unified HELPDESK',
-    descOr: 'ସମନ୍ୱିତ ହେଲ୍ପଡେସ୍କ ଖୋଲନ୍ତୁ',
-    sampleCommand: 'helpdesk',
+    phraseEn: '"School Setup" / "Roster"',
+    phraseOr: '"ବିଦ୍ୟାଳୟ ସେଟଅପ୍" / "ରୋଷ୍ଟର୍"',
+    descEn: 'Open School Setup & Class Rosters',
+    descOr: 'ବିଦ୍ୟାଳୟ ସେଟଅପ୍ ଖୋଲନ୍ତୁ',
+    sampleCommand: 'school setup',
   },
   {
-    phraseEn: '"Kaushal" / "Skills"',
-    phraseOr: '"କୌଶଳ" / "Kaushal"',
-    descEn: 'Open Kaushal Hub in HELPDESK',
-    descOr: 'ହେଲ୍ପଡେସ୍କରେ କୌଶଳ ହବ୍ ଖୋଲନ୍ତୁ',
-    sampleCommand: 'kaushal',
+    phraseEn: '"Teachers Hub" / "OMR" / "MDM"',
+    phraseOr: '"ଶିକ୍ଷକ କେନ୍ଦ୍ର" / "ପଞ୍ଚପଦୀ"',
+    descEn: 'Open Teacher Tools & Knowledge Vault',
+    descOr: 'ଶିକ୍ଷକ କେନ୍ଦ୍ର ଖୋଲନ୍ତୁ',
+    sampleCommand: 'teachers hub',
   },
   {
-    phraseEn: '"Civic" / "Grievance"',
-    phraseOr: '"ନାଗରିକ" / "ଅଭିଯୋଗ"',
-    descEn: 'Open Civic Report in HELPDESK',
-    descOr: 'ହେଲ୍ପଡେସ୍କରେ ନାଗରିକ ରିପୋର୍ଟ ଖୋଲନ୍ତୁ',
-    sampleCommand: 'civic',
-  },
-  {
-    phraseEn: '"Career" / "Jobs"',
-    phraseOr: '"ଚାକିରି" / "Career"',
-    descEn: 'Open Career & Job in HELPDESK',
-    descOr: 'ହେଲ୍ପଡେସ୍କରେ କ୍ୟାରିଅର ଓ ଚାକିରି ଖୋଲନ୍ତୁ',
-    sampleCommand: 'career',
-  },
-  {
-    phraseEn: '"Schemes" / "Yojana"',
-    phraseOr: '"ଯୋଜନା" / "Schemes"',
-    descEn: 'Open Scheme Helpdesk in HELPDESK',
-    descOr: 'ହେଲ୍ପଡେସ୍କରେ ସରକାରୀ ଯୋଜନା ଖୋଲନ୍ତୁ',
-    sampleCommand: 'schemes',
-  },
-  {
-    phraseEn: '"Krishi"',
-    phraseOr: '"କୃଷି" / "Krishi"',
-    descEn: 'Open Krishi Mitra',
-    descOr: 'କୃଷି ମିତ୍ର ଖୋଲନ୍ତୁ',
-    sampleCommand: 'krishi',
-  },
-  {
-    phraseEn: '"Learner"',
-    phraseOr: '"ଶିକ୍ଷାର୍ଥୀ" / "Learner"',
-    descEn: 'Open Learner Hub',
-    descOr: 'ଶିକ୍ଷାର୍ଥୀ କେନ୍ଦ୍ର ଖୋଲନ୍ତୁ',
-    sampleCommand: 'learner',
-  },
-  {
-    phraseEn: '"Vision"',
-    phraseOr: '"ଦୃଷ୍ଟି" / "Vision"',
-    descEn: 'Open Smart Vision',
-    descOr: 'ଦିବ୍ୟ ଦୃଷ୍ଟି ଖୋଲନ୍ତୁ',
-    sampleCommand: 'vision',
-  },
-  {
-    phraseEn: '"Weather"',
-    phraseOr: '"ପାଣିପାଗ" / "Weather"',
-    descEn: 'Open Weather Alert',
-    descOr: 'ପାଣିପାଗ ସତର୍କତା ଖୋଲନ୍ତୁ',
-    sampleCommand: 'weather',
-  },
-  {
-    phraseEn: '"Sign"',
-    phraseOr: '"ସଙ୍କେତ" / "Sign"',
-    descEn: 'Open Sign Bridge',
-    descOr: 'ସଙ୍କେତ ସେତୁ ଖୋଲନ୍ତୁ',
-    sampleCommand: 'sign',
-  },
-  {
-    phraseEn: '"Rojgar"',
-    phraseOr: '"ରୋଜଗାର" / "Rojgar"',
-    descEn: 'Open Rojgar & Machinery Bazar',
-    descOr: 'ରୋଜଗାର ବଜାର ଖୋଲନ୍ତୁ',
-    sampleCommand: 'rojgar',
-  },
-  {
-    phraseEn: '"Finance" / "Calculator" / "MDM"',
-    phraseOr: '"ଖର୍ଚ୍ଚ" / "କାଲକୁଲେଟର" / "Finance"',
-    descEn: 'Open Finance & Calculators',
-    descOr: 'ଅର୍ଥ ଓ କାଲକୁଲେଟର୍ ଖୋଲନ୍ତୁ',
-    sampleCommand: 'finance',
-  },
-  {
-    phraseEn: '"Swasthya" / "Emergency"',
-    phraseOr: '"ସ୍ୱାସ୍ଥ୍ୟ" / "Swasthya"',
-    descEn: 'Open Swasthya Health & Emergency',
-    descOr: 'ସ୍ୱାସ୍ଥ୍ୟ ଓ ଜରୁରୀକାଳୀନ ସେବା ଖୋଲନ୍ତୁ',
-    sampleCommand: 'swasthya',
-  },
-  {
-    phraseEn: '"Routine" / "Alarm" / "Bhajan"',
-    phraseOr: '"ରୁଟିନ୍" / "ଭଜନ" / "Alarm"',
-    descEn: 'Open Smart Routine & Daily Planner',
-    descOr: 'ସ୍ମାର୍ଟ ରୁଟିନ୍ ଓ ଦୈନିକ ଯୋଜନା ଖୋଲନ୍ତୁ',
-    sampleCommand: 'routine',
-  },
-  {
-    phraseEn: '"Start Camera"',
-    phraseOr: '"କ୍ୟାମେରା ଖୋଲ" / "Start Camera"',
-    descEn: 'Launch active camera scanner',
-    descOr: 'କ୍ୟାମେରା ସ୍କାନର୍ ଚାଲୁ କରନ୍ତୁ',
-    sampleCommand: 'start camera',
-  },
-  {
-    phraseEn: '"Capture Photo"',
-    phraseOr: '"ଫଟୋ ଉଠା" / "Capture Photo"',
-    descEn: 'Snap photo when camera is open',
-    descOr: 'କ୍ୟାମେରା ଖୋଲା ଥିଲେ ଫଟୋ ଉଠାନ୍ତୁ',
-    sampleCommand: 'capture photo',
+    phraseEn: '"Settings" / "Profile"',
+    phraseOr: '"ସେଟିଂସ୍" / "ପ୍ରୋଫାଇଲ୍"',
+    descEn: 'Open Profile, PIN & Language Settings',
+    descOr: 'ସେଟିଂସ୍ ଓ PIN ପରିଚାଳନା ଖୋଲନ୍ତୁ',
+    sampleCommand: 'settings',
   },
   {
     phraseEn: '"Read Aloud"',
@@ -829,16 +425,9 @@ export const VOICE_COMMAND_EXAMPLES: VoiceCommandExample[] = [
     sampleCommand: 'read aloud',
   },
   {
-    phraseEn: '"Stop Reading"',
-    phraseOr: '"ପଢ଼ା ବନ୍ଦ" / "Stop Reading"',
-    descEn: 'Stop voice narration',
-    descOr: 'ସ୍ୱର ପଠନ ବନ୍ଦ କରନ୍ତୁ',
-    sampleCommand: 'stop reading',
-  },
-  {
     phraseEn: '"Home"',
     phraseOr: '"ମୁଖ୍ୟ ପୃଷ୍ଠା" / "Home"',
-    descEn: 'Return to Home Dashboard',
+    descEn: 'Return to Role Selector Home',
     descOr: 'ମୁଖ୍ୟ ପୃଷ୍ଠାକୁ ଫେରନ୍ତୁ',
     sampleCommand: 'home',
   },

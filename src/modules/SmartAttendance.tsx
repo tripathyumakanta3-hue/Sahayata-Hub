@@ -118,6 +118,59 @@ interface SmartAttendanceProps {
   onOpenMdmToday?: () => void;
 }
 
+const ATTENDANCE_HOLIDAYS_KEY = 'sahayata_attendance_holidays_v1';
+const MDM_STATE_STORAGE_KEY = 'sahayata_hub_mdm_v2';
+
+function readHolidayMap(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(ATTENDANCE_HOLIDAYS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeHolidayMap(map: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(ATTENDANCE_HOLIDAYS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function readMdmHolidayForDate(dateIso: string): boolean {
+  try {
+    const raw = localStorage.getItem(MDM_STATE_STORAGE_KEY);
+    if (!raw) return false;
+    const mdm = JSON.parse(raw) as { days?: Array<{ date?: string; isHoliday?: boolean }> };
+    const dayRow = mdm?.days?.find((d) => d.date === dateIso);
+    return Boolean(dayRow?.isHoliday);
+  } catch {
+    return false;
+  }
+}
+
+function syncHolidayToMdmStore(dateIso: string, isHoliday: boolean): void {
+  try {
+    const raw = localStorage.getItem(MDM_STATE_STORAGE_KEY);
+    if (raw) {
+      const mdm = JSON.parse(raw) as {
+        days?: Array<{ date?: string; isHoliday?: boolean }>;
+      };
+      const dayRow = mdm?.days?.find((d) => d.date === dateIso);
+      if (dayRow) {
+        dayRow.isHoliday = isHoliday;
+        localStorage.setItem(MDM_STATE_STORAGE_KEY, JSON.stringify(mdm));
+      }
+    }
+    window.dispatchEvent(new CustomEvent('sahayata-mdm-updated'));
+  } catch {
+    // ignore if MDM store not yet created
+  }
+}
+
 const STATUS_OPTIONS: Array<{
   value: AttendanceStatus;
   shortEn: string;
@@ -141,14 +194,6 @@ const STATUS_OPTIONS: Array<{
     labelEn: 'Absent',
     labelOr: 'ଅନୁପସ୍ଥିତ',
     activeClass: 'bg-rose-600 text-white border-rose-600',
-  },
-  {
-    value: 'EXCUSED',
-    shortEn: 'Leave',
-    shortOr: 'ଛୁଟି',
-    labelEn: 'Leave',
-    labelOr: 'ଛୁଟି',
-    activeClass: 'bg-blue-600 text-white border-blue-600',
   },
 ];
 
@@ -206,9 +251,29 @@ export function SmartAttendance({
   const [gradeFilter, setGradeFilter] = useState<string>('ALL');
   const [sectionFilter, setSectionFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
+  const [holidayMap, setHolidayMap] = useState<Record<string, boolean>>(() => readHolidayMap());
 
   // Operational panel tab
   const [activePanel, setActivePanel] = useState<'rollcall' | 'followups'>('rollcall');
+
+  const isSelectedDateHoliday = Boolean(
+    holidayMap[selectedDate] ?? readMdmHolidayForDate(selectedDate)
+  );
+
+  const handleToggleHolidayMode = useCallback(() => {
+    const nextVal = !(holidayMap[selectedDate] ?? readMdmHolidayForDate(selectedDate));
+    const nextMap = { ...holidayMap, [selectedDate]: nextVal };
+    setHolidayMap(nextMap);
+    writeHolidayMap(nextMap);
+    syncHolidayToMdmStore(selectedDate, nextVal);
+  }, [holidayMap, selectedDate]);
+
+  useEffect(() => {
+    const refreshHoliday = () => setHolidayMap(readHolidayMap());
+    window.addEventListener('sahayata-mdm-updated', refreshHoliday);
+    return () => window.removeEventListener('sahayata-mdm-updated', refreshHoliday);
+  }, []);
 
   // Auto-Follow-Up Engine configuration (defaults to direct WhatsApp deep-link invocation)
   const [autoFollowUpEnabled, setAutoFollowUpEnabled] = useState<boolean>(true);
@@ -727,11 +792,15 @@ export function SmartAttendance({
   const handleManualPushToMdm = useCallback(() => {
     const meta = syncClassRecordsAttendanceToMdm(records, selectedDate, 'manual');
     showToast(
-      isOr
+      embeddedMode === 'live'
+        ? isOr
+          ? `${selectedDate} ପାଇଁ ଉପସ୍ଥାନ ସଂରକ୍ଷିତ ହେଲା (${meta.totalPresent} ଜଣ ଉପସ୍ଥିତ)`
+          : `Attendance saved for ${selectedDate} (${meta.totalPresent} Present)`
+        : isOr
         ? `${selectedDate} ପାଇଁ ${meta.totalPresent} ଜଣ ଉପସ୍ଥିତ ଛାତ୍ର MDM ବିଲ୍ (ଟ୍ୟାବ୍ ୨) ରେ ସିଙ୍କ୍ ହେଲେ!`
         : `Synced ${meta.totalPresent} Present students for ${selectedDate} directly to MDM Bill (Tab 2)!`
     );
-  }, [isOr, records, selectedDate, showToast]);
+  }, [embeddedMode, isOr, records, selectedDate, showToast]);
 
   // Get or build editable entries for a class on the selected date
   const getEntriesForClassDate = useCallback(
@@ -940,10 +1009,323 @@ export function SmartAttendance({
   }, [sectionFilter]);
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
+  const activeClassRoster = selectedClassId
+    ? rosters.find((cls) => cls.id === selectedClassId) ?? null
+    : null;
+
+  if (embeddedMode === 'live') {
+    const sortedSchoolClasses = [...rosters].sort((a, b) =>
+      `${a.className}-${a.section}`.localeCompare(`${b.className}-${b.section}`, undefined, {
+        numeric: true,
+      })
+    );
+
+    return (
+      <div className="space-y-4">
+        {/* Clean Date & Holiday Mode Strip (Holiday Mode at the start) */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isSelectedDateHoliday}
+            onClick={handleToggleHolidayMode}
+            className={`inline-flex items-center justify-center gap-2.5 rounded-xl border px-4 py-2.5 text-sm font-extrabold transition-colors cursor-pointer min-h-[44px] shrink-0 ${
+              isSelectedDateHoliday
+                ? 'bg-amber-500 text-slate-950 border-amber-600'
+                : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
+            }`}
+          >
+            <Calendar className="w-4 h-4 shrink-0" />
+            <span>
+              {isSelectedDateHoliday
+                ? isOr
+                  ? 'ଛୁଟି ଦିନ: ଚାଲୁ (Holiday ON)'
+                  : 'Holiday Mode: ON'
+                : isOr
+                ? 'ଛୁଟି ଦିନ (Holiday)'
+                : 'Holiday Mode'}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="Previous day"
+              onClick={() => setSelectedDate((d) => shiftIsoDate(d, -1))}
+              className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 w-11 h-11 shrink-0 cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <input
+              type="date"
+              value={selectedDate}
+              max={getTodayIsoDate()}
+              onChange={(e) => {
+                if (e.target.value) setSelectedDate(e.target.value);
+              }}
+              aria-label="Select attendance date"
+              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono-tabular font-semibold text-slate-900 min-h-[44px]"
+            />
+            <button
+              type="button"
+              aria-label="Next day"
+              disabled={selectedDate >= getTodayIsoDate()}
+              onClick={() => setSelectedDate((d) => shiftIsoDate(d, 1))}
+              className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 w-11 h-11 shrink-0 cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            {selectedDate !== getTodayIsoDate() && (
+              <button
+                type="button"
+                onClick={() => setSelectedDate(getTodayIsoDate())}
+                className="rounded-xl border border-emerald-700/30 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-3 text-xs font-bold min-h-[44px] cursor-pointer whitespace-nowrap"
+              >
+                {isOr ? 'ଆଜି' : 'Today'}
+              </button>
+            )}
+          </div>
+        </section>
+
+        {actionToast && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs sm:text-sm font-semibold text-emerald-900">
+            {actionToast}
+          </div>
+        )}
+
+        {/* Holiday Disabled State */}
+        {isSelectedDateHoliday ? (
+          <section className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center space-y-2">
+            <p className="text-base font-extrabold text-amber-950">
+              {isOr
+                ? `${selectedDate} ଛୁଟି ଦିନ — ଉପସ୍ଥାନ ବନ୍ଦ`
+                : `Holiday on ${selectedDate} — Attendance Disabled`}
+            </p>
+            <p className="text-xs text-amber-900">
+              {isOr
+                ? 'MDM ସହିତ ସିଙ୍କ୍ ହୋଇଛି। ଉପସ୍ଥାନ ଭରିବା ପାଇଁ Holiday Mode ବନ୍ଦ କରନ୍ତୁ।'
+                : 'Synced with MDM. Turn off Holiday Mode above to record attendance.'}
+            </p>
+          </section>
+        ) : !activeClassRoster ? (
+          /* School Setup Synced Class Cards Grid */
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-950">
+                {isOr ? 'ଶ୍ରେଣୀ ବାଛନ୍ତୁ' : 'Select Class'}
+              </h3>
+              <span className="text-xs font-mono-tabular text-slate-500">
+                {sortedSchoolClasses.length} {isOr ? 'ଶ୍ରେଣୀ' : 'classes'}
+              </span>
+            </div>
+
+            {sortedSchoolClasses.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500">
+                {isOr
+                  ? 'କୌଣସି ଶ୍ରେଣୀ ମିଳିଲା ନାହିଁ।'
+                  : 'No classes configured in School Setup yet.'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {sortedSchoolClasses.map((cls) => {
+                  const existingRec = records.find(
+                    (r) => r.date === selectedDate && r.classId === cls.id
+                  );
+                  const presentTotal = existingRec
+                    ? existingRec.presentCount + existingRec.lateCount
+                    : 0;
+                  const absentTotal = existingRec ? existingRec.absentCount : 0;
+
+                  return (
+                    <button
+                      key={cls.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedClassId(cls.id);
+                        setSearchQuery('');
+                      }}
+                      className="text-left rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-emerald-50 hover:border-emerald-300 transition-colors p-4 flex items-center justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-base font-extrabold text-slate-950 truncate">
+                          {cls.className}
+                          {cls.section ? ` - ${cls.section}` : ''}
+                        </p>
+                        <p className="text-xs text-slate-500 font-mono-tabular mt-0.5">
+                          {cls.students.length} {isOr ? 'ଛାତ୍ର' : 'students'}
+                        </p>
+                      </div>
+
+                      <div className="text-right font-mono-tabular shrink-0">
+                        {existingRec ? (
+                          <div className="text-xs space-y-0.5">
+                            <p className="font-extrabold text-emerald-700">
+                              {presentTotal} P
+                            </p>
+                            <p className="font-bold text-rose-600">{absentTotal} A</p>
+                          </div>
+                        ) : (
+                          <span className="text-xs font-bold text-slate-400">
+                            {isOr ? 'ବାକି' : 'Mark'}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : (
+          /* Selected Class Student List: Present & Absent Only */
+          (() => {
+            const entries = getEntriesForClassDate(activeClassRoster, selectedDate);
+            const visibleEntries = normalizedSearch
+              ? entries.filter(
+                  (e) =>
+                    e.studentName.toLowerCase().includes(normalizedSearch) ||
+                    e.rollNumber.toLowerCase().includes(normalizedSearch)
+                )
+              : entries;
+            const classRec = buildDailyRecordFromEntries(
+              activeClassRoster,
+              selectedDate,
+              entries
+            );
+
+            return (
+              <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+                <div className="p-4 sm:p-5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedClassId(null);
+                        setSearchQuery('');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 px-3 py-2 text-xs font-bold cursor-pointer min-h-[40px] shrink-0"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                      <span>{isOr ? 'ଶ୍ରେଣୀ' : 'Classes'}</span>
+                    </button>
+                    <div className="min-w-0">
+                      <h3 className="text-base sm:text-lg font-extrabold text-slate-950 truncate">
+                        {activeClassRoster.className}
+                        {activeClassRoster.section ? ` - ${activeClassRoster.section}` : ''}
+                      </h3>
+                      <p className="text-xs font-mono-tabular text-slate-600">
+                        <span className="font-bold text-emerald-700">
+                          {classRec.presentCount + classRec.lateCount} {isOr ? 'ଉପସ୍ଥିତ' : 'Present'}
+                        </span>
+                        {' · '}
+                        <span className="font-bold text-rose-600">
+                          {classRec.absentCount} {isOr ? 'ଅନୁପସ୍ଥିତ' : 'Absent'}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                    <div className="relative flex-1 sm:w-52">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder={isOr ? 'ନାମ / ରୋଲ୍...' : 'Search student...'}
+                        className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900 min-h-[40px]"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleMarkClassAllStatus(activeClassRoster, 'PRESENT')}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white px-3.5 py-2 text-xs font-bold cursor-pointer min-h-[40px] whitespace-nowrap"
+                    >
+                      <CheckCheck className="w-4 h-4 shrink-0" />
+                      <span>{isOr ? 'ସମସ୍ତେ ଉପସ୍ଥିତ' : 'All Present'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {visibleEntries.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-slate-500">
+                    {isOr ? 'କୌଣସି ଛାତ୍ର ମିଳିଲେ ନାହିଁ।' : 'No students found in this class.'}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {visibleEntries.map((entry) => {
+                      const isPresent =
+                        entry.status === 'PRESENT' || entry.status === 'LATE';
+                      const isAbsent = entry.status === 'ABSENT';
+
+                      return (
+                        <div
+                          key={entry.studentId}
+                          className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="w-9 text-xs font-mono-tabular font-bold text-slate-500 shrink-0">
+                              {entry.rollNumber}
+                            </span>
+                            <span className="text-sm font-semibold text-slate-950 truncate">
+                              {entry.studentName}
+                            </span>
+                          </div>
+
+                          <div className="inline-flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              aria-pressed={isPresent}
+                              onClick={() =>
+                                handleMarkStudentStatus(
+                                  activeClassRoster,
+                                  entry.studentId,
+                                  'PRESENT'
+                                )
+                              }
+                              className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-extrabold transition-colors cursor-pointer ${
+                                isPresent
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-white border-slate-300 text-slate-700 hover:bg-emerald-50'
+                              }`}
+                            >
+                              {isOr ? 'ଉପସ୍ଥିତ' : 'Present'}
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={isAbsent}
+                              onClick={() =>
+                                handleMarkStudentStatus(
+                                  activeClassRoster,
+                                  entry.studentId,
+                                  'ABSENT'
+                                )
+                              }
+                              className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-extrabold transition-colors cursor-pointer ${
+                                isAbsent
+                                  ? 'bg-rose-600 text-white border-rose-600'
+                                  : 'bg-white border-slate-300 text-slate-700 hover:bg-rose-50'
+                              }`}
+                            >
+                              {isOr ? 'ଅନୁପସ୍ଥିତ' : 'Absent'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            );
+          })()
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
-      {/* TOP HEADER & FILTERS (Streamlined when embedded inside Unified Smart Attendance Backup Modes) */}
+      {/* TOP HEADER & FILTERS (Standalone Full Analytics Mode) */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
@@ -959,24 +1341,26 @@ export function SmartAttendance({
                     ? 'ଖାତା ସ୍କାନ୍ (Register OCR) — ଅଫଲାଇନ୍ 7/30-ଦିନ ରେଜିଷ୍ଟର୍'
                     : 'Register OCR Scan — Offline Handwritten Register'
                   : isOr
-                  ? 'ମାନୁଆଲ୍ ଉପସ୍ଥାନ (Manual Roll Call)'
-                  : 'Manual Roll Call (Backup Mode)'}
+                  ? 'ଅନଲାଇନ୍ ଛାତ୍ର ଉପସ୍ଥାନ'
+                  : 'Online Attendance of Students'}
               </span>
             </h3>
-            <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-              {activeWorkspaceMode === 'scanner'
-                ? isOr
-                  ? 'ହସ୍ତଲିଖିତ ଉପସ୍ଥାନ ଖାତା ଫଟୋରୁ ସ୍କାନ୍ କରି ସିଧାସଳଖ ଦୈନିକ ଉପସ୍ଥାନ ଓ PM POSHAN (MDM) ବିଲ୍ ଅପଡେଟ୍ କରନ୍ତୁ।'
-                  : 'Scan handwritten attendance registers to auto-update the shared daily attendance count and PM POSHAN (MDM) bill.'
-                : isOr
-                ? 'ଶ୍ରେଣୀ-ଭିତ୍ତିକ ଉପସ୍ଥିତ / ଅନୁପସ୍ଥିତ / ଛୁଟି ଚିହ୍ନଟ କରନ୍ତୁ — ପ୍ରତ୍ୟେକ ପରିବର୍ତ୍ତନ ସ୍ୱୟଂଚାଳିତ ଭାବେ MDM ବିଲ୍ (ଟ୍ୟାବ୍ ୨) ରେ ସିଙ୍କ୍ ହେବ।'
-                : 'Mark class-wise Present / Absent / Leave manually — every change automatically syncs to the shared daily count and MDM Bill.'}
-            </p>
+            {!embeddedMode && (
+              <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+                {activeWorkspaceMode === 'scanner'
+                  ? isOr
+                    ? 'ହସ୍ତଲିଖିତ ଉପସ୍ଥାନ ଖାତା ଫଟୋରୁ ସ୍କାନ୍ କରି ସିଧାସଳଖ ଦୈନିକ ଉପସ୍ଥାନ ଓ PM POSHAN (MDM) ବିଲ୍ ଅପଡେଟ୍ କରନ୍ତୁ।'
+                    : 'Scan handwritten attendance registers to auto-update the shared daily attendance count and PM POSHAN (MDM) bill.'
+                  : isOr
+                  ? 'ଶ୍ରେଣୀ-ଭିତ୍ତିକ ଉପସ୍ଥିତ / ଅନୁପସ୍ଥିତ / ଛୁଟି ଚିହ୍ନଟ କରନ୍ତୁ — ପ୍ରତ୍ୟେକ ପରିବର୍ତ୍ତନ ସ୍ୱୟଂଚାଳିତ ଭାବେ MDM ବିଲ୍ (ଟ୍ୟାବ୍ ୨) ରେ ସିଙ୍କ୍ ହେବ।'
+                  : 'Mark class-wise Present / Absent / Leave manually — every change automatically syncs to the shared daily count and MDM Bill.'}
+              </p>
+            )}
           </div>
 
           {/* Auth, MDM Sync & Export Actions */}
           <div className="flex flex-wrap items-center gap-2">
-            {activeWorkspaceMode === 'live' && (
+            {activeWorkspaceMode === 'live' && !embeddedMode && (
               <button
                 type="button"
                 onClick={handleManualPushToMdm}
@@ -1210,7 +1594,7 @@ export function SmartAttendance({
           >
             <span>{syncNotice || actionToast}</span>
             <div className="flex items-center gap-2">
-              {!syncNotice && onOpenMdmToday && (
+              {!syncNotice && onOpenMdmToday && !embeddedMode && (
                 <button
                   type="button"
                   onClick={onOpenMdmToday}
@@ -1242,8 +1626,8 @@ export function SmartAttendance({
                     id: 'live' as SmartAttendanceWorkspaceMode,
                     icon: Users,
                     label: isOr
-                      ? 'ମାନୁଆଲ୍ ଉପସ୍ଥାନ (Present / Absent / Leave)'
-                      : 'Manual Roll Call (Present / Absent / Leave)',
+                      ? 'ଅନଲାଇନ୍ ଛାତ୍ର ଉପସ୍ଥାନ (Present / Absent / Leave)'
+                      : 'Online Attendance of Students (Present / Absent / Leave)',
                   },
                   {
                     id: 'scanner' as SmartAttendanceWorkspaceMode,

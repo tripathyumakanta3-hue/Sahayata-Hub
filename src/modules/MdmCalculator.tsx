@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  FileSpreadsheet,
-  Upload,
   Download,
   RotateCcw,
   CheckCircle2,
@@ -15,6 +13,7 @@ import {
   Printer,
   Settings2,
   ClipboardCheck,
+  X,
 } from 'lucide-react';
 import type { Language } from '../types';
 import { ReadAloudButton } from '../components/ReadAloudButton';
@@ -29,25 +28,34 @@ import {
   MONTH_NAMES_OR,
   buildMonthDays,
   computeMdmFull,
-  downloadSampleMdmTemplate,
   exportMdmMonthlyWorkbook,
+  getConfiguredMdmSections,
   getDefaultMdmState,
   getEnabledSections,
   getTotalEnrolment,
   loadMdmState,
-  parseMdmExcelFile,
+  saveMdmSetupLocked,
   saveMdmState,
   type MdmSectionId,
+  type MdmSetupLockMeta,
   type MdmStoreState,
 } from '../utils/mdmEngine';
 import { MDM_UPDATED_EVENT } from '../utils/smartGateEngine';
+import {
+  SCHOOL_PROFILE_UPDATED_EVENT,
+  dispatchOpenMasterRosterTab,
+  loadMasterSchoolProfile,
+  subscribeEcosystemSync,
+  syncPrimarySchoolSetupToMdmState,
+} from '../utils/schoolMasterSync';
+import { useAuthRbac } from '../context/AuthRbacContext';
+import { useSharedClassRosters } from '../contexts/SharedClassRosterContext';
 
 export type MdmMainView = 'setup' | 'today' | 'daily' | 'laddooStock' | 'mdcfBill';
 
 interface MdmCalculatorProps {
   lang: Language;
   initialView?: MdmMainView;
-  onOpenSmartGate?: () => void;
 }
 type SectionTab = MdmSectionId | 'combined';
 
@@ -58,10 +66,16 @@ function getTodayIsoString(): string {
   ).padStart(2, '0')}`;
 }
 
-export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalculatorProps) {
+export function MdmCalculator({ lang, initialView }: MdmCalculatorProps) {
   const isOr = lang === 'or';
-  const [state, setState] = useState<MdmStoreState>(() => loadMdmState());
-  const [mainView, setMainView] = useState<MdmMainView>(initialView ?? 'setup');
+  const { session } = useAuthRbac();
+  const { rosters } = useSharedClassRosters();
+  const [state, setState] = useState<MdmStoreState>(() =>
+    syncPrimarySchoolSetupToMdmState(loadMdmState(), rosters, loadMasterSchoolProfile())
+  );
+  const [modalView, setModalView] = useState<Exclude<MdmMainView, 'today'> | null>(() =>
+    initialView && initialView !== 'today' ? initialView : null
+  );
   const [sectionTab, setSectionTab] = useState<SectionTab>('primary');
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIsoString());
   const [showRatesDrawer, setShowRatesDrawer] = useState(false);
@@ -70,34 +84,69 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
     text: string;
   } | null>(null);
   const [billGenerateTrigger, setBillGenerateTrigger] = useState<number>(0);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [attendanceOpenTrigger, setAttendanceOpenTrigger] = useState<number>(0);
   const skipNextSaveRef = useRef(false);
+
+  const openMdmSection = (view: MdmMainView) => {
+    if (view === 'today') {
+      setModalView(null);
+      setSelectedDate(getTodayIsoString());
+      setAttendanceOpenTrigger((n) => n + 1);
+    } else {
+      setModalView(view);
+    }
+  };
+
+  const closeMdmModal = () => {
+    setModalView(null);
+  };
 
   useEffect(() => {
     if (initialView) {
-      setMainView(initialView);
       if (initialView === 'today') {
+        setModalView(null);
         setSelectedDate(getTodayIsoString());
+      } else {
+        setModalView(initialView);
       }
     }
   }, [initialView]);
 
-  // Listen for live Smart Gate Photo Attendance updates pushed to MDM storage
+  // Real-time non-destructive sync from primary School Setup (profile + classes + rosters)
+  useEffect(() => {
+    setState((prev) => syncPrimarySchoolSetupToMdmState(prev, rosters, loadMasterSchoolProfile()));
+  }, [rosters]);
+
+  // Listen for external MDM updates & School Profile updates without self-reloading stale data
   useEffect(() => {
     const handleExternalMdmUpdate = (ev: Event) => {
+      const customEv = ev as CustomEvent<{ dateIso?: string; source?: string }>;
+      if (customEv.detail?.source === 'mdm-calculator') return;
       skipNextSaveRef.current = true;
-      setState(loadMdmState());
-      const customEv = ev as CustomEvent<{ dateIso?: string }>;
+      setState(
+        syncPrimarySchoolSetupToMdmState(loadMdmState(), rosters, loadMasterSchoolProfile())
+      );
       if (customEv.detail?.dateIso) {
         setSelectedDate(customEv.detail.dateIso);
       }
     };
+    const handleProfileOrRosterSync = () => {
+      setState((prev) =>
+        syncPrimarySchoolSetupToMdmState(prev, rosters, loadMasterSchoolProfile())
+      );
+    };
     window.addEventListener(MDM_UPDATED_EVENT, handleExternalMdmUpdate);
-    return () => window.removeEventListener(MDM_UPDATED_EVENT, handleExternalMdmUpdate);
-  }, []);
+    window.addEventListener(SCHOOL_PROFILE_UPDATED_EVENT, handleProfileOrRosterSync);
+    const unsubEcosystem = subscribeEcosystemSync(['roster', 'all'], handleProfileOrRosterSync);
+    return () => {
+      window.removeEventListener(MDM_UPDATED_EVENT, handleExternalMdmUpdate);
+      window.removeEventListener(SCHOOL_PROFILE_UPDATED_EVENT, handleProfileOrRosterSync);
+      unsubEcosystem();
+    };
+  }, [rosters]);
 
   const handleGenerateMdmBillAction = () => {
-    setMainView('mdcfBill');
+    setModalView('mdcfBill');
     setBillGenerateTrigger((n) => n + 1);
   };
 
@@ -107,12 +156,18 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
       return;
     }
     saveMdmState(state);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(MDM_UPDATED_EVENT, { detail: { source: 'mdm-calculator' } })
+      );
+    }
   }, [state]);
 
   const computed = useMemo(() => computeMdmFull(state), [state]);
+  const configuredSections = useMemo(() => getConfiguredMdmSections(state), [state]);
   const enabledSections = useMemo(() => getEnabledSections(state), [state]);
 
-  // Keep active section tab valid if user disables that section in Tab 1 Setup
+  // Keep active section tab valid if primary School Setup changes active sections
   useEffect(() => {
     if (sectionTab !== 'combined' && !state.enabledSections[sectionTab]) {
       setSectionTab(enabledSections[0].id);
@@ -125,7 +180,13 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
 
   const handleChangeMonthYear = (nextYear: number, nextMonth: number, targetDateIso?: string) => {
     const ym = `${nextYear}-${String(nextMonth).padStart(2, '0')}`;
-    const nextDays = buildMonthDays(nextYear, nextMonth, state.enrolment, true);
+    const nextDays = buildMonthDays(
+      nextYear,
+      nextMonth,
+      state.enrolment,
+      true,
+      state.enabledSections
+    );
     setState((prev) => ({
       ...prev,
       profile: {
@@ -169,6 +230,46 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
 
   const handleAttendanceChange = (date: string, sec: MdmSectionId, val: number) => {
     const clean = Math.max(0, Math.round(val));
+    setState((prev) => {
+      if (!prev.enabledSections[sec]) return prev;
+      return {
+        ...prev,
+        days: prev.days.map((d) => {
+          if (d.date !== date || d.isHoliday || d.dayOfWeek === 0) return d;
+          return {
+            ...d,
+            attendance: {
+              ...d.attendance,
+              [sec]: clean,
+            },
+          };
+        }),
+      };
+    });
+  };
+
+  const handleBatchAttendanceChange = (
+    date: string,
+    drafts: Partial<Record<MdmSectionId, number>>
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      days: prev.days.map((d) => {
+        if (d.date !== date || d.isHoliday || d.dayOfWeek === 0) return d;
+        const nextAtt = { ...d.attendance };
+        (['balVatika', 'primary', 'upperPrimary', 'secondary'] as MdmSectionId[]).forEach((sec) => {
+          if (!prev.enabledSections[sec]) {
+            nextAtt[sec] = 0;
+          } else if (drafts[sec] !== undefined) {
+            nextAtt[sec] = Math.max(0, Math.floor(Number(drafts[sec]) || 0));
+          }
+        });
+        return { ...d, attendance: nextAtt };
+      }),
+    }));
+  };
+
+  const handleResetDateAttendance = (date: string) => {
     setState((prev) => ({
       ...prev,
       days: prev.days.map((d) =>
@@ -176,8 +277,10 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
           ? {
               ...d,
               attendance: {
-                ...d.attendance,
-                [sec]: clean,
+                balVatika: 0,
+                primary: 0,
+                upperPrimary: 0,
+                secondary: 0,
               },
             }
           : d
@@ -195,6 +298,16 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
           ...d,
           isHoliday: nextHoliday,
           holidayLabel: nextHoliday ? 'Holiday' : undefined,
+          ...(nextHoliday
+            ? {
+                attendance: {
+                  balVatika: 0,
+                  primary: 0,
+                  upperPrimary: 0,
+                  secondary: 0,
+                },
+              }
+            : {}),
         };
       }),
     }));
@@ -219,37 +332,12 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
     }));
   };
 
-  const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    try {
-      const result = await parseMdmExcelFile(file, state);
-      setState(result.updatedState);
-      if (result.updatedState.days.length > 0) {
-        const todayIso = getTodayIsoString();
-        const matchToday = result.updatedState.days.some((d) => d.date === todayIso);
-        setSelectedDate(matchToday ? todayIso : result.updatedState.days[0].date);
-      }
-      setImportNotice({
-        type: 'success',
-        text: isOr
-          ? `ଏକ୍ସେଲ୍ ସଫଳତାର ସହ ଲୋଡ୍ ହେଲା: ${result.importedDaysCount} ଦିନର ଉପସ୍ଥାନ ଅପଡେଟ୍ ହେଲା।`
-          : `Excel imported successfully: ${result.importedDaysCount} daily attendance rows updated.`,
-      });
-    } catch {
-      setImportNotice({
-        type: 'error',
-        text: isOr
-          ? 'ଏକ୍ସେଲ୍ ଫାଇଲ୍ ପଢ଼ିହେଲା ନାହିଁ। ଦୟାକରି ନମୁନା (.xlsx) ଟେମ୍ପଲେଟ୍ ବ୍ୟବହାର କରନ୍ତୁ।'
-          : 'Could not read Excel file. Please upload a valid .xlsx, .xls, or .csv sheet (try downloading the sample template first).',
-      });
-    }
-  };
-
   const handleResetDemo = () => {
-    const fresh = getDefaultMdmState();
+    const fresh = syncPrimarySchoolSetupToMdmState(
+      getDefaultMdmState(),
+      rosters,
+      loadMasterSchoolProfile()
+    );
     setState(fresh);
     const todayIso = getTodayIsoString();
     const matchToday = fresh.days.some((d) => d.date === todayIso);
@@ -262,9 +350,12 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
     });
   };
 
+  const activeSectionNamesEn = enabledSections.map((s) => s.shortEn).join(', ');
+  const activeSectionNamesOr = enabledSections.map((s) => s.labelOr).join(' · ');
+
   const spokenSummary = isOr
-    ? `${state.profile.schoolName} ର ${monthName} ${state.profile.year} ମାସିକ MDM ହିସାବ: ମୋଟ ${computed.combined.totalMealsServed} ଭୋଜନ, ଚାଉଳ ${computed.combined.riceKg} କିଲୋଗ୍ରାମ, ମାଣ୍ଡିଆ ଲଡ଼ୁ ${computed.laddoo.totalLaddoos} ଟି, ଅଣ୍ଡା ${computed.combined.eggsCount} ଟି, ଏବଂ ମୋଟ ରୋଷେଇ ଖର୍ଚ୍ଚ ${Math.round(computed.combined.totalCookingCost)} ଟଙ୍କା।`
-    : `${state.profile.schoolName} monthly MDM summary for ${monthName} ${state.profile.year}: ${computed.combined.totalMealsServed} total meals served across all four sections, ${computed.combined.riceKg} kg rice, ${computed.laddoo.totalLaddoos} millet laddoos, ${computed.combined.eggsCount} eggs, and total cooking cost of ${Math.round(computed.combined.totalCookingCost)} rupees.`;
+    ? `${state.profile.schoolName} ର ${monthName} ${state.profile.year} ମାସିକ MDM ହିସାବ (${enabledSections.length} ସକ୍ରିୟ ବିଭାଗ): ମୋଟ ${computed.combined.totalMealsServed} ଭୋଜନ, ଚାଉଳ ${computed.combined.riceKg} କିଲୋଗ୍ରାମ, ମାଣ୍ଡିଆ ଲଡ଼ୁ ${computed.laddoo.totalLaddoos} ଟି, ଅଣ୍ଡା ${computed.combined.eggsCount} ଟି, ଏବଂ ମୋଟ ରୋଷେଇ ଖର୍ଚ୍ଚ ${Math.round(computed.combined.totalCookingCost)} ଟଙ୍କା।`
+    : `${state.profile.schoolName} monthly MDM summary for ${monthName} ${state.profile.year}: ${computed.combined.totalMealsServed} total meals served across ${enabledSections.length} active ${enabledSections.length === 1 ? 'section' : 'sections'}, ${computed.combined.riceKg} kg rice, ${computed.laddoo.totalLaddoos} millet laddoos, ${computed.combined.eggsCount} eggs, and total cooking cost of ${Math.round(computed.combined.totalCookingCost)} rupees.`;
 
   const activeSectionSummary = sectionTab === 'combined' ? null : computed.bySection[sectionTab];
   const activeSectionMeta =
@@ -281,11 +372,11 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
   ];
 
   return (
-    <div className="space-y-6">
-      {/* Top Toolbar & Primary Sub-Module Navigation (Hidden in Print) */}
-      <section className="no-print rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 pb-4">
-          <div className="space-y-1">
+    <div className="space-y-4">
+      {/* Compact Top Toolbar & Primary Sub-Module Navigation (Hidden in Print) */}
+      <section className="no-print rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 pb-3">
+          <div className="space-y-0.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-semibold text-slate-600">
               <span>{state.profile.schoolName}</span>
               <span aria-hidden="true">·</span>
@@ -295,7 +386,7 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
                 {monthName} {state.profile.year}
               </span>
             </div>
-            <h2 className="text-xl sm:text-2xl font-bold text-slate-950">
+            <h2 className="text-lg sm:text-xl font-bold text-slate-950">
               {isOr
                 ? 'ମଧ୍ୟାହ୍ନ ଭୋଜନ (PM POSHAN / MDM) ଓ MDCF ବିଲ୍ କାଲକୁଲେଟର୍'
                 : 'Mid-Day Meal (PM POSHAN) & Official MDCF Bill Calculator'}
@@ -303,29 +394,6 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              onChange={handleExcelUpload}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 text-white px-3.5 py-2.5 text-xs sm:text-sm font-semibold hover:bg-emerald-900 whitespace-nowrap cursor-pointer min-h-[44px]"
-            >
-              <Upload className="w-4 h-4 shrink-0" />
-              <span>{isOr ? 'ଏକ୍ସେଲ୍ ଅପଲୋଡ୍' : 'Import Excel'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => downloadSampleMdmTemplate(state)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 px-3.5 py-2.5 text-xs sm:text-sm font-semibold hover:bg-slate-100 whitespace-nowrap cursor-pointer min-h-[44px]"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-700 shrink-0" />
-              <span>{isOr ? 'ନମୁନା ଟେମ୍ପଲେଟ୍' : 'Sample (.xlsx)'}</span>
-            </button>
             <button
               type="button"
               onClick={() => exportMdmMonthlyWorkbook(state, computed)}
@@ -390,18 +458,18 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
             {(
               [
                 {
-                  id: 'setup',
-                  label: isOr ? '୧. ବିଦ୍ୟାଳୟ ସେଟଅପ୍' : '1. School Setup',
-                  icon: Settings2,
-                },
-                {
                   id: 'today',
-                  label: isOr ? '୨. ଆଜିର ଉପସ୍ଥାନ' : "2. Today's Attendance",
+                  label: isOr ? 'ଆଜିର ଉପସ୍ଥାନ' : "Today's Attendance",
                   icon: ClipboardCheck,
                 },
                 {
+                  id: 'setup',
+                  label: isOr ? 'ସ୍କୁଲ୍ ସେଟ୍ଅପ୍' : 'School Setup',
+                  icon: Settings2,
+                },
+                {
                   id: 'daily',
-                  label: isOr ? 'ମାସିକ ରେଜିଷ୍ଟର୍' : 'Monthly Register',
+                  label: isOr ? 'ମନ୍ଥଲି ରେଜିଷ୍ଟର୍' : 'Monthly Register',
                   icon: CalendarDays,
                 },
                 {
@@ -411,22 +479,25 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
                 },
                 {
                   id: 'mdcfBill',
-                  label: isOr ? 'MDCF ବିଲ୍ (ପୃଷ୍ଠା ୧-୨)' : 'Official MDCF Bill',
+                  label: isOr ? 'ଅଫିସିଆଲ୍ ବିଲ୍ (MDCF)' : 'Official Bill',
                   icon: FileText,
                 },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
+              const isSelected = tab.id === 'today' ? modalView === null : modalView === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   role="tab"
-                  aria-selected={mainView === tab.id}
-                  onClick={() => setMainView(tab.id)}
+                  aria-selected={isSelected}
+                  onClick={() => openMdmSection(tab.id)}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer min-h-[44px] ${
-                    mainView === tab.id
-                      ? 'bg-white text-slate-950 shadow-sm'
+                    isSelected
+                      ? tab.id === 'today'
+                        ? 'bg-emerald-800 text-white shadow-sm'
+                        : 'bg-white text-slate-950 shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -465,15 +536,42 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
             <ReadAloudButton text={spokenSummary} lang={lang} />
           </div>
         </div>
+      </section>
 
-        {/* High-Level KPI Summary Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 border-t border-slate-200 pt-4">
+      {/* ================================================================== */}
+      {/* IMMEDIATELY VISIBLE DEFAULT VIEW: TODAY'S ATTENDANCE               */}
+      {/* ================================================================== */}
+      <MdmTodayAttendance
+        lang={lang}
+        state={state}
+        computed={computed}
+        selectedDate={selectedDate}
+        onSelectDate={handleSelectDate}
+        onAttendanceChange={handleAttendanceChange}
+        onBatchAttendanceChange={handleBatchAttendanceChange}
+        onResetDateAttendance={handleResetDateAttendance}
+        onToggleHoliday={handleToggleHoliday}
+        onOpenSetup={() => openMdmSection('setup')}
+        onOpenPrimarySchoolSetup={() => dispatchOpenMasterRosterTab()}
+        openModalTrigger={attendanceOpenTrigger}
+        onNavigateView={(v) => {
+          if (v === 'mdcfBill') {
+            handleGenerateMdmBillAction();
+          } else {
+            openMdmSection(v);
+          }
+        }}
+      />
+
+      {/* High-Level Monthly KPI Summary Strip (Below Today's Attendance) */}
+      <section className="no-print rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="space-y-0.5">
             <p className="text-xs font-semibold text-slate-500">
               {isOr
-                ? `ମୋଟ ଭୋଜନ (${enabledSections.length} ବିଭାଗ)`
-                : `Total Meals Served (${enabledSections.length} ${
-                    enabledSections.length === 1 ? 'Section' : 'Sections'
+                ? `ମୋଟ ଭୋଜନ (${configuredSections.length} ବିଭାଗ)`
+                : `Total Meals Served (${configuredSections.length} ${
+                    configuredSections.length === 1 ? 'Section' : 'Sections'
                   })`}
             </p>
             <p className="text-xl font-bold font-mono-tabular text-slate-950">
@@ -530,48 +628,72 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
       </section>
 
       {/* ================================================================== */}
-      {/* TAB 1: SCHOOL SETUP & EDITABLE MASTER SETTINGS (FIRST SCREEN)      */}
+      {/* POP-UP MODAL: SCHOOL SETUP / MONTHLY REGISTER / LADDOO / BILL      */}
       {/* ================================================================== */}
-      {mainView === 'setup' && (
-        <MdmSchoolSetup
-          lang={lang}
-          state={state}
-          onUpdateState={setState}
-          onChangeMonthYear={(y, m) => handleChangeMonthYear(y, m)}
-          onProceedToToday={() => setMainView('today')}
-        />
-      )}
-
-      {/* ================================================================== */}
-      {/* TAB 2: TODAY'S ATTENDANCE & AUTO-CALCULATION                       */}
-      {/* ================================================================== */}
-      {mainView === 'today' && (
-        <MdmTodayAttendance
-          lang={lang}
-          state={state}
-          computed={computed}
-          selectedDate={selectedDate}
-          onSelectDate={handleSelectDate}
-          onAttendanceChange={handleAttendanceChange}
-          onToggleHoliday={handleToggleHoliday}
-          onOpenSmartGate={onOpenSmartGate}
-          onNavigateView={(v) => {
-            if (v === 'mdcfBill') {
-              handleGenerateMdmBillAction();
-            } else {
-              setMainView(v);
-            }
+      {modalView !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-950/60 flex p-0 print:static print:bg-white print:p-0"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeMdmModal();
           }}
-        />
-      )}
+        >
+          <div className="w-screen h-screen max-w-none max-h-none bg-[#eef2f6] rounded-none border-0 shadow-none flex flex-col overflow-hidden print:h-auto print:overflow-visible print:bg-white">
+            <header className="no-print print:hidden flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 bg-white border-b border-slate-200 shrink-0">
+              <h3 className="text-base sm:text-lg font-extrabold text-slate-950">
+                {modalView === 'setup'
+                  ? isOr
+                    ? 'ସ୍କୁଲ୍ ସେଟ୍ଅପ୍'
+                    : 'School Setup'
+                  : modalView === 'daily'
+                  ? isOr
+                    ? 'ମନ୍ଥଲି ରେଜିଷ୍ଟର୍'
+                    : 'Monthly Register'
+                  : modalView === 'laddooStock'
+                  ? isOr
+                    ? 'ଲଡ଼ୁ ଓ ଚାଉଳ ଷ୍ଟକ୍'
+                    : 'Laddoo & Rice Stock'
+                  : isOr
+                  ? 'ଅଫିସିଆଲ୍ ବିଲ୍ (MDCF)'
+                  : 'Official MDCF Bill'}
+              </h3>
+              <button
+                type="button"
+                onClick={closeMdmModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 px-3.5 py-2 text-sm font-bold cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>{isOr ? 'ବନ୍ଦ କରନ୍ତୁ' : 'Close'}</span>
+              </button>
+            </header>
 
-      {/* ================================================================== */}
-      {/* VIEW 3: MONTHLY REGISTER & EXACT MENU/RATE ENGINE                  */}
-      {/* ================================================================== */}
-      {mainView === 'daily' && (
-        <div className="space-y-6">
-          {/* Section Selector + Weekly Menu Legend */}
-          <section className="no-print rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 print:overflow-visible print:p-0">
+              {modalView === 'setup' && (
+                <MdmSchoolSetup
+                  lang={lang}
+                  state={state}
+                  currentRole={session?.role || 'teacher'}
+                  currentUserName={session?.displayName || session?.email || 'Teacher'}
+                  currentSchoolId={session?.schoolId || state.profile.udiseCode || 'default-school'}
+                  onUpdateState={setState}
+                  onSaveLockedSetup={(draftState: MdmStoreState, lockMeta: MdmSetupLockMeta) => {
+                    const locked = saveMdmSetupLocked(draftState, lockMeta);
+                    setState(locked);
+                  }}
+                  onChangeMonthYear={(y, m) => handleChangeMonthYear(y, m)}
+                  onProceedToToday={closeMdmModal}
+                  onOpenPrimarySchoolSetup={() => {
+                    closeMdmModal();
+                    dispatchOpenMasterRosterTab();
+                  }}
+                />
+              )}
+
+              {modalView === 'daily' && (
+                <div className="space-y-6">
+                  {/* Section Selector + Weekly Menu Legend */}
+                  <section className="no-print rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-slate-100 w-fit">
                 {enabledSections.map((sec) => (
@@ -1091,13 +1213,13 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
                 <div>
                   <h3 className="text-lg font-bold text-slate-950">
                     {isOr
-                      ? 'ସମ୍ମିଳିତ ୪-ବିଭାଗ ମାସିକ ସାରାଂଶ (Bal Vatika · I–V · VI–VIII · IX–X)'
-                      : 'Combined 4-Section Monthly Summary (All Classes)'}
+                      ? `ସମ୍ମିଳିତ ${enabledSections.length}-ବିଭାଗ ମାସିକ ସାରାଂଶ (${activeSectionNamesOr})`
+                      : `Combined ${enabledSections.length}-Section Monthly Summary (${activeSectionNamesEn})`}
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-600">
                     {isOr
-                      ? 'ସମସ୍ତ ଚାରି ବିଭାଗର ଭୋଜନ, ଚାଉଳ, ଡାଲି, ସୋୟାବଡ଼ି, ଅଣ୍ଡା, ମାଣ୍ଡିଆ ଲଡ଼ୁ, ମସଲା ଏବଂ ମୋଟ ରୋଷେଇ ଖର୍ଚ୍ଚ।'
-                      : 'Consolidated quantities and exact sanctioned expenditure across Bal Vatika, Primary, Upper Primary, and Secondary sections.'}
+                      ? 'କେବଳ ବିଦ୍ୟାଳୟ ସେଟ୍ଅପ୍‌ରେ ସକ୍ରିୟ ଥିବା ବିଭାଗଗୁଡ଼ିକର ଭୋଜନ, ଚାଉଳ, ଡାଲି, ସୋୟାବଡ଼ି, ଅଣ୍ଡା, ମାଣ୍ଡିଆ ଲଡ଼ୁ, ମସଲା ଏବଂ ମୋଟ ରୋଷେଇ ଖର୍ଚ୍ଚ।'
+                      : `Consolidated quantities and exact sanctioned expenditure across active school sections (${activeSectionNamesEn}).`}
                   </p>
                 </div>
                 <button
@@ -1174,41 +1296,43 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
                         </tr>
                       );
                     })}
-                    <tr className="bg-slate-100 font-bold text-slate-950">
-                      <td className="border border-slate-300 p-2.5 font-sans">GRAND TOTAL</td>
-                      <td className="border border-slate-300 p-2.5 text-right">
+                    <tr className="bg-emerald-950 text-white font-black text-sm border-t-2 border-emerald-600">
+                      <td className="border border-emerald-800 p-3 font-sans tracking-wide">
+                        GRAND TOTAL
+                      </td>
+                      <td className="border border-emerald-800 p-3 text-right">
                         {computed.combined.actualMdmDays}
                       </td>
-                      <td className="border border-slate-300 p-2.5 text-right">
+                      <td className="border border-emerald-800 p-3 text-right">
                         {computed.combined.totalMealsServed.toLocaleString('en-IN')}
                       </td>
-                      <td className="border border-slate-300 p-2.5 text-right">
+                      <td className="border border-emerald-800 p-3 text-right text-amber-200">
                         {computed.combined.riceKg.toFixed(2)}
                       </td>
-                      <td className="border border-slate-300 p-2.5 text-right">
+                      <td className="border border-emerald-800 p-3 text-right">
                         {computed.combined.dalCost.toFixed(2)}
                       </td>
-                      <td className="border border-slate-300 p-2.5 text-right">
+                      <td className="border border-emerald-800 p-3 text-right">
                         {computed.combined.soyaCost.toFixed(2)}
                       </td>
-                      <td className="border border-slate-300 p-2.5 text-right">
+                      <td className="border border-emerald-800 p-3 text-right">
                         {computed.combined.eggCost.toFixed(2)}
                       </td>
-                      <td className="border border-slate-300 p-2.5 text-right">
+                      <td className="border border-emerald-800 p-3 text-right">
                         {(computed.combined.oilCost + computed.combined.vegCost).toFixed(2)}
                       </td>
-                      <td className="border border-slate-300 p-2.5 text-right">
+                      <td className="border border-emerald-800 p-3 text-right">
                         {computed.combined.fuelCost.toFixed(2)}
                       </td>
-                      <td className="border border-slate-300 p-2.5 text-right">
+                      <td className="border border-emerald-800 p-3 text-right">
                         {(
                           computed.combined.laddooIngredientCost + computed.combined.laddooCchCost
                         ).toFixed(2)}
                       </td>
-                      <td className="border border-slate-300 p-2.5 text-right text-emerald-900">
+                      <td className="border border-emerald-800 p-3 text-right text-emerald-200">
                         {computed.combined.spicesCost.toFixed(2)}
                       </td>
-                      <td className="border border-slate-300 p-2.5 text-right">
+                      <td className="border border-emerald-800 p-3 text-right text-base text-amber-300">
                         ₹
                         {computed.combined.totalCookingCost.toLocaleString('en-IN', {
                           minimumFractionDigits: 2,
@@ -1221,32 +1345,30 @@ export function MdmCalculator({ lang, initialView, onOpenSmartGate }: MdmCalcula
               </div>
             </section>
           )}
+                </div>
+              )}
+
+              {modalView === 'laddooStock' && (
+                <MdmLaddooAndStock
+                  lang={lang}
+                  state={state}
+                  computed={computed}
+                  onUpdateState={setState}
+                />
+              )}
+
+              {modalView === 'mdcfBill' && (
+                <MdmMdcfBill
+                  lang={lang}
+                  state={state}
+                  computed={computed}
+                  onUpdateState={setState}
+                  autoGenerateTrigger={billGenerateTrigger}
+                />
+              )}
+            </div>
+          </div>
         </div>
-      )}
-
-      {/* ================================================================== */}
-      {/* VIEW 2: MILLET LADDOO & RICE STOCK REGISTER (PROMPT 2)              */}
-      {/* ================================================================== */}
-      {mainView === 'laddooStock' && (
-        <MdmLaddooAndStock
-          lang={lang}
-          state={state}
-          computed={computed}
-          onUpdateState={setState}
-        />
-      )}
-
-      {/* ================================================================== */}
-      {/* VIEW 3: OFFICIAL PRINTABLE MDCF BILL — PAGE 1 & PAGE 2 (PROMPT 3)  */}
-      {/* ================================================================== */}
-      {mainView === 'mdcfBill' && (
-        <MdmMdcfBill
-          lang={lang}
-          state={state}
-          computed={computed}
-          onUpdateState={setState}
-          autoGenerateTrigger={billGenerateTrigger}
-        />
       )}
     </div>
   );

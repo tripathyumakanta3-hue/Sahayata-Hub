@@ -62,13 +62,9 @@ export function SchoolCircularBoard({
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | SchoolCircular['category']>('ALL');
 
-  // Teacher Post Form
+  // Teacher Post Form (plain typing format with safe defaults)
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [category, setCategory] = useState<SchoolCircular['category']>('General');
-  const [targetAudience, setTargetAudience] = useState('All Classes');
-  const [priority, setPriority] = useState<'Normal' | 'Urgent'>('Normal');
-  const [postedBy, setPostedBy] = useState('Headmaster · Class Teacher');
   const [posting, setPosting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -120,15 +116,14 @@ export function SchoolCircularBoard({
       const res = await postSchoolCircular({
         title: title.trim(),
         body: body.trim(),
-        category,
-        targetAudience: targetAudience.trim() || 'All Classes',
-        priority,
-        postedBy: postedBy.trim() || 'Teacher / School Admin',
+        category: 'General',
+        targetAudience: 'All Classes',
+        priority: 'Normal',
+        postedBy: 'Headmaster · Class Teacher',
       });
       setCirculars(res.circulars);
       setTitle('');
       setBody('');
-      setPriority('Normal');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to publish school circular.');
     } finally {
@@ -257,117 +252,46 @@ export function SchoolCircularBoard({
         </div>
       )}
 
-      {/* TEACHER / ADMIN PORTAL: POST NEW CIRCULAR FORM */}
+      {/* TEACHER / ADMIN PORTAL: PLAIN TYPING NOTICE FORM */}
       {isTeacher && (
         <form
           onSubmit={handlePostCircular}
-          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4"
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3.5"
         >
           <div className="flex items-center gap-2 text-slate-900 font-extrabold text-sm">
             <Plus className="w-4 h-4 text-indigo-700" />
             <span>
-              {isOr ? 'ନୂତନ ବିଦ୍ୟାଳୟ ସୂଚନା / ସର୍କୁଲାର୍ ପ୍ରକାଶ କରନ୍ତୁ' : 'Post a New School Circular / Notice'}
+              {isOr ? 'ନୂତନ ନୋଟିସ୍ ଲେଖନ୍ତୁ' : 'Write a New Notice'}
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="md:col-span-2">
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isOr ? 'ସୂଚନା ଶୀର୍ଷକ *' : 'Circular Title *'}
-              </label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                maxLength={150}
-                placeholder={
-                  isOr
-                    ? 'ଉଦାହରଣ: ଆସନ୍ତା ଶନିବାର ଅଭିଭାବକ-ଶିକ୍ଷକ ବୈଠକ (PTM)...'
-                    : 'e.g., Parent-Teacher Meeting (PTM) this Saturday at 10:00 AM'
-                }
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900"
-              />
-            </div>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={150}
+            aria-label={isOr ? 'ନୋଟିସ୍ ଶୀର୍ଷକ' : 'Notice Title'}
+            placeholder={
+              isOr
+                ? 'ନୋଟିସ୍ ଶୀର୍ଷକ ଲେଖନ୍ତୁ...'
+                : 'Notice title...'
+            }
+            className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 placeholder:text-slate-400"
+          />
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isOr ? 'ବର୍ଗ' : 'Category'}
-              </label>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value as SchoolCircular['category'])}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900"
-              >
-                {CIRCULAR_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isOr ? 'ଲକ୍ଷ୍ୟ ଶ୍ରେଣୀ' : 'Target Audience'}
-              </label>
-              <select
-                value={targetAudience}
-                onChange={(e) => setTargetAudience(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900"
-              >
-                <option value="All Classes">All Classes</option>
-                <option value="Primary (Class 1–5)">Primary (Class 1–5)</option>
-                <option value="Upper Primary (Class 6–8)">Upper Primary (Class 6–8)</option>
-                <option value="High School (Class 9–10)">High School (Class 9–10)</option>
-                <option value="SMC & Parents">SMC & Parents</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isOr ? 'ଗୁରୁତ୍ୱ' : 'Priority'}
-              </label>
-              <select
-                value={priority}
-                onChange={(e) => setPriority(e.target.value as 'Normal' | 'Urgent')}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900"
-              >
-                <option value="Normal">{isOr ? 'ସାଧାରଣ (Normal)' : 'Normal'}</option>
-                <option value="Urgent">{isOr ? 'ଜରୁରୀ (Urgent)' : 'Urgent'}</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isOr ? 'ପ୍ରକାଶକ' : 'Posted By'}
-              </label>
-              <input
-                type="text"
-                value={postedBy}
-                onChange={(e) => setPostedBy(e.target.value)}
-                maxLength={80}
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900"
-              />
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isOr ? 'ବିସ୍ତୃତ ସୂଚନା *' : 'Notice Details *'}
-              </label>
-              <textarea
-                rows={3}
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-                maxLength={1400}
-                placeholder={
-                  isOr
-                    ? 'ସମସ୍ତ ଅଭିଭାବକ ଓ ଛାତ୍ରଛାତ୍ରୀଙ୍କ ପାଇଁ ସ୍ପଷ୍ଟ ସୂଚନା ଲେଖନ୍ତୁ...'
-                    : 'Write the complete circular message for students and parents...'
-                }
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900"
-              />
-            </div>
-          </div>
+          <textarea
+            rows={4}
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            maxLength={1400}
+            aria-label={isOr ? 'ନୋଟିସ୍ ବିବରଣୀ' : 'Notice Message'}
+            placeholder={
+              isOr
+                ? 'ଏଠାରେ ସାଧା ଟେକ୍ସଟ୍‌ରେ ସୂଚନା ଲେଖନ୍ତୁ...'
+                : 'Type your notice here...'
+            }
+            className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 resize-y"
+          />
 
           <button
             type="submit"
@@ -376,7 +300,7 @@ export function SchoolCircularBoard({
           >
             {posting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Megaphone className="w-4 h-4" />}
             <span>
-              {isOr ? 'ସୂଚନା ପ୍ରକାଶ କରନ୍ତୁ (ଅଭିଭାବକ ପୋର୍ଟାଲ୍ କୁ ପଠାନ୍ତୁ)' : 'Publish Circular to Parent Portal'}
+              {isOr ? 'ନୋଟିସ୍ ପ୍ରକାଶ କରନ୍ତୁ' : 'Publish Notice'}
             </span>
           </button>
         </form>

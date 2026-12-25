@@ -1,21 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
+  Calendar,
   Camera,
   CheckCircle2,
-  CheckSquare,
   ClipboardCheck,
-  Cloud,
-  Download,
-  FileDown,
-  FileSpreadsheet,
   FileText,
   FolderOpen,
+  History,
   ImagePlus,
   Loader2,
+  Plus,
   ShieldCheck,
-  Sparkles,
-  Square,
   Trash2,
   Upload,
   Users,
@@ -26,20 +22,22 @@ import type { Language } from '../../types';
 import { loadExternalScript } from '../../utils/cdnScriptLoader';
 import { useFirebaseAuth } from '../../contexts/FirebaseAuthContext';
 import { useSharedClassRosters } from '../../contexts/SharedClassRosterContext';
-import { ClassRosterManager } from '../omr/ClassRosterManager';
+import { dispatchOpenMasterRosterTab } from '../../utils/schoolMasterSync';
 import {
   formatClassSectionLabel,
   formatRollDigits,
-  lookupStudentInRosters,
 } from '../../utils/omrRosterStore';
 import {
-  buildMultilingualDemoBatch,
-  computeFeedbackTier,
-  exportBatchEvaluationsCsv,
-  exportBatchEvaluationsExcel,
-  exportSingleEvaluationCsv,
-  exportSingleEvaluationExcel,
-  inferDetectedScript,
+  normalizeRollKey,
+  subscribeEcosystemSync,
+} from '../../utils/schoolMasterSync';
+import {
+  getStudentTodayAttendanceStatusMap,
+  saveUnifiedEvaluationResult,
+  sortStudentsByRollAndName,
+} from '../../utils/evaluationSyncService';
+import {
+  computeCbseQualitativeFeedback,
   loadSavedSchoolName,
   loadSavedSubjectiveEvaluations,
   recalculateEvaluationTotals,
@@ -75,40 +73,6 @@ interface SubjectiveEvaluatorProps {
 type AttachedFileItem = PersistedKeyAttachment & {
   preprocessNote?: string;
 };
-
-const SAMPLE_ANSWER_KEY = `Q1 (3 Marks) - Photosynthesis:
-Define photosynthesis and write its balanced chemical equation.
-Key Points:
-- Process by which green plants prepare glucose/food using sunlight, chlorophyll, carbon dioxide, and water (1.5 marks)
-- Balanced equation: 6CO2 + 6H2O -> C6H12O6 + 6O2 in presence of sunlight & chlorophyll (1.5 marks)
-
-Q2 (4 Marks) - Ohm's Law & Numerical:
-State Ohm's law and calculate current when a 12V battery is connected across a 4 ohm resistor.
-Key Points:
-- At constant temperature, current (I) flowing through a conductor is directly proportional to potential difference (V) across its ends; V = I × R (2 marks)
-- Formula I = V / R (1 mark)
-- Calculation: I = 12 / 4 = 3 A with correct unit Ampere (1 mark)
-
-Q3 (3 Marks) - Renewable vs Non-Renewable Energy:
-State three differences between renewable and non-renewable sources of energy with examples.
-Key Points:
-- Replenishable naturally vs finite/exhaustible (1 mark)
-- Eco-friendly / low pollution vs causes air pollution & greenhouse gases (1 mark)
-- Examples: Solar/Wind/Hydro vs Coal/Petroleum/Natural Gas (1 mark)`;
-
-const SAMPLE_STUDENT_SHEET = `Student Name: Ananya Mohanty | Roll No: 14 | Class 10 Science
-
-Ans 1:
-Photosynthesis is the process by which green plants make their own food using sunlight, water, and carbon dioxide in the presence of chlorophyll.
-Equation: CO2 + H2O -> C6H12O6 + O2
-
-Ans 2:
-Ohm's Law states that voltage is directly proportional to current (V = IR).
-Given V = 12V, R = 4 ohm.
-I = V / R = 12 / 4 = 3.
-
-Ans 3:
-Renewable energy sources can be used again and again and do not finish, like solar energy and wind energy. Non-renewable sources like coal and petrol will finish one day and cause pollution.`;
 
 const FILE_ACCEPT_DOCS_AND_IMAGES =
   'image/*,.heic,.heif,image/heic,image/heif,application/pdf';
@@ -274,10 +238,10 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
   const isOr = lang === 'or';
   const { user, authReady, profileReady } = useFirebaseAuth();
   const {
+    schoolId,
     rosters,
     activeClassId,
     setActiveClassId,
-    updateRosters,
     totalStudentsCount,
   } = useSharedClassRosters();
 
@@ -305,11 +269,10 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
   );
   const [keyNotice, setKeyNotice] = useState<string | null>(null);
 
-  // Step 2: Student Answer Sheet state (linked to Shared Class & Student Roster)
+  // Step 2: Student Answer Sheet state (strictly linked to Shared Class & Student Roster)
   const [selectedStudentId, setSelectedStudentId] = useState('');
   const [studentName, setStudentName] = useState('');
   const [rollNo, setRollNo] = useState('');
-  const [studentAnswerText, setStudentAnswerText] = useState('');
   const [studentSheetFiles, setStudentSheetFiles] = useState<AttachedFileItem[]>([]);
   const [fastEnhanceEnabled, setFastEnhanceEnabled] = useState(true);
 
@@ -321,19 +284,24 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
   const [savedEvaluations, setSavedEvaluations] = useState<SubjectiveEvaluationRecord[]>(() =>
     loadSavedSubjectiveEvaluations()
   );
-  const [activeEvalId, setActiveEvalId] = useState<string | null>(() => {
-    const existing = loadSavedSubjectiveEvaluations();
-    return existing[0]?.id ?? null;
-  });
   const [selectedEvalIds, setSelectedEvalIds] = useState<Set<string>>(() => {
     const existing = loadSavedSubjectiveEvaluations();
     return new Set(existing.map((r) => r.id));
   });
   const [registerClassFilter, setRegisterClassFilter] = useState<string>('ALL');
+  const [activeArchiveKey, setActiveArchiveKey] = useState<string | null>(null);
+  const [confirmDeleteArchiveKey, setConfirmDeleteArchiveKey] = useState<string | null>(null);
 
   const keyFileInputRef = useRef<HTMLInputElement | null>(null);
   const studentFileInputRef = useRef<HTMLInputElement | null>(null);
   const studentCameraInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [expandedRosterRowId, setExpandedRosterRowId] = useState<string | null>(null);
+  const [attendanceTick, setAttendanceTick] = useState(0);
+
+  useEffect(() => {
+    return subscribeEcosystemSync(['attendance'], () => setAttendanceTick((v) => v + 1));
+  }, []);
 
   const activeClass = useMemo(
     () => rosters.find((c) => c.id === activeClassId) ?? rosters[0] ?? null,
@@ -346,10 +314,74 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
 
   const sortedClassStudents = useMemo(() => {
     if (!activeClass) return [];
-    return [...activeClass.students].sort((a, b) =>
-      a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true })
-    );
+    return sortStudentsByRollAndName(activeClass.students);
   }, [activeClass]);
+
+  const todayAttendanceMap = useMemo(() => {
+    if (!activeClass) return new Map<string, 'Present' | 'Absent' | 'Late' | 'Excused'>();
+    return getStudentTodayAttendanceStatusMap(
+      activeClass.id,
+      activeClass.className,
+      activeClass.section
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeClass, attendanceTick]);
+
+  const syncedSubjectiveRows = useMemo(() => {
+    const classEvals = savedEvaluations.filter((rec) => {
+      if (activeClass && rec.classSectionId && rec.classSectionId === activeClass.id) return true;
+      if (
+        rec.className &&
+        rec.className.trim().toLowerCase() === resolvedClassName.trim().toLowerCase()
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    const examSubjectEvals = classEvals.filter((rec) => {
+      const sameTitle =
+        !examTitle.trim() ||
+        rec.examTitle.trim().toLowerCase() === examTitle.trim().toLowerCase();
+      const sameSubj =
+        !subject.trim() ||
+        rec.subject.trim().toLowerCase() === subject.trim().toLowerCase();
+      return sameTitle && sameSubj;
+    });
+
+    const pool = examSubjectEvals.length > 0 ? examSubjectEvals : classEvals;
+
+    return sortedClassStudents.map((stu) => {
+      const rollKey = normalizeRollKey(stu.rollNumber);
+      const matched =
+        pool.find((rec) => {
+          if (rec.studentId && (rec.studentId === stu.id || rec.studentId === stu.uid)) {
+            return true;
+          }
+          if (rollKey && normalizeRollKey(rec.rollNo) === rollKey) return true;
+          return false;
+        }) ?? null;
+
+      const attStatus =
+        todayAttendanceMap.get(`id:${stu.id}`) ??
+        (stu.uid ? todayAttendanceMap.get(`id:${stu.uid}`) : undefined) ??
+        (rollKey ? todayAttendanceMap.get(`roll:${rollKey}`) : undefined);
+
+      return {
+        student: stu,
+        record: matched,
+        syncStatus: matched ? ('Evaluated' as const) : attStatus === 'Absent' ? ('Absent' as const) : ('Pending' as const),
+      };
+    });
+  }, [
+    activeClass,
+    examTitle,
+    resolvedClassName,
+    savedEvaluations,
+    sortedClassStudents,
+    subject,
+    todayAttendanceMap,
+  ]);
 
   // Hydrate any large Answer Key files stored in IndexedDB on mount
   useEffect(() => {
@@ -424,9 +456,6 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
             ? new Set(cloudRecords.map((r) => r.id))
             : prev
         );
-        setActiveEvalId((curr) =>
-          curr && cloudRecords.some((r) => r.id === curr) ? curr : cloudRecords[0]?.id ?? null
-        );
       },
       (err) => {
         setEvalError(err.message);
@@ -459,9 +488,68 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
     });
   }, [savedEvaluations]);
 
-  const activeEvaluation = useMemo(
-    () => savedEvaluations.find((item) => item.id === activeEvalId) ?? null,
-    [savedEvaluations, activeEvalId]
+  // Build Exam History / Archive sessions grouped by Exam Title + Class + Subject
+  const buildArchiveKey = (title: string, cls: string, subj: string) =>
+    `${title.trim().toLowerCase()}||${cls.trim().toLowerCase()}||${subj.trim().toLowerCase()}`;
+
+  const subjectiveArchives = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        examTitle: string;
+        className: string;
+        subject: string;
+        latestDate: string;
+        paperCount: number;
+        avgPct: number;
+        pctSum: number;
+        records: SubjectiveEvaluationRecord[];
+      }
+    >();
+
+    for (const r of savedEvaluations) {
+      const title = (r.examTitle || 'Untitled Subjective Exam').trim();
+      const cls = (r.className || 'Class 10').trim();
+      const subj = (r.subject || 'General').trim();
+      const key = buildArchiveKey(title, cls, subj);
+      const dateStr = (r.evaluatedAt || '').slice(0, 10) || '—';
+
+      const existing = map.get(key);
+      if (existing) {
+        existing.records.push(r);
+        existing.paperCount += 1;
+        existing.pctSum += Number.isFinite(r.percentage) ? r.percentage : 0;
+        if (dateStr > existing.latestDate) existing.latestDate = dateStr;
+      } else {
+        map.set(key, {
+          key,
+          examTitle: title,
+          className: cls,
+          subject: subj,
+          latestDate: dateStr,
+          paperCount: 1,
+          avgPct: 0,
+          pctSum: Number.isFinite(r.percentage) ? r.percentage : 0,
+          records: [r],
+        });
+      }
+    }
+
+    return Array.from(map.values())
+      .map((item) => ({
+        ...item,
+        avgPct: item.paperCount > 0 ? Math.round(item.pctSum / item.paperCount) : 0,
+      }))
+      .sort((a, b) => b.latestDate.localeCompare(a.latestDate));
+  }, [savedEvaluations]);
+
+  const activeArchive = useMemo(
+    () =>
+      activeArchiveKey
+        ? subjectiveArchives.find((a) => a.key === activeArchiveKey) ?? null
+        : null,
+    [subjectiveArchives, activeArchiveKey]
   );
 
   // Unique class options present in evaluated papers for batch filtering
@@ -473,32 +561,16 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [savedEvaluations]);
 
-  // Merit-sorted list of evaluations filtered by selected class/section
-  const meritSortedRegister = useMemo(() => {
-    const filtered =
-      registerClassFilter === 'ALL'
-        ? savedEvaluations
-        : savedEvaluations.filter((r) => r.className === registerClassFilter);
-
-    return [...filtered].sort((a, b) => {
-      if (b.totalMarksAwarded !== a.totalMarksAwarded) {
-        return b.totalMarksAwarded - a.totalMarksAwarded;
-      }
-      if (b.percentage !== a.percentage) {
-        return b.percentage - a.percentage;
-      }
-      return a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true });
-    });
-  }, [savedEvaluations, registerClassFilter]);
-
-  const selectedRecordsForPdf = useMemo(
-    () => meritSortedRegister.filter((r) => selectedEvalIds.has(r.id)),
-    [meritSortedRegister, selectedEvalIds]
-  );
+  const filteredEvaluations = useMemo(() => {
+    const source = activeArchive ? activeArchive.records : savedEvaluations;
+    return registerClassFilter === 'ALL'
+      ? source
+      : source.filter((r) => r.className === registerClassFilter);
+  }, [activeArchive, savedEvaluations, registerClassFilter]);
 
   const allVisibleSelected =
-    meritSortedRegister.length > 0 &&
-    meritSortedRegister.every((r) => selectedEvalIds.has(r.id));
+    filteredEvaluations.length > 0 &&
+    filteredEvaluations.every((r) => selectedEvalIds.has(r.id));
 
   const toggleSelectEval = (id: string) => {
     setSelectedEvalIds((prev) => {
@@ -513,45 +585,34 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
     if (allVisibleSelected) {
       setSelectedEvalIds((prev) => {
         const next = new Set(prev);
-        for (const r of meritSortedRegister) next.delete(r.id);
+        for (const r of filteredEvaluations) next.delete(r.id);
         return next;
       });
     } else {
       setSelectedEvalIds((prev) => {
         const next = new Set(prev);
-        for (const r of meritSortedRegister) next.add(r.id);
+        for (const r of filteredEvaluations) next.add(r.id);
         return next;
       });
     }
   };
 
-  const handleLoadMultilingualDemoBatch = () => {
-    const demoBatch = buildMultilingualDemoBatch(resolvedClassName, schoolName);
-    setSavedEvaluations((prev) => {
-      const demoIds = new Set(demoBatch.map((d) => d.id));
-      return [...demoBatch, ...prev.filter((item) => !demoIds.has(item.id))];
-    });
-    setActiveEvalId(demoBatch[0].id);
-    setRegisterClassFilter('ALL');
-    setSelectedEvalIds((prev) => {
-      const next = new Set(prev);
-      for (const d of demoBatch) next.add(d.id);
-      return next;
-    });
-    setPurgeBanner(
-      isOr
-        ? 'ଓଡ଼ିଆ, ହିନ୍ଦୀ ଓ ଇଂରାଜୀ ବହୁଭାଷୀ ନମୁନା ବ୍ୟାଚ୍ (୪ ଜଣ ଛାତ୍ର) ଲୋଡ୍ ହେଲା — ତଳେ ଥିବା A4 PDF ରିପୋର୍ଟ ଯାଞ୍ଚ କରନ୍ତୁ।'
-        : 'Loaded 4-student multilingual demo batch (Odia, Hindi & English) — scroll down to preview and download the merit-sorted A4 PDF report.'
-    );
-  };
 
   const handleSelectRosterStudent = (studentId: string) => {
     setSelectedStudentId(studentId);
-    if (!studentId || !activeClass) return;
+    if (!studentId || !activeClass) {
+      setStudentName('');
+      setRollNo('');
+      return;
+    }
     const stu = activeClass.students.find((s) => s.id === studentId);
     if (stu) {
       setStudentName(stu.name);
       setRollNo(formatRollDigits(stu.rollNumber, activeClass.rollDigits));
+      setEvalError(null);
+    } else {
+      setStudentName('');
+      setRollNo('');
     }
   };
 
@@ -680,37 +741,33 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
     }
   };
 
-  const handleLoadSamplePaper = () => {
-    const firstStu = sortedClassStudents[0];
-    setExamTitle('Class 10 Science — Mid-Term Subjective');
-    setSubject('Science');
-    setStrictness('balanced');
-    setAnswerKeyText(SAMPLE_ANSWER_KEY);
-    setAnswerKeyFiles([]);
-    if (firstStu && activeClass) {
-      setSelectedStudentId(firstStu.id);
-      setStudentName(firstStu.name);
-      setRollNo(formatRollDigits(firstStu.rollNumber, activeClass.rollDigits));
-    } else {
-      setSelectedStudentId('');
-      setStudentName('Ananya Mohanty');
-      setRollNo('14');
-    }
-    setStudentAnswerText(SAMPLE_STUDENT_SHEET);
-    setStudentSheetFiles([]);
-    setEvalError(null);
-  };
 
   const handleEvaluatePaper = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!studentAnswerText.trim() && studentSheetFiles.length === 0) {
+
+    const linkedStudent = activeClass?.students.find((s) => s.id === selectedStudentId) ?? null;
+    if (!activeClass || !linkedStudent) {
       setEvalError(
         isOr
-          ? 'ଦୟାକରି ଛାତ୍ରଙ୍କ ଉତ୍ତର ଖାତାର ଫଟୋ/PDF ଅପଲୋଡ୍ କରନ୍ତୁ କିମ୍ବା ଉତ୍ତର ପେଷ୍ଟ କରନ୍ତୁ।'
-          : 'Please upload the Student Answer Sheet photo/PDF or paste their written answers.'
+          ? 'ଦୟାକରି ପ୍ରଥମେ ଶ୍ରେଣୀ ତାଲିକାରୁ ଜଣେ ଛାତ୍ର/ଛାତ୍ରୀଙ୍କୁ ବାଛନ୍ତୁ (ନାମ ଓ ରୋଲ୍ ସ୍ୱୟଂଚାଳିତ ଭାବେ ଆସିବ)।'
+          : 'Please select a student from the active class roster first. Name and Roll No. auto-populate directly from the roster.'
       );
       return;
     }
+
+    if (studentSheetFiles.length === 0) {
+      setEvalError(
+        isOr
+          ? 'ଦୟାକରି ଉତ୍ତର ଖାତାର ଫଟୋ / HEIC / PDF ଅପଲୋଡ୍ କରନ୍ତୁ କିମ୍ବା କ୍ୟାମେରାରେ ସ୍କାନ୍ କରନ୍ତୁ।'
+          : 'Please upload pages (Image / HEIC / PDF) or scan a page via camera before evaluating.'
+      );
+      return;
+    }
+
+    const lockedStudentName = linkedStudent.name;
+    const lockedRollNo = formatRollDigits(linkedStudent.rollNumber, activeClass.rollDigits);
+    const lockedClassId = activeClass.id;
+    const lockedClassName = formatClassSectionLabel(activeClass);
 
     setEvaluating(true);
     setEvalError(null);
@@ -725,13 +782,13 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
           schoolName,
           examTitle,
           subject,
-          className: resolvedClassName,
-          studentName,
-          rollNo,
+          className: lockedClassName,
+          studentName: lockedStudentName,
+          rollNo: lockedRollNo,
           strictness,
           answerKeyText,
           answerKeyFiles: answerKeyFiles.map((f) => ({ dataUrl: f.dataUrl, name: f.name })),
-          studentAnswerText,
+          studentAnswerText: '',
           studentSheetFiles: studentSheetFiles.map((f) => ({ dataUrl: f.dataUrl, name: f.name })),
           lang,
         }),
@@ -743,44 +800,47 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
       }
 
       const rawRecord = data as SubjectiveEvaluationRecord;
-
-      // Auto-resolve student against Shared Class & Student Database if matched by roll number
-      let finalStudentName = rawRecord.studentName;
-      let finalRollNo = rawRecord.rollNo;
-      let finalStudentId = selectedStudentId || undefined;
-      let finalClassId = activeClass?.id || undefined;
-      let finalClassName = resolvedClassName;
-
-      if (!finalStudentId && finalRollNo && finalRollNo !== '-') {
-        const lookup = lookupStudentInRosters({
-          rosters,
-          rollNumber: finalRollNo,
-          preferredClassSectionId: activeClass?.id || null,
-        });
-        if (lookup.matched && lookup.student && lookup.classSection) {
-          finalStudentId = lookup.student.id;
-          finalClassId = lookup.classSection.id;
-          finalClassName = formatClassSectionLabel(lookup.classSection);
-          if (!studentName.trim()) {
-            finalStudentName = lookup.student.name;
-          }
-          finalRollNo = lookup.normalizedRoll;
-        }
-      }
+      const cbseFeedback = computeCbseQualitativeFeedback(rawRecord.percentage);
 
       const record: SubjectiveEvaluationRecord = {
         ...rawRecord,
-        classSectionId: finalClassId,
-        className: finalClassName,
-        studentId: finalStudentId,
-        studentName: finalStudentName,
-        rollNo: finalRollNo,
+        classSectionId: lockedClassId,
+        className: lockedClassName,
+        studentId: linkedStudent.id,
+        studentName: lockedStudentName,
+        rollNo: lockedRollNo,
+        feedbackTier: cbseFeedback.tier,
+        qualitativeFeedback: cbseFeedback.remark,
       };
 
       // Sync marks immediately to Firestore when signed in (triggers Cloud Function cleanup too)
       if (user && profileReady) {
         await saveSubjectiveEvalToFirestore(user.uid, record);
       }
+
+      // Bi-directional result sync directly under student UID/Roll No + schoolId
+      void saveUnifiedEvaluationResult({
+        id: `subj_${record.id}`,
+        schoolId,
+        studentUid: linkedStudent.uid || linkedStudent.id,
+        userId: linkedStudent.userId || linkedStudent.admissionNo,
+        rollNo: lockedRollNo,
+        studentName: lockedStudentName,
+        class: activeClass.className,
+        section: activeClass.section || 'A',
+        classSectionId: lockedClassId,
+        subject: record.subject || subject || 'General',
+        examId: buildArchiveKey(
+          record.examTitle || examTitle || 'Subjective Exam',
+          lockedClassName,
+          record.subject || subject || 'General'
+        ),
+        examTitle: record.examTitle || examTitle || 'Subjective Exam',
+        type: 'SUBJECTIVE',
+        marksObtained: record.totalMarksAwarded,
+        maxMarks: record.totalMaxMarks,
+        timestamp: record.evaluatedAt || new Date().toISOString(),
+      }).catch(() => undefined);
 
       // Immediately confirm server-side zero-retention cleanup of student answer copy after marks sync
       let purgedAt = record.answerCopyPurgedAt || new Date().toISOString();
@@ -815,11 +875,16 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
         next.add(finalizedRecord.id);
         return next;
       });
-      setActiveEvalId(finalizedRecord.id);
+      setActiveArchiveKey(
+        buildArchiveKey(
+          finalizedRecord.examTitle || examTitle || 'Untitled Subjective Exam',
+          finalizedRecord.className || resolvedClassName,
+          finalizedRecord.subject || subject || 'General'
+        )
+      );
 
       // Clear temporary student sheet copies from browser memory immediately after marks are synced
       setStudentSheetFiles([]);
-      setStudentAnswerText('');
       setSelectedStudentId('');
       setStudentName('');
       setRollNo('');
@@ -843,15 +908,14 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
   };
 
   // Allow teacher to manually fine-tune any AI-assigned question mark with instant recalculation + cloud sync
-  const handleManualMarkAdjust = (questionIndex: number, rawValue: string) => {
-    if (!activeEvaluation) return;
+  const handleManualMarkAdjust = (recordId: string, questionIndex: number, rawValue: string) => {
     const parsed = Number(rawValue);
     if (!Number.isFinite(parsed)) return;
 
     let updatedForCloud: SubjectiveEvaluationRecord | null = null;
     setSavedEvaluations((prev) =>
       prev.map((rec) => {
-        if (rec.id !== activeEvaluation.id) return rec;
+        if (rec.id !== recordId) return rec;
         const nextQuestions = rec.questions.map((q, idx) => {
           if (idx !== questionIndex) return q;
           const clamped = Math.max(0, Math.min(q.maxMarks, Math.round(parsed * 2) / 2));
@@ -873,14 +937,44 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
         // Offline cache will reconcile automatically
       });
     }
+
+    if (updatedForCloud) {
+      const rec: SubjectiveEvaluationRecord = updatedForCloud;
+      const clsMatch =
+        rosters.find((c) => c.id === rec.classSectionId) ?? activeClass;
+      const stuMatch = clsMatch?.students.find(
+        (s) =>
+          s.id === rec.studentId ||
+          s.uid === rec.studentId ||
+          (rec.rollNo && normalizeRollKey(s.rollNumber) === normalizeRollKey(rec.rollNo))
+      );
+      void saveUnifiedEvaluationResult({
+        id: `subj_${rec.id}`,
+        schoolId,
+        studentUid: stuMatch?.uid || rec.studentId || rec.rollNo || rec.id,
+        userId: stuMatch?.userId || stuMatch?.admissionNo,
+        rollNo: rec.rollNo,
+        studentName: rec.studentName,
+        class: clsMatch?.className || rec.className || 'Class',
+        section: clsMatch?.section || 'A',
+        classSectionId: rec.classSectionId || clsMatch?.id || '',
+        subject: rec.subject || subject || 'General',
+        examId: buildArchiveKey(
+          rec.examTitle || examTitle || 'Subjective Exam',
+          rec.className || resolvedClassName,
+          rec.subject || subject || 'General'
+        ),
+        examTitle: rec.examTitle || examTitle || 'Subjective Exam',
+        type: 'SUBJECTIVE',
+        marksObtained: rec.totalMarksAwarded,
+        maxMarks: rec.totalMaxMarks,
+        timestamp: new Date().toISOString(),
+      }).catch(() => undefined);
+    }
   };
 
   const handleDeleteEvaluationRecord = (rec: SubjectiveEvaluationRecord) => {
     setSavedEvaluations((prev) => prev.filter((item) => item.id !== rec.id));
-    if (activeEvalId === rec.id) {
-      const next = savedEvaluations.find((item) => item.id !== rec.id);
-      setActiveEvalId(next?.id ?? null);
-    }
     if (user && profileReady) {
       void deleteSubjectiveEvalFromFirestore(user.uid, rec.id).catch(() => {
         // Ignore transient offline delete errors
@@ -888,11 +982,53 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
     }
   };
 
+  const handleOpenArchive = (archive: (typeof subjectiveArchives)[number]) => {
+    setActiveArchiveKey(archive.key);
+    setExamTitle(archive.examTitle);
+    setSubject(archive.subject);
+    setRegisterClassFilter('ALL');
+    const matchedClass = rosters.find(
+      (c) => formatClassSectionLabel(c).toLowerCase() === archive.className.toLowerCase()
+    );
+    if (matchedClass) {
+      setActiveClassId(matchedClass.id);
+    }
+    setSelectedEvalIds(new Set(archive.records.map((r) => r.id)));
+  };
+
+  const handleDeleteArchive = (archive: (typeof subjectiveArchives)[number]) => {
+    const deleteIds = new Set(archive.records.map((r) => r.id));
+    setSavedEvaluations((prev) => prev.filter((item) => !deleteIds.has(item.id)));
+    if (activeArchiveKey === archive.key) {
+      setActiveArchiveKey(null);
+    }
+    setConfirmDeleteArchiveKey(null);
+    if (user && profileReady) {
+      for (const rec of archive.records) {
+        void deleteSubjectiveEvalFromFirestore(user.uid, rec.id).catch(() => {
+          // Ignore transient offline delete errors
+        });
+      }
+    }
+  };
+
+  const handleNewSubjectiveSession = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    setActiveArchiveKey(null);
+    setConfirmDeleteArchiveKey(null);
+    setExamTitle(isOr ? `ନୂଆ ପରୀକ୍ଷା (${today})` : `Subjective Exam (${today})`);
+    setSelectedStudentId('');
+    setStudentName('');
+    setRollNo('');
+    setStudentSheetFiles([]);
+    setEvalError(null);
+    setRegisterClassFilter('ALL');
+  };
+
   const handleClearStudentForNext = () => {
     setSelectedStudentId('');
     setStudentName('');
     setRollNo('');
-    setStudentAnswerText('');
     setStudentSheetFiles([]);
     setEvalError(null);
   };
@@ -902,130 +1038,179 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
   return (
     <div className="space-y-6">
       {/* HEADER BAR */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <p className="text-xs font-semibold text-indigo-800">
-              {isOr
-                ? 'AI ଶିକ୍ଷକ ମୂଲ୍ୟାଙ୍କନ · ସମାନ ଶ୍ରେଣୀ-ଛାତ୍ର ଡାଟାବେସ୍ ଓ ସୁରକ୍ଷିତ ଅଟୋ-ଡିଲିଟ୍'
-                : 'AI Teacher Grader · Shared Class Database & Zero-Retention Student Copy Cleanup'}
-            </p>
-            <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-950">
-              {isOr ? 'ବିଷୟଭିତ୍ତିକ ଉତ୍ତର ଖାତା ମୂଲ୍ୟାଙ୍କନ' : 'Subjective Paper Evaluation'}
+      <section className="rounded-2xl border-2 border-slate-900 bg-white p-4 sm:p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-950">
+              {isOr ? 'ବିଷୟଭିତ୍ତିକ ମୂଲ୍ୟାଙ୍କନ' : 'Subjective Evaluation'}
             </h2>
-            <p className="text-xs sm:text-sm text-slate-600 max-w-2xl">
-              {isOr
-                ? 'ଅପଲୋଡ୍ ହୋଇଥିବା ଉତ୍ତର ସୂଚୀ ଲୋକାଲ୍ ଷ୍ଟୋରେଜ୍‌ରେ ସୁରକ୍ଷିତ ରହେ। ମାର୍କ ସିଙ୍କ୍ ହେବା ମାତ୍ରେ ଛାତ୍ରଙ୍କ ଉତ୍ତର ଖାତା ସର୍ଭରରୁ ଅଟୋ-ଡିଲିଟ୍ ହୋଇଯାଏ। OMR ଓ Subjective ପାଇଁ ଗୋଟିଏ ଶ୍ରେଣୀ ତାଲିକା ବ୍ୟବହାର ହୁଏ।'
-                : 'Uploaded Answer Keys stay saved in local storage until you manually delete them. Student answer copies are deleted from the server immediately after marks sync, and student rosters stay linked with OMR.'}
+            <p className="text-xs sm:text-sm font-medium text-slate-600 mt-0.5">
+              {isOr ? 'AI ଖାତା ମୂଲ୍ୟାଙ୍କନ ଓ ପରୀକ୍ଷା ଇତିହାସ' : 'AI paper grading & saved exam archive'}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setShowRosterDrawer((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer min-h-[42px] transition ${
-                showRosterDrawer
-                  ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
-                  : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
-              }`}
+              onClick={handleNewSubjectiveSession}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 active:scale-[0.98] text-white px-3.5 py-2.5 text-xs sm:text-sm font-bold whitespace-nowrap cursor-pointer min-h-[44px] shadow-xs"
+            >
+              <Plus className="w-4 h-4 shrink-0" strokeWidth={2.5} />
+              <span>{isOr ? '+ ନୂଆ ମୂଲ୍ୟାଙ୍କନ' : '+ New Subjective Evaluation'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => dispatchOpenMasterRosterTab()}
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-slate-300 bg-white text-slate-800 hover:bg-slate-50 px-3.5 py-2.5 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer min-h-[44px] transition"
             >
               <Users className="w-4 h-4 text-emerald-700 shrink-0" />
               <span>
                 {isOr
-                  ? `ସମାନ ଶ୍ରେଣୀ ତାଲିକା (${rosters.length} · ${totalStudentsCount})`
-                  : `Shared Classes (${rosters.length} · ${totalStudentsCount})`}
+                  ? `ମାଷ୍ଟର ରୋଷ୍ଟର୍ (${rosters.length} · ${totalStudentsCount})`
+                  : `Master Roster (${rosters.length} · ${totalStudentsCount})`}
               </span>
             </button>
-
-            <button
-              type="button"
-              onClick={handleLoadSamplePaper}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
-            >
-              <Sparkles className="w-4 h-4 text-indigo-700 shrink-0" />
-              <span>{isOr ? 'ନମୁନା ପ୍ରଶ୍ନ ଓ ଖାତା' : 'Load Sample Paper'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleLoadMultilingualDemoBatch}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-indigo-900 hover:bg-indigo-100 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
-            >
-              <FileDown className="w-4 h-4 text-indigo-700 shrink-0" />
-              <span>
-                {isOr
-                  ? 'ବହୁଭାଷୀ ଡେମୋ ବ୍ୟାଚ୍ (Odia/Hindi/Eng)'
-                  : 'Demo Merit Batch (Odia/Hindi/Eng)'}
-              </span>
-            </button>
-
-            {savedEvaluations.length > 0 && (
-              <button
-                type="button"
-                onClick={() => exportBatchEvaluationsExcel(savedEvaluations)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 text-white px-3.5 py-2.5 text-xs sm:text-sm font-semibold hover:bg-emerald-900 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
-              >
-                <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                <span>
-                  {isOr
-                    ? `ସବୁ ଛାତ୍ର Excel (${savedEvaluations.length})`
-                    : `Export Class Excel (${savedEvaluations.length})`}
-                </span>
-              </button>
-            )}
           </div>
         </div>
       </section>
 
-      {/* SHARED CLASS & STUDENT DATABASE MANAGER DRAWER (SAME SOURCE AS OMR TAB) */}
-      {showRosterDrawer && (
-        <section className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 sm:p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-950 flex items-center gap-2">
-                <Users className="w-4 h-4 text-emerald-700" />
-                <span>
-                  {isOr
-                    ? 'ସମାନ ଶ୍ରେଣୀ ଓ ଛାତ୍ର ଡାଟାବେସ୍ (OMR + Subjective)'
-                    : 'Shared Class & Student Database (Linked with OMR Scanner)'}
-                </span>
-              </h3>
-              <p className="text-xs text-slate-600 mt-0.5">
+      {/* SAVED SUBJECTIVE EVALUATIONS / EXAM HISTORY ARCHIVE */}
+      <section className="rounded-2xl border-2 border-slate-900 bg-white p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-9 h-9 rounded-xl bg-indigo-700 text-white inline-flex items-center justify-center shrink-0">
+              <History className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <h3 className="text-base sm:text-lg font-extrabold text-slate-950 truncate">
                 {isOr
-                  ? 'ଏଠାରେ ଥରେ ଶ୍ରେଣୀ କିମ୍ବା ଛାତ୍ର ଯୋଗ/ସମ୍ପାଦନ କଲେ OMR ଓ ବିଷୟଭିତ୍ତିକ ମୂଲ୍ୟାଙ୍କନ ଉଭୟରେ ତୁରନ୍ତ ଉପଲବ୍ଧ ହେବ।'
-                  : 'Add or update classes and students once — changes sync automatically across both OMR and Subjective evaluation.'}
+                  ? 'ସେଭ୍ ବିଷୟଭିତ୍ତିକ ପରୀକ୍ଷା ଇତିହାସ'
+                  : 'Saved Subjective Evaluations / Exam History'}
+              </h3>
+              <p className="text-xs font-mono tabular-nums text-slate-600">
+                {subjectiveArchives.length}{' '}
+                {subjectiveArchives.length === 1 ? 'exam archive' : 'exam archives'} ·{' '}
+                {savedEvaluations.length} {savedEvaluations.length === 1 ? 'paper' : 'papers'}
               </p>
             </div>
+          </div>
+
+          {activeArchive && (
             <button
               type="button"
-              onClick={() => setShowRosterDrawer(false)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              onClick={() => {
+                setActiveArchiveKey(null);
+                setSelectedEvalIds(new Set(savedEvaluations.map((r) => r.id)));
+              }}
+              className="rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer min-h-[40px]"
             >
-              <X className="w-3.5 h-3.5" />
-              <span>{isOr ? 'ବନ୍ଦ କରନ୍ତୁ' : 'Close'}</span>
+              {isOr ? 'ସବୁ ପରୀକ୍ଷା ଦେଖନ୍ତୁ' : 'Show All Exams'}
             </button>
+          )}
+        </div>
+
+        {subjectiveArchives.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center">
+            <Calendar className="w-7 h-7 text-slate-300 mx-auto mb-1.5" />
+            <p className="text-sm font-bold text-slate-800">
+              {isOr ? 'କୌଣସି ସେଭ୍ ମୂଲ୍ୟାଙ୍କନ ନାହିଁ' : 'No saved evaluations yet'}
+            </p>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isOr ? 'ପ୍ରଥମ ଖାତା ମୂଲ୍ୟାଙ୍କନ କଲେ ଏଠାରେ ସେଭ୍ ହେବ।' : 'Graded sessions archive automatically here.'}
+            </p>
           </div>
-          <ClassRosterManager
-            lang={lang}
-            rosters={rosters}
-            selectedClassId={activeClass?.id || ''}
-            onSelectClassId={(id) => {
-              setActiveClassId(id);
-              setSelectedStudentId('');
-            }}
-            onUpdateRosters={updateRosters}
-            onJumpToGenerator={(id) => {
-              setActiveClassId(id);
-              setShowRosterDrawer(false);
-            }}
-            onJumpToScanner={(id) => {
-              setActiveClassId(id);
-              setShowRosterDrawer(false);
-            }}
-          />
-        </section>
-      )}
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {subjectiveArchives.map((archive) => {
+              const isSelected = activeArchiveKey === archive.key;
+              return (
+                <article
+                  key={archive.key}
+                  onClick={() => handleOpenArchive(archive)}
+                  className={`rounded-2xl border-2 p-4 transition cursor-pointer flex flex-col justify-between gap-3 shadow-xs hover:shadow-sm ${
+                    isSelected
+                      ? 'border-indigo-700 bg-indigo-50/45'
+                      : 'border-slate-200 bg-white hover:border-indigo-300'
+                  }`}
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <h4 className="text-sm sm:text-base font-extrabold text-slate-950 break-words leading-snug">
+                        {archive.examTitle}
+                      </h4>
+                      {isSelected && (
+                        <CheckCircle2 className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
+                      <span className="font-mono tabular-nums">{archive.latestDate}</span>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-bold text-slate-900">{archive.className}</span>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-semibold text-slate-800">{archive.subject}</span>
+                    </div>
+
+                    <div className="flex items-center gap-2 text-xs font-mono tabular-nums pt-0.5">
+                      <span className="font-extrabold text-indigo-900">
+                        {archive.paperCount} {archive.paperCount === 1 ? 'paper' : 'papers'}
+                      </span>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-bold text-emerald-800">Avg {archive.avgPct}%</span>
+                    </div>
+                  </div>
+
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleOpenArchive(archive)}
+                      className="rounded-xl bg-slate-900 hover:bg-slate-800 text-white px-3 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+                    >
+                      {isOr ? 'ଫଳାଫଳ ଦେଖନ୍ତୁ' : 'View Results'}
+                    </button>
+
+                    {confirmDeleteArchiveKey === archive.key ? (
+                      <div className="flex items-center gap-1.5 rounded-xl border-2 border-rose-300 bg-rose-50 px-2.5 py-1.5 min-h-[40px]">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteArchive(archive)}
+                          className="text-xs font-extrabold text-rose-700 hover:underline cursor-pointer px-1"
+                        >
+                          {isOr ? 'ଡିଲିଟ୍ ନିଶ୍ଚିତ' : 'Confirm'}
+                        </button>
+                        <span className="text-rose-300">|</span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteArchiveKey(null)}
+                          className="text-xs font-bold text-slate-700 hover:underline cursor-pointer px-1"
+                        >
+                          {isOr ? 'ନା' : 'Cancel'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteArchiveKey(archive.key)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 px-2.5 py-2 text-xs font-bold cursor-pointer min-h-[40px]"
+                        aria-label={`Delete ${archive.examTitle}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>{isOr ? 'ଡିଲିଟ୍' : 'Delete Exam'}</span>
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Master Roster is now a dedicated primary navigation tab */}
 
       {/* AUTO-DELETE CONFIRMATION BANNER */}
       {purgeBanner && (
@@ -1155,7 +1340,7 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
                   type="text"
                   value={schoolName}
                   onChange={(e) => setSchoolName(e.target.value)}
-                  placeholder="Ichhapur High School"
+                  placeholder="School Sahayak"
                   className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-950 min-h-[42px]"
                 />
               </div>
@@ -1182,6 +1367,8 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
                 onChange={(e) => {
                   setActiveClassId(e.target.value);
                   setSelectedStudentId('');
+                  setStudentName('');
+                  setRollNo('');
                 }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-950 min-h-[42px]"
               >
@@ -1318,99 +1505,98 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
                   : 'Uploaded student copies are deleted automatically from the server right after marks sync'}
               </p>
             </div>
-            {(selectedStudentId ||
-              studentName ||
-              rollNo ||
-              studentAnswerText ||
-              studentSheetFiles.length > 0) && (
+            {(selectedStudentId || studentSheetFiles.length > 0) && (
               <button
                 type="button"
                 onClick={handleClearStudentForNext}
-                className="text-xs font-semibold text-slate-500 hover:text-slate-900 whitespace-nowrap cursor-pointer"
+                className="text-xs font-semibold text-slate-600 hover:text-slate-950 whitespace-nowrap cursor-pointer min-h-[36px] px-2"
               >
                 {isOr ? 'ପରବର୍ତ୍ତୀ ଛାତ୍ର' : 'Clear for Next'}
               </button>
             )}
           </div>
 
-          {/* Shared Class Student Roster Picker */}
-          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-semibold text-emerald-950 flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5 text-emerald-700" />
+          {/* Mandatory Zero-Manual Class Roster Linking */}
+          <div className="rounded-xl border-2 border-emerald-700/25 bg-emerald-50/45 p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs sm:text-sm font-bold text-emerald-950 flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span>
                   {isOr
-                    ? `${resolvedClassName} ଛାତ୍ର ତାଲିକାରୁ ବାଛନ୍ତୁ`
-                    : `Select Student from ${resolvedClassName} Roster`}
+                    ? `${resolvedClassName} ତାଲିକାରୁ ଛାତ୍ର ବାଛନ୍ତୁ (ବାଧ୍ୟତାମୂଳକ)`
+                    : `Select Student from ${resolvedClassName} Roster (Required)`}
                 </span>
               </label>
               <button
                 type="button"
-                onClick={() => setShowRosterDrawer(true)}
-                className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
+                onClick={() => dispatchOpenMasterRosterTab()}
+                className="text-xs font-bold text-emerald-800 hover:underline cursor-pointer min-h-[36px] px-1"
               >
-                {isOr ? '+ ଛାତ୍ର ଯୋଗ / ସମ୍ପାଦନ' : '+ Manage Roster'}
+                {isOr ? '+ ମାଷ୍ଟର ରୋଷ୍ଟର୍' : '+ Manage Roster'}
               </button>
             </div>
-            <select
-              value={selectedStudentId}
-              onChange={(e) => handleSelectRosterStudent(e.target.value)}
-              className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-2 text-sm text-slate-950 min-h-[40px]"
-            >
-              <option value="">
-                {sortedClassStudents.length > 0
-                  ? isOr
-                    ? '— ତାଲିକାରୁ ଛାତ୍ର ବାଛନ୍ତୁ (କିମ୍ବା ତଳେ ଟାଇପ୍ / ଅଟୋ-ଚିହ୍ନଟ) —'
-                    : '— Pick student from shared roster (or auto-detect from sheet) —'
-                  : isOr
-                  ? 'ଏହି ଶ୍ରେଣୀରେ କୌଣସି ଛାତ୍ର ନାହାନ୍ତି'
-                  : 'No students in this class yet — click Manage Roster'}
-              </option>
-              {sortedClassStudents.map((stu) => (
-                <option key={stu.id} value={stu.id}>
-                  {activeClass ? formatRollDigits(stu.rollNumber, activeClass.rollDigits) : stu.rollNumber} —{' '}
-                  {stu.name}
+
+            {sortedClassStudents.length > 0 ? (
+              <select
+                value={selectedStudentId}
+                onChange={(e) => handleSelectRosterStudent(e.target.value)}
+                required
+                aria-label={isOr ? 'ଛାତ୍ର ବାଛନ୍ତୁ' : 'Select student from class roster'}
+                className="w-full rounded-xl border-2 border-emerald-700/30 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-950 min-h-[48px]"
+              >
+                <option value="">
+                  {isOr
+                    ? '— ତାଲିକାରୁ ଛାତ୍ର/ଛାତ୍ରୀଙ୍କୁ ବାଛନ୍ତୁ —'
+                    : '— Select a student from roster —'}
                 </option>
-              ))}
-            </select>
+                {sortedClassStudents.map((stu) => (
+                  <option key={stu.id} value={stu.id}>
+                    {activeClass ? formatRollDigits(stu.rollNumber, activeClass.rollDigits) : stu.rollNumber} —{' '}
+                    {stu.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <p className="text-xs sm:text-sm font-medium text-amber-950">
+                  {isOr
+                    ? 'ଏହି ଶ୍ରେଣୀରେ କୌଣସି ଛାତ୍ର ନାହାନ୍ତି। ମୂଲ୍ୟାଙ୍କନ ପୂର୍ବରୁ ଛାତ୍ର ତାଲିକା ଯୋଗ କରନ୍ତୁ।'
+                    : 'No students in this class roster yet. Add students to enable zero-duplicate linking.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => dispatchOpenMasterRosterTab()}
+                  className="inline-flex items-center justify-center rounded-xl bg-amber-900 text-white px-3.5 py-2 text-xs font-semibold hover:bg-amber-950 shrink-0 cursor-pointer min-h-[44px]"
+                >
+                  {isOr ? 'ମାଷ୍ଟର ରୋଷ୍ଟର୍ ଖୋଲନ୍ତୁ' : 'Open Master Roster'}
+                </button>
+              </div>
+            )}
+
+            {/* Read-only Auto-Populated Name & Roll (Zero Manual Typing) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-100/80 px-3.5 py-2.5">
+                <p className="text-[11px] font-semibold text-slate-500">
+                  {isOr ? 'ଛାତ୍ର/ଛାତ୍ରୀଙ୍କ ନାମ (ଅଟୋ-ଲିଙ୍କ୍)' : 'Student Name (Auto-Linked)'}
+                </p>
+                <p className="text-sm font-bold text-slate-950 mt-0.5 min-h-[20px]">
+                  {studentName || (isOr ? 'ତାଲିକାରୁ ବାଛନ୍ତୁ' : 'Select from roster above')}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-100/80 px-3.5 py-2.5">
+                <p className="text-[11px] font-semibold text-slate-500">
+                  {isOr ? 'ରୋଲ୍ ନମ୍ବର (ଅଟୋ-ଲିଙ୍କ୍)' : 'Roll No. (Auto-Linked)'}
+                </p>
+                <p className="text-sm font-mono-tabular font-bold text-slate-950 mt-0.5 min-h-[20px]">
+                  {rollNo || '—'}
+                </p>
+              </div>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {isOr ? 'ଛାତ୍ର/ଛାତ୍ରୀଙ୍କ ନାମ (ଐଚ୍ଛିକ)' : 'Student Name (Optional)'}
-              </label>
-              <input
-                type="text"
-                value={studentName}
-                onChange={(e) => {
-                  setStudentName(e.target.value);
-                  setSelectedStudentId('');
-                }}
-                placeholder={isOr ? 'ଯଥା: ଅନନ୍ୟା ମହାନ୍ତି' : 'e.g., Ananya Mohanty (or auto-read from sheet)'}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-950 min-h-[42px]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {isOr ? 'ରୋଲ୍ ନମ୍ବର' : 'Roll No.'}
-              </label>
-              <input
-                type="text"
-                value={rollNo}
-                onChange={(e) => {
-                  setRollNo(e.target.value);
-                  setSelectedStudentId('');
-                }}
-                placeholder="014"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono-tabular text-slate-950 min-h-[42px]"
-              />
-            </div>
-          </div>
-
-          {/* Student Sheet Upload / Camera Capture */}
-          <div className="space-y-2.5">
+          {/* Dual-Mode Mobile Answer Sheet Capture (No Free-Text Input Box) */}
+          <div className="space-y-3">
             <input
               ref={studentFileInputRef}
               type="file"
@@ -1428,8 +1614,8 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
               className="hidden"
             />
 
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/40 px-3 py-2 text-xs">
-              <label className="inline-flex items-center gap-2 font-semibold text-indigo-950 cursor-pointer">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/40 px-3 py-2.5 text-xs">
+              <label className="inline-flex items-center gap-2 font-semibold text-indigo-950 cursor-pointer min-h-[32px]">
                 <input
                   type="checkbox"
                   checked={fastEnhanceEnabled}
@@ -1439,35 +1625,37 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
                 <Wand2 className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
                 <span>
                   {isOr
-                    ? 'ଦ୍ରୁତ ହସ୍ତଲିଖିତ ସ୍କାନ୍ ଉନ୍ନତିକରଣ (Auto-Crop · Deskew · Contrast)'
-                    : 'Fast Handwriting Preprocess (Auto-Crop · Auto-Deskew · Ink Contrast)'}
+                    ? 'ଦ୍ରୁତ ହସ୍ତଲିଖିତ ସ୍କାନ୍ ଉନ୍ନତିକରଣ'
+                    : 'Auto-Enhance Handwriting Scan'}
                 </span>
               </label>
               <span className="text-[11px] font-medium text-indigo-800">
-                {isOr ? 'ଓଡ଼ିଆ / ହିନ୍ଦୀ / ଇଂରାଜୀ ଅଟୋ-ଚିହ୍ନଟ' : 'Auto-detects Odia / Hindi / English'}
+                {isOr ? 'ଓଡ଼ିଆ / ହିନ୍ଦୀ / ଇଂରାଜୀ ଅଟୋ-ଚିହ୍ନଟ' : 'Odia / Hindi / English'}
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
                 disabled={convertingTarget === 'student'}
                 onClick={() => studentFileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 cursor-pointer min-h-[40px]"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-slate-900 bg-white px-4 py-3.5 text-sm font-bold text-slate-950 hover:bg-slate-50 active:bg-slate-100 disabled:opacity-60 cursor-pointer min-h-[52px]"
               >
                 {convertingTarget === 'student' ? (
-                  <Loader2 className="w-4 h-4 text-emerald-800 animate-spin" />
+                  <Loader2 className="w-5 h-5 text-emerald-800 animate-spin shrink-0" />
                 ) : (
-                  <ImagePlus className="w-4 h-4 text-emerald-800" />
+                  <ImagePlus className="w-5 h-5 text-emerald-800 shrink-0" />
                 )}
                 <span>
                   {convertingTarget === 'student'
                     ? isOr
-                      ? 'Auto-Crop ଓ ପ୍ରକ୍ରିୟାକରଣ...'
-                      : 'Enhancing & deskewing...'
-                    : isOr
-                    ? `ଉତ୍ତର ଖାତା ଫଟୋ/HEIC/PDF (${studentSheetFiles.length}/6)`
-                    : `Upload Pages / HEIC / PDF (${studentSheetFiles.length}/6)`}
+                      ? 'ପ୍ରକ୍ରିୟାକରଣ...'
+                      : 'Processing pages...'
+                    : studentSheetFiles.length > 0
+                    ? isOr
+                      ? `Upload Pages / HEIC / PDF (${studentSheetFiles.length}/6)`
+                      : `Upload Pages / HEIC / PDF (${studentSheetFiles.length}/6)`
+                    : 'Upload Pages / HEIC / PDF'}
                 </span>
               </button>
 
@@ -1475,12 +1663,20 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
                 type="button"
                 disabled={convertingTarget === 'student'}
                 onClick={() => studentCameraInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 cursor-pointer min-h-[40px]"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-emerald-800 bg-emerald-800 px-4 py-3.5 text-sm font-bold text-white hover:bg-emerald-900 active:bg-emerald-950 disabled:opacity-60 cursor-pointer min-h-[52px]"
               >
-                <Camera className="w-4 h-4 text-emerald-800" />
-                <span>{isOr ? 'କ୍ୟାମେରାରେ ଫଟୋ ଉଠାନ୍ତୁ' : 'Scan Page via Camera'}</span>
+                <Camera className="w-5 h-5 shrink-0" />
+                <span>Scan Page via Camera</span>
               </button>
             </div>
+
+            {studentSheetFiles.length === 0 && (
+              <p className="text-xs text-slate-500 text-center py-1">
+                {isOr
+                  ? 'ମୂଲ୍ୟାଙ୍କନ ପାଇଁ ସର୍ବାଧିକ ୬ଟି ପୃଷ୍ଠା (JPG / PNG / HEIC / PDF) ଅପଲୋଡ୍ କିମ୍ବା କ୍ୟାମେରାରେ ସ୍କାନ୍ କରନ୍ତୁ।'
+                  : 'Attach up to 6 pages via Upload or Camera Scan to evaluate.'}
+              </p>
+            )}
 
             {studentSheetFiles.length > 0 && (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
@@ -1506,7 +1702,7 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
                       )}
                     </div>
                     {(file.preprocessNote || file.convertedFromHeic) && (
-                      <div className="px-2 py-1 bg-white border-t border-slate-200 text-[10px] font-mono-tabular font-semibold text-emerald-900 truncate">
+                      <div className="px-2 py-1 bg-white border-t border-slate-200 text-[10px] font-mono-tabular font-semibold text-emerald-900">
                         {file.preprocessNote || 'HEIC→JPG'}
                       </div>
                     )}
@@ -1516,26 +1712,14 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
                         setStudentSheetFiles((prev) => prev.filter((item) => item.id !== file.id))
                       }
                       aria-label={`Remove page ${idx + 1}`}
-                      className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-red-700 cursor-pointer"
+                      className="absolute top-1.5 right-1.5 w-8 h-8 rounded-full bg-slate-900/85 text-white flex items-center justify-center hover:bg-red-700 cursor-pointer"
                     >
-                      <X className="w-3 h-3" />
+                      <X className="w-4 h-4" />
                     </button>
                   </div>
                 ))}
               </div>
             )}
-
-            <textarea
-              rows={6}
-              value={studentAnswerText}
-              onChange={(e) => setStudentAnswerText(e.target.value)}
-              placeholder={
-                isOr
-                  ? 'କିମ୍ବା ଛାତ୍ରଙ୍କ ଲିଖିତ ଉତ୍ତର ଏଠାରେ ଟାଇପ୍ / ପେଷ୍ଟ କରନ୍ତୁ...'
-                  : 'Or paste/type student answers directly here (optional if answer sheet photos/PDF are uploaded above)...'
-              }
-              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-xs sm:text-sm text-slate-950 leading-relaxed resize-y"
-            />
           </div>
 
           {evalError && (
@@ -1573,514 +1757,220 @@ export function SubjectiveEvaluator({ lang }: SubjectiveEvaluatorProps) {
         </section>
       </form>
 
-      {/* ACTIVE EVALUATION REPORT + DOWNLOAD CSV / EXCEL */}
-      {activeEvaluation && (
-        <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-          <div className="p-5 sm:p-6 border-b border-slate-200 space-y-5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <p className="text-xs font-semibold text-slate-500">
-                  <span>{activeEvaluation.examTitle}</span>
-                  <span aria-hidden="true"> · </span>
-                  <span>{activeEvaluation.className}</span>
-                  <span aria-hidden="true"> · </span>
-                  <span>{activeEvaluation.subject}</span>
-                </p>
-                <h3 className="text-xl sm:text-2xl font-bold text-slate-950">
-                  {activeEvaluation.studentName}{' '}
-                  <span className="text-sm font-mono-tabular font-semibold text-slate-500">
-                    ({isOr ? 'ରୋଲ୍' : 'Roll'}: {activeEvaluation.rollNo})
-                  </span>
-                </h3>
-                {activeEvaluation.answerCopyPurgedAt && (
-                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800">
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {isOr
-                        ? 'ମାର୍କ ସିଙ୍କ୍ ପରେ ଛାତ୍ରଙ୍କ ଉତ୍ତର ଖାତା ସର୍ଭରରୁ ସ୍ୱୟଂଚାଳିତ ଭାବେ ଡିଲିଟ୍ ହୋଇଛି'
-                        : 'Student answer copy auto-deleted from server after marks synced'}
-                    </span>
-                  </p>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => exportSingleEvaluationExcel(activeEvaluation)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 text-white px-4 py-2.5 text-xs sm:text-sm font-semibold hover:bg-emerald-900 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
-                >
-                  <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                  <span>{isOr ? 'Excel (.xlsx) ଡାଉନଲୋଡ୍' : 'Download Excel (.xlsx)'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => exportSingleEvaluationCsv(activeEvaluation)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 px-4 py-2.5 text-xs sm:text-sm font-semibold hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
-                >
-                  <Download className="w-4 h-4 text-emerald-800 shrink-0" />
-                  <span>{isOr ? 'CSV ଡାଉନଲୋଡ୍' : 'Download CSV'}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* 4-Column Score KPI Strip */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 pt-2 border-t border-slate-100">
-              <div className="pt-2 sm:pt-0 sm:pr-4">
-                <p className="text-xs font-semibold text-slate-500">
-                  {isOr ? 'ମୋଟ ପ୍ରାପ୍ତ ମାର୍କ' : 'Total Marks Awarded'}
-                </p>
-                <p className="text-2xl font-bold text-slate-950 font-mono-tabular mt-0.5">
-                  {activeEvaluation.totalMarksAwarded} / {activeEvaluation.totalMaxMarks}
-                </p>
-              </div>
-
-              <div className="pt-2 sm:pt-0 sm:px-4">
-                <p className="text-xs font-semibold text-slate-500">
-                  {isOr ? 'ଶତକଡ଼ା (%)' : 'Percentage'}
-                </p>
-                <p className="text-2xl font-bold text-emerald-800 font-mono-tabular mt-0.5">
-                  {activeEvaluation.percentage}%
-                </p>
-              </div>
-
-              <div className="pt-2 sm:pt-0 sm:px-4">
-                <p className="text-xs font-semibold text-slate-500">
-                  {isOr ? 'ପ୍ରଦର୍ଶନ ସ୍ତର ଓ ଗ୍ରେଡ୍' : 'Performance Tier & Grade'}
-                </p>
-                <p className="text-lg sm:text-xl font-bold text-indigo-900 mt-0.5">
-                  {activeEvaluation.feedbackTier || computeFeedbackTier(activeEvaluation.percentage)}{' '}
-                  <span className="font-mono-tabular text-sm text-slate-500">
-                    ({activeEvaluation.grade})
-                  </span>
-                </p>
-              </div>
-
-              <div className="pt-2 sm:pt-0 sm:pl-4">
-                <p className="text-xs font-semibold text-slate-500">
-                  {isOr ? 'ଚିହ୍ନିତ ଲିପି ଓ ପ୍ରଶ୍ନ' : 'Detected Script & Questions'}
-                </p>
-                <p className="text-lg sm:text-xl font-bold text-slate-950 mt-0.5">
-                  {inferDetectedScript(activeEvaluation)}{' '}
-                  <span className="font-mono-tabular text-sm text-slate-500">
-                    · {activeEvaluation.questions.length} Qs
-                  </span>
-                </p>
-              </div>
-            </div>
-
-            {activeEvaluation.overallSummary && (
-              <p className="text-sm text-slate-700 leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-4">
-                {activeEvaluation.overallSummary}
-              </p>
-            )}
+      {/* SYNCED MASTER CLASS ROSTER — CLICKABLE STUDENT EVALUATION LIST */}
+      <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 sm:px-6 py-3.5">
+          <div>
+            <h3 className="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <Users className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>
+                {isOr
+                  ? `${resolvedClassName} — ଛାତ୍ରଛାତ୍ରୀ ତାଲିକା ଓ ମୂଲ୍ୟାଙ୍କନ ସ୍ଥିତି`
+                  : `${resolvedClassName} — Synced Class Roster Evaluation List`}
+              </span>
+            </h3>
+            <p className="text-xs text-slate-600 mt-0.5 font-mono tabular-nums">
+              {syncedSubjectiveRows.filter((r) => r.syncStatus === 'Evaluated').length} /{' '}
+              {syncedSubjectiveRows.length}{' '}
+              {isOr ? 'ମୂଲ୍ୟାଙ୍କିତ · ରୋଲ୍ ନଂ କ୍ରମରେ' : 'Evaluated · Sorted by Roll No'}
+            </p>
           </div>
+          <button
+            type="button"
+            onClick={() => dispatchOpenMasterRosterTab()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>{isOr ? 'ମାଷ୍ଟର ରୋଷ୍ଟର୍' : 'Open Master Roster'}</span>
+          </button>
+        </div>
 
-          {/* Question-By-Question Marks & Detailed Improvement Feedback */}
-          <div className="p-5 sm:p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="text-base font-bold text-slate-950">
-                {isOr
-                  ? 'ପ୍ରଶ୍ନ-ଭିତ୍ତିକ ମାର୍କ ଓ ବିସ୍ତୃତ ଉନ୍ନତି ପରାମର୍ଶ'
-                  : 'Question-by-Question Marking & Detailed Feedback'}
-              </h4>
-              <p className="text-xs text-slate-500">
-                {isOr
-                  ? 'ଶିକ୍ଷକ ଚାହିଁଲେ ମାର୍କ ବାକ୍ସରେ ପରିବର୍ତ୍ତନ କରିପାରିବେ (ଅଟୋ-ହିସାବ)'
-                  : 'Teachers can fine-tune any mark inline — totals recalculate automatically'}
-              </p>
-            </div>
+        {syncedSubjectiveRows.length === 0 ? (
+          <div className="px-6 py-8 text-center text-sm text-slate-500">
+            {isOr
+              ? 'ଏହି ଶ୍ରେଣୀରେ କୌଣସି ଛାତ୍ର ନାହାନ୍ତି। Master Roster ରେ ଛାତ୍ର ଯୋଗ କରନ୍ତୁ।'
+              : 'No students in Master Class Roster for this class yet.'}
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {syncedSubjectiveRows.map(({ student: stu, record: rec, syncStatus }) => {
+              const formattedRoll = activeClass
+                ? formatRollDigits(stu.rollNumber, activeClass.rollDigits)
+                : stu.rollNumber;
+              const userIdLabel = stu.userId || stu.admissionNo || '';
+              const isExpanded = expandedRosterRowId === stu.id;
 
-            <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
-              {activeEvaluation.questions.map((q, idx) => {
-                const pct = q.maxMarks > 0 ? Math.round((q.marksAwarded / q.maxMarks) * 100) : 0;
-                const statusColor =
-                  pct >= 85
-                    ? 'text-emerald-800'
-                    : pct >= 50
-                    ? 'text-amber-700'
-                    : 'text-red-700';
+              const selectForUpload = () => {
+                handleSelectRosterStudent(stu.id);
+                setTimeout(() => {
+                  studentFileInputRef.current?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'center',
+                  });
+                }, 60);
+              };
 
-                return (
-                  <div key={`${q.questionNo}-${idx}`} className="p-4 sm:p-5 bg-white space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                          <span className="font-mono-tabular font-bold text-indigo-800">
-                            {q.questionNo}
-                          </span>
-                          <span aria-hidden="true" className="text-slate-300">
-                            ·
-                          </span>
-                          <span className={`font-bold ${statusColor}`}>{q.status}</span>
-                          {q.matchedLocation && (
-                            <>
-                              <span aria-hidden="true" className="text-slate-300">
-                                ·
-                              </span>
-                              <span className="text-slate-500 font-medium">
-                                {q.matchedLocation}
-                              </span>
-                            </>
-                          )}
+              const handleRowClick = () => {
+                if (rec) {
+                  setExpandedRosterRowId(isExpanded ? null : stu.id);
+                } else {
+                  selectForUpload();
+                }
+              };
+
+              const badgeCls =
+                syncStatus === 'Evaluated'
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : syncStatus === 'Absent'
+                  ? 'bg-rose-50 text-rose-800 border-rose-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200';
+
+              return (
+                <div key={stu.id} className="w-full">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={handleRowClick}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleRowClick();
+                      }
+                    }}
+                    className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 sm:px-6 py-3.5 cursor-pointer transition-colors ${
+                      isExpanded ? 'bg-emerald-50/40' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="inline-flex h-9 min-w-[44px] items-center justify-center rounded-lg bg-slate-100 px-2 font-mono tabular-nums text-xs font-extrabold text-slate-900 shrink-0">
+                        {formattedRoll}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-slate-900 truncate">
+                          {stu.name}
                         </div>
-                        <h5 className="text-sm sm:text-base font-bold text-slate-950">
-                          {q.questionTopic}
-                        </h5>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 font-mono">
+                          {userIdLabel && <span>ID: {userIdLabel}</span>}
+                          <span
+                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-sans font-bold ${badgeCls}`}
+                          >
+                            {syncStatus}
+                          </span>
+                        </div>
                       </div>
+                    </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0 font-mono-tabular">
-                        <label className="text-xs font-semibold text-slate-500 sr-only">
-                          Marks for {q.questionNo}
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={q.maxMarks}
-                          step={0.5}
-                          value={q.marksAwarded}
-                          onChange={(e) => handleManualMarkAdjust(idx, e.target.value)}
-                          aria-label={`Marks awarded for ${q.questionNo}`}
-                          className="w-20 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-right text-base font-bold text-slate-950"
-                        />
-                        <span className="text-sm font-bold text-slate-500">
-                          / {q.maxMarks}
+                    <div
+                      className="flex flex-wrap items-center justify-between sm:justify-end gap-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {rec ? (
+                        <span className="font-mono tabular-nums text-sm font-extrabold text-slate-900 mr-1">
+                          {rec.totalMarksAwarded} / {rec.totalMaxMarks}{' '}
+                          <span className="text-xs font-semibold text-emerald-700">
+                            ({rec.percentage}% · {rec.grade})
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-xs font-mono text-slate-400 mr-1">—</span>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={selectForUpload}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 text-xs font-semibold text-emerald-900 cursor-pointer min-h-[34px]"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{rec ? (isOr ? 'ପୁଣି ଅପଲୋଡ୍' : 'Re-evaluate') : isOr ? 'ସ୍କାନ୍ / ଅପଲୋଡ୍' : 'Scan / Upload'}</span>
+                      </button>
+
+                      {rec && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedRosterRowId(isExpanded ? null : stu.id)}
+                          className="rounded-lg border border-slate-200 bg-white hover:bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-800 cursor-pointer min-h-[34px]"
+                        >
+                          {isExpanded ? (isOr ? 'ବନ୍ଦ' : 'Hide') : isOr ? 'ଫଳାଫଳ' : 'View Result'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isExpanded && rec && (
+                    <div className="border-t border-slate-200 bg-slate-50/80 px-4 sm:px-6 py-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+                        <span className="font-semibold">
+                          {rec.examTitle} · {rec.subject}
+                        </span>
+                        <span className="font-mono text-slate-500">
+                          {rec.evaluatedAt?.slice(0, 10) || ''}
                         </span>
                       </div>
-                    </div>
-
-                    <p className="text-xs sm:text-sm text-slate-600">
-                      <strong className="text-slate-800">
-                        {isOr ? 'ଛାତ୍ରଙ୍କ ଉତ୍ତର ସାରାଂଶ:' : 'Student Response:'}
-                      </strong>{' '}
-                      {q.studentResponseSummary}
-                    </p>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                      {q.keyPointsCovered.length > 0 && (
-                        <div className="rounded-lg bg-emerald-50/70 border border-emerald-200/80 p-3 space-y-1">
-                          <p className="font-bold text-emerald-900">
-                            {isOr ? 'ସଠିକ୍ ବିନ୍ଦୁ (Key Points Covered)' : 'Key Points Covered'}
-                          </p>
-                          <ul className="list-disc pl-4 space-y-0.5 text-emerald-950">
-                            {q.keyPointsCovered.map((pt, pIdx) => (
-                              <li key={pIdx}>{pt}</li>
-                            ))}
-                          </ul>
-                        </div>
+                      {rec.overallSummary && (
+                        <p className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs leading-relaxed text-slate-800">
+                          {rec.overallSummary}
+                        </p>
                       )}
-
-                      {q.missingPoints.length > 0 && (
-                        <div className="rounded-lg bg-amber-50/70 border border-amber-200/80 p-3 space-y-1">
-                          <p className="font-bold text-amber-900">
-                            {isOr ? 'ବାକି ରହିଥିବା ବିନ୍ଦୁ (Missing Points)' : 'Missing / Incomplete Points'}
-                          </p>
-                          <ul className="list-disc pl-4 space-y-0.5 text-amber-950">
-                            {q.missingPoints.map((pt, pIdx) => (
-                              <li key={pIdx}>{pt}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {rec.questions.map((q, qIdx) => (
+                          <div
+                            key={`${rec.id}-q-${qIdx}`}
+                            className="flex flex-col gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900">
+                                {q.questionNo || `Q${qIdx + 1}`}
+                              </span>
+                              <div className="flex items-center gap-1 font-mono tabular-nums">
+                                <input
+                                  type="number"
+                                  step={0.5}
+                                  min={0}
+                                  max={q.maxMarks}
+                                  value={q.marksAwarded}
+                                  onChange={(e) =>
+                                    handleManualMarkAdjust(rec.id, qIdx, e.target.value)
+                                  }
+                                  className="w-16 rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-right font-bold text-slate-900"
+                                />
+                                <span className="text-slate-500">/ {q.maxMarks}</span>
+                              </div>
+                            </div>
+                            {q.detailedFeedback && (
+                              <p className="text-[11px] text-slate-600 leading-snug">
+                                {q.detailedFeedback}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
-
-                    {(q.mistakesHighlighted || q.howToGetFullMarks) ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs sm:text-sm">
-                        <div className="rounded-lg bg-rose-50/70 border border-rose-200/80 p-3 space-y-1">
-                          <p className="text-xs font-bold text-rose-900">
-                            {isOr
-                              ? 'ଚିହ୍ନିତ ତ୍ରୁଟି (ଛାତ୍ରଙ୍କ ଲିପିରେ)'
-                              : "Highlighted Mistakes (In Student's Script)"}
-                          </p>
-                          <p className="text-rose-950 leading-relaxed">
-                            {q.mistakesHighlighted ||
-                              (q.missingPoints.length > 0
-                                ? q.missingPoints.join('; ')
-                                : q.detailedFeedback)}
-                          </p>
-                        </div>
-
-                        <div className="rounded-lg bg-emerald-50/70 border border-emerald-200/80 p-3 space-y-1">
-                          <p className="text-xs font-bold text-emerald-900">
-                            {isOr
-                              ? 'ପୂର୍ଣ୍ଣ ମାର୍କ ପାଇଁ କିପରି ଲେଖିବେ (ଆଦର୍ଶ ଉତ୍ତର)'
-                              : 'How to Write for Full Marks (Ideal Answer Guide)'}
-                          </p>
-                          <p className="text-emerald-950 leading-relaxed">
-                            {q.howToGetFullMarks || q.detailedFeedback}
-                          </p>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs sm:text-sm text-slate-800 leading-relaxed">
-                        <strong className="text-slate-950">
-                          {isOr ? 'ଉନ୍ନତି ପାଇଁ ବିସ୍ତୃତ ପରାମର୍ଶ:' : 'Detailed Improvement Feedback:'}
-                        </strong>{' '}
-                        {q.detailedFeedback}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {(activeEvaluation.strengths.length > 0 || activeEvaluation.improvementPlan.length > 0) && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-                <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-2">
-                  <h5 className="text-sm font-bold text-emerald-900 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                    <span>{isOr ? 'ମୁଖ୍ୟ ସବଳତା (Strengths)' : 'Key Strengths'}</span>
-                  </h5>
-                  <ul className="list-disc pl-5 space-y-1 text-xs sm:text-sm text-slate-800">
-                    {activeEvaluation.strengths.map((s, i) => (
-                      <li key={i}>{s}</li>
-                    ))}
-                  </ul>
+                  )}
                 </div>
-
-                <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-2">
-                  <h5 className="text-sm font-bold text-amber-900">
-                    {isOr ? 'ପରବର୍ତ୍ତୀ ପରୀକ୍ଷା ପାଇଁ ଉନ୍ନତି ଯୋଜନା' : 'Actionable Improvement Plan'}
-                  </h5>
-                  <ul className="list-disc pl-5 space-y-1 text-xs sm:text-sm text-slate-800">
-                    {activeEvaluation.improvementPlan.map((tip, i) => (
-                      <li key={i}>{tip}</li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-            )}
+              );
+            })}
           </div>
-        </section>
-      )}
+        )}
+      </section>
 
-      {/* EVALUATED STUDENTS BATCH REGISTER (WITH BATCH SELECTION & MERIT-BASED SORTING) */}
-      {savedEvaluations.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden no-print">
-          <div className="p-5 sm:p-6 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base sm:text-lg font-bold text-slate-950 flex flex-wrap items-center gap-2">
-                <span>
-                  {isOr
-                    ? `ମେରିଟ୍ କ୍ରମାନୁସାରେ ଛାତ୍ର ତାଲିକା (${meritSortedRegister.length})`
-                    : `Merit-Sorted Evaluated Papers Register (${meritSortedRegister.length})`}
-                </span>
-                {user && profileReady && (
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-800">
-                    <Cloud className="w-3.5 h-3.5" />
-                    {isOr ? 'କ୍ଲାଉଡ୍ ସିଙ୍କ୍' : 'Cloud Synced'}
-                  </span>
-                )}
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {isOr
-                  ? `ସର୍ବାଧିକ ମାର୍କ ଅନୁସାରେ ସ୍ୱୟଂଚାଳିତ ର‍୍ୟାଙ୍କିଂ · A4 PDF ପାଇଁ ${selectedRecordsForPdf.length} ଜଣ ଛାତ୍ର ଚୟନିତ`
-                  : `Auto-ranked by Total Marks descending · ${selectedRecordsForPdf.length} selected for printable A4 PDF report below`}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {registerClassOptions.length > 1 && (
-                <select
-                  value={registerClassFilter}
-                  onChange={(e) => setRegisterClassFilter(e.target.value)}
-                  aria-label={isOr ? 'ଶ୍ରେଣୀ ଫିଲ୍ଟର' : 'Filter by class'}
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 min-h-[38px]"
-                >
-                  <option value="ALL">
-                    {isOr ? `ସମସ୍ତ ଶ୍ରେଣୀ (${savedEvaluations.length})` : `All Classes (${savedEvaluations.length})`}
-                  </option>
-                  {registerClassOptions.map((cls) => (
-                    <option key={cls} value={cls}>
-                      {cls}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <button
-                type="button"
-                onClick={toggleSelectAllVisible}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-50 whitespace-nowrap cursor-pointer min-h-[38px]"
-              >
-                {allVisibleSelected ? (
-                  <CheckSquare className="w-3.5 h-3.5 text-indigo-700" />
-                ) : (
-                  <Square className="w-3.5 h-3.5 text-slate-500" />
-                )}
-                <span>
-                  {allVisibleSelected
-                    ? isOr
-                      ? 'ସବୁ ଅଚୟନ'
-                      : 'Deselect All'
-                    : isOr
-                      ? 'ସବୁ ଚୟନ'
-                      : 'Select All'}
-                </span>
-              </button>
-
-              <a
-                href="#subjective-batch-pdf-section"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-700 text-white px-3.5 py-2 text-xs font-semibold hover:bg-indigo-800 whitespace-nowrap min-h-[38px]"
-              >
-                <FileDown className="w-3.5 h-3.5" />
-                <span>
-                  {isOr
-                    ? `A4 PDF ରିପୋର୍ଟ (${selectedRecordsForPdf.length})`
-                    : `A4 PDF Report (${selectedRecordsForPdf.length})`}
-                </span>
-              </a>
-
-              <button
-                type="button"
-                onClick={() =>
-                  exportBatchEvaluationsExcel(
-                    selectedRecordsForPdf.length > 0 ? selectedRecordsForPdf : meritSortedRegister
-                  )
-                }
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 text-white px-3.5 py-2 text-xs font-semibold hover:bg-slate-800 whitespace-nowrap cursor-pointer min-h-[38px]"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>{isOr ? 'Excel (.xlsx)' : 'Export Excel'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  exportBatchEvaluationsCsv(
-                    selectedRecordsForPdf.length > 0 ? selectedRecordsForPdf : meritSortedRegister
-                  )
-                }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-50 whitespace-nowrap cursor-pointer min-h-[38px]"
-              >
-                <Download className="w-3.5 h-3.5 text-emerald-800" />
-                <span>{isOr ? 'CSV' : 'CSV'}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs sm:text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                  <th className="py-3 px-3 w-10 text-center">
-                    <input
-                      type="checkbox"
-                      checked={allVisibleSelected}
-                      onChange={toggleSelectAllVisible}
-                      aria-label={isOr ? 'ସବୁ ଛାତ୍ର ଚୟନ କରନ୍ତୁ' : 'Select all students'}
-                      className="w-4 h-4 rounded border-slate-300 text-indigo-700 cursor-pointer"
-                    />
-                  </th>
-                  <th className="py-3 px-3 font-semibold">{isOr ? 'ର‍୍ୟାଙ୍କ୍' : 'Rank'}</th>
-                  <th className="py-3 px-3 font-semibold">{isOr ? 'ରୋଲ୍' : 'Roll'}</th>
-                  <th className="py-3 px-3 font-semibold">{isOr ? 'ଛାତ୍ର ନାମ' : 'Student'}</th>
-                  <th className="py-3 px-3 font-semibold">{isOr ? 'ଲିପି' : 'Script'}</th>
-                  <th className="py-3 px-3 font-semibold">{isOr ? 'ଶ୍ରେଣୀ / ବିଷୟ' : 'Class / Subject'}</th>
-                  <th className="py-3 px-3 font-semibold text-right">{isOr ? 'ମାର୍କ' : 'Marks'}</th>
-                  <th className="py-3 px-3 font-semibold text-right">%</th>
-                  <th className="py-3 px-3 font-semibold">{isOr ? 'ସ୍ତର' : 'Feedback Tier'}</th>
-                  <th className="py-3 px-3 font-semibold text-right">{isOr ? 'କାର୍ଯ୍ୟ' : 'Actions'}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {meritSortedRegister.map((rec, rankIdx) => {
-                  const isCurrent = rec.id === activeEvalId;
-                  const isChecked = selectedEvalIds.has(rec.id);
-                  const detectedScript = inferDetectedScript(rec);
-                  const tier = rec.feedbackTier || computeFeedbackTier(rec.percentage);
-                  return (
-                    <tr
-                      key={rec.id}
-                      onClick={() => setActiveEvalId(rec.id)}
-                      className={`cursor-pointer transition-colors ${
-                        isCurrent ? 'bg-emerald-50/70' : 'hover:bg-slate-50'
-                      }`}
-                    >
-                      <td
-                        className="py-3 px-3 text-center"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => toggleSelectEval(rec.id)}
-                          aria-label={`Select ${rec.studentName} for A4 PDF`}
-                          className="w-4 h-4 rounded border-slate-300 text-indigo-700 cursor-pointer"
-                        />
-                      </td>
-                      <td className="py-3 px-3 font-mono-tabular font-extrabold text-indigo-900">
-                        #{rankIdx + 1}
-                      </td>
-                      <td className="py-3 px-3 font-mono-tabular font-semibold text-slate-700">
-                        {rec.rollNo}
-                      </td>
-                      <td className="py-3 px-3 font-bold text-slate-950">{rec.studentName}</td>
-                      <td className="py-3 px-3 text-xs font-semibold text-slate-700">
-                        {detectedScript}
-                      </td>
-                      <td className="py-3 px-3 text-slate-600">
-                        {rec.className} · {rec.subject}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono-tabular font-bold text-slate-950 whitespace-nowrap">
-                        {rec.totalMarksAwarded} / {rec.totalMaxMarks}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono-tabular font-semibold text-emerald-800">
-                        {rec.percentage.toFixed(1)}%
-                      </td>
-                      <td className="py-3 px-3 font-semibold text-xs text-slate-800 whitespace-nowrap">
-                        {tier}
-                      </td>
-                      <td
-                        className="py-3 px-3 text-right"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => exportSingleEvaluationExcel(rec)}
-                            aria-label={`Download Excel for ${rec.studentName}`}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-800 hover:bg-emerald-50 cursor-pointer"
-                          >
-                            <FileSpreadsheet className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => exportSingleEvaluationCsv(rec)}
-                            aria-label={`Download CSV for ${rec.studentName}`}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-950 hover:bg-slate-100 cursor-pointer"
-                          >
-                            <Download className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteEvaluationRecord(rec)}
-                            aria-label={`Delete evaluation for ${rec.studentName}`}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {/* PRINTABLE A4 MERIT PDF REPORT GENERATOR (5-COLUMN TABLE + STRUCTURED JSON) */}
-      {savedEvaluations.length > 0 && (
+      {/* UNIFIED POST-EVALUATION REPORT CONTAINER (Single-Pass Summary, Breakdown & Consolidated PDF/Excel Dock) */}
+      {filteredEvaluations.length > 0 && (
         <SubjectiveBatchPdfReport
           lang={lang}
-          selectedRecords={selectedRecordsForPdf}
+          records={filteredEvaluations}
+          selectedIds={selectedEvalIds}
+          onToggleSelect={toggleSelectEval}
+          onToggleSelectAll={toggleSelectAllVisible}
+          classFilter={registerClassFilter}
+          onClassFilterChange={setRegisterClassFilter}
+          classOptions={registerClassOptions}
           schoolName={schoolName}
-          onSchoolNameChange={setSchoolName}
-          defaultClassName={resolvedClassName}
-          defaultSubject={subject}
-          defaultExamTitle={examTitle}
+          defaultClassName={activeArchive?.className || resolvedClassName}
+          defaultSubject={activeArchive?.subject || subject}
+          defaultExamTitle={activeArchive?.examTitle || examTitle}
+          isCloudSynced={Boolean(user && profileReady)}
+          onAdjustMark={handleManualMarkAdjust}
+          onDeleteRecord={handleDeleteEvaluationRecord}
         />
       )}
     </div>

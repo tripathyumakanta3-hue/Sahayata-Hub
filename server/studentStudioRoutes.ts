@@ -6,6 +6,8 @@ import {
   parseJsonSafe,
   formatGeminiError,
 } from './gemini.ts';
+import { requireRole } from './rbacAuth.ts';
+import { getSheetAiContextBlock } from './googleSheetCms.ts';
 
 type GeneratorFormat = 'slides' | 'notes' | 'flashcards' | 'quiz' | 'test_questions';
 type OutputLang = 'en' | 'or' | 'bilingual';
@@ -35,7 +37,7 @@ export function registerStudentStudioRoutes(app: Express): void {
   // ==========================================================================
   // ON-DEMAND MULTIMEDIA STUDY GENERATOR (Slides | Notes | Flashcards | Quiz | Test Questions)
   // ==========================================================================
-  app.post('/api/learner/study-generator', async (req, res) => {
+  app.post('/api/learner/study-generator', requireRole(['teacher', 'admin']), async (req, res) => {
     try {
       const {
         format,
@@ -91,10 +93,24 @@ export function registerStudentStudioRoutes(app: Express): void {
         }
       }
 
+      let vaultContext = '';
+      try {
+        const retrieved = await getSheetAiContextBlock({
+          className: grade,
+          subject,
+          chapter: trimmedTopic || undefined,
+          topic: trimmedTopic || undefined,
+        });
+        vaultContext = retrieved.contextBlock;
+      } catch {
+        // Non-blocking Google Sheet CMS fallback
+      }
+
       const contextHeader = [
         `Class: ${grade}`,
         `Subject: ${subject}`,
         trimmedTopic ? `Topic / Chapter: ${trimmedTopic}` : '',
+        vaultContext ? `\n${vaultContext}\n` : '',
         trimmedText ? `Reference Chapter Text:\n${trimmedText}` : '',
       ]
         .filter(Boolean)

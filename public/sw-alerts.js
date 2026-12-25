@@ -1,6 +1,6 @@
 /* eslint-disable no-restricted-globals */
 /**
- * Sahayata Hub Precision Offline & Lock-Screen Alarm Service Worker Extension
+ * School Sahayak Precision Offline & Lock-Screen Alarm Service Worker Extension
  * Imported into the Workbox PWA Service Worker via importScripts('/sw-alerts.js').
  *
  * Capabilities:
@@ -203,7 +203,7 @@ function buildNotificationOptions(payload, triggerTimestampMs) {
   actions.push({ action: 'dismiss', title: 'Dismiss' });
 
   const opts = {
-    body: payload.body || 'Scheduled routine alarm is ringing now.',
+    body: payload.body || 'Scheduled school bell alert is ringing now.',
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     tag,
@@ -213,12 +213,12 @@ function buildNotificationOptions(payload, triggerTimestampMs) {
     timestamp: triggerTimestampMs || Date.now(),
     vibrate: [450, 180, 450, 180, 650],
     data: {
-      url: payload.url || '/?module=routine',
-      targetModule: payload.targetModule || 'routine',
+      url: payload.url || '/dashboard/teacher',
+      targetModule: payload.targetModule || 'teachers',
       alertId: payload.id || tag,
       agendaId: payload.agendaId || null,
       kind,
-      title: payload.title || 'Sahayata Hub Alarm',
+      title: payload.title || 'School Sahayak Alert',
       body: payload.body || '',
       time: payload.time || '',
     },
@@ -244,7 +244,7 @@ async function showAlertNotification(payload) {
   if (!self.registration || typeof self.registration.showNotification !== 'function') {
     return;
   }
-  const title = payload.title || 'Sahayata Hub Alarm';
+  const title = payload.title || 'School Sahayak Alarm';
   const opts = buildNotificationOptions(payload, null);
   await self.registration.showNotification(title, opts);
 }
@@ -264,7 +264,7 @@ async function syncOsTimestampTriggers(alerts) {
   }
 
   try {
-    // Clear previously scheduled Sahayata timestamp triggers
+    // Clear previously scheduled School Sahayak timestamp triggers
     if (typeof self.registration.getNotifications === 'function') {
       const existing = await self.registration.getNotifications({ includeTriggered: true });
       for (const notif of existing) {
@@ -288,7 +288,7 @@ async function syncOsTimestampTriggers(alerts) {
       };
       const opts = buildNotificationOptions(scheduledPayload, item.triggerAtMs);
       await self.registration.showNotification(
-        item.title || 'Sahayata Hub Alarm',
+        item.title || 'School Sahayak Alarm',
         opts
       );
       scheduledCount += 1;
@@ -431,10 +431,10 @@ self.addEventListener('periodicsync', (event) => {
 
 self.addEventListener('push', (event) => {
   let payload = {
-    title: 'Sahayata Hub Alarm',
-    body: 'You have a scheduled smart routine reminder.',
+    title: 'School Sahayak Alert',
+    body: 'You have a scheduled school bell alert.',
     kind: 'agenda',
-    targetModule: 'routine',
+    targetModule: 'teachers',
   };
 
   if (event.data) {
@@ -477,7 +477,7 @@ self.addEventListener('notificationclick', (event) => {
           ? { type: 'SW_ACTION_MARK_DONE', data: info }
           : action === 'dismiss'
           ? { type: 'SW_ACTION_DISMISS', data: info }
-          : { type: 'SW_ACTION_OPEN_MODULE', module: info.targetModule || 'routine', data: info };
+          : { type: 'SW_ACTION_OPEN_MODULE', module: info.targetModule || 'teachers', data: info };
 
       if (clientList.length > 0) {
         const targetClient = clientList[0];
@@ -496,7 +496,7 @@ self.addEventListener('notificationclick', (event) => {
       }
 
       if (action !== 'dismiss' && self.clients.openWindow) {
-        const dest = info.url || '/?module=routine';
+        const dest = info.url || '/dashboard/teacher';
         await self.clients.openWindow(dest);
       }
     })()

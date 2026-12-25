@@ -1,55 +1,27 @@
-export type Language = 'en' | 'or';
+export type Language = 'en' | 'hi' | 'or';
 
-export type ModuleId = 'home' | 'regional' | 'helpdesk' | 'krishi' | 'learner' | 'vision' | 'weather' | 'sign' | 'rojgar' | 'calculator' | 'swasthya' | 'routine' | 'traffic' | 'kaushal' | 'schemes' | 'career' | 'civic' | 'energy';
+export type ModuleId =
+  | 'home'
+  | 'setup'
+  | 'teachers'
+  | 'settings';
 
-export type UserRoleId = 'farmer' | 'teacher' | 'student' | 'citizen';
+export type UserRoleId = 'student' | 'teacher' | 'admin' | 'developer';
 
-export type UserIdType = 'mobile' | 'email';
-
-export interface UserOnboardingProfile {
-  role: UserRoleId;
-  userId: string;
-  userIdType: UserIdType;
-  onboardedAt: string;
+export interface UserProfilePreferences {
+  preferredRole: UserRoleId;
+  displayName: string;
+  schoolOrClass: string;
+  contactInfo: string;
   updatedAt: string;
 }
 
-export interface DiseaseDiagnosis {
-  diseaseName: string;
-  scientificName: string;
-  isHealthy: boolean;
-  confidenceLevel: string;
-  confidencePercent: number;
-  severity: string;
-  symptomsObserved: string;
-  organicRemedies: string[];
-  chemicalRemedies: Array<{
-    name: string;
-    dosagePerLiter: string;
-    applicationMethod: string;
-  }>;
-  preventiveMeasures: string[];
-  spokenSummary: string;
-}
-
-export interface SoilCardExtraction {
-  nitrogen: number | null;
-  phosphorus: number | null;
-  potassium: number | null;
-  ph: number | null;
-  organicCarbon: number | null;
-  farmerOrVillage?: string | null;
-  notes: string;
-}
-
-export interface SoilAdvisory {
-  splitSchedule: Array<{
-    stage: string;
-    timing: string;
-    instruction: string;
-  }>;
-  soilHealthAdvice: string;
-  spokenSummary: string;
+export interface StudentSession {
+  name: string;
+  grade: string;
+  section: string;
+  rollNumber: string;
+  loggedInAt: string;
 }
 
 export interface QuizQuestion {
@@ -110,6 +82,9 @@ export type OmrRosterMatchStatus = 'MATCHED' | 'UNMAPPED' | 'MANUAL';
 
 export interface OmrRosterStudent {
   id: string;
+  uid?: string;
+  userId?: string;
+  schoolId?: string;
   rollNumber: string;
   name: string;
   guardianName?: string;
@@ -119,6 +94,7 @@ export interface OmrRosterStudent {
 
 export interface OmrClassSection {
   id: string;
+  schoolId?: string;
   className: string;
   section: string;
   academicYear: string;
@@ -131,20 +107,33 @@ export interface OmrClassSection {
 export interface OmrExam {
   id: string;
   name: string;
+  subject?: string;
+  section?: string;
   examDate: string; // YYYY-MM-DD
   classSectionId: string;
   classSectionLabel: string;
-  questionCount: number; // 20..100
+  questionCount: number; // 1..100
+  marksPerQuestion?: number; // 0.25..10 (default 1)
+  negativeMarks?: number; // 0..5 (default 0)
   rollDigits: RollDigitCount;
+  useSetCodes?: boolean;
+  enabledSetCodes?: OmrSetCode[];
   activeSetCode: OmrSetCode;
   answerKeys: Record<OmrSetCode, string>;
   examGraceQuestions?: number[];
+  savedKeySets?: OmrSetCode[];
+  isLocked?: boolean;
+  savedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface OmrResult {
   totalQuestions: number;
+  attemptedCount?: number;
+  detectedCount?: number;
+  missingQuestionNumbers?: number[];
+  incompleteScanWarning?: string | null;
   score: number;
   correctCount: number;
   graceCount?: number;
@@ -176,9 +165,17 @@ export interface OmrResult {
 
 export interface OmrBatchRecord {
   id: string;
+  schoolId?: string;
+  studentUid?: string;
+  userId?: string;
   examId?: string;
   examTitle?: string;
   examDate?: string;
+  subject?: string;
+  className?: string;
+  section?: string;
+  marksObtained?: number;
+  maxMarks?: number;
   questionSetCode?: OmrSetCode;
   studentName: string;
   rollNumber: string;
@@ -201,102 +198,6 @@ export interface OmrMasterKeyResult {
   detectedCount: number;
   sheetNotes: string;
   scanDurationMs?: number;
-}
-
-export interface SceneNarration {
-  spokenNarration: string;
-  hazards: string[];
-  currencyDetected?: string | null;
-  visibleText?: string | null;
-  objectsDetected: string[];
-}
-
-export interface MedicineReadResult {
-  medicineName: string;
-  composition: string;
-  purpose: string;
-  dosageWarning: string;
-  expiryDate: string;
-  expiryStatus: 'EXPIRED' | 'EXPIRING_SOON' | 'SAFE' | 'NOT_VISIBLE';
-  expiryMessage: string;
-  spokenSummary: string;
-}
-
-export interface WeatherResponse {
-  location: {
-    name: string;
-    latitude: number;
-    longitude: number;
-  };
-  current: {
-    temperature: number;
-    feelsLike: number;
-    humidity: number;
-    windSpeed: number;
-    precipitation: number;
-    weatherCode: number;
-    condition: string;
-    observedAt: string;
-  };
-  forecast: Array<{
-    date: string;
-    tempMax: number;
-    tempMin: number;
-    rainMm: number;
-    rainChance: number;
-    maxWind: number;
-    weatherCode: number;
-    condition: string;
-  }>;
-  advisory: {
-    alertLevel: 'NORMAL' | 'ADVISORY' | 'WARNING' | 'SEVERE';
-    headline: string;
-    pesticideSprayStatus: 'SAFE' | 'CAUTION' | 'AVOID';
-    pesticideSprayReason: string;
-    farmingAdvisories: string[];
-    safetyPrecautions: string[];
-    spokenSummary: string;
-  };
-}
-
-export type SignIconType =
-  | 'wave'
-  | 'open_palm'
-  | 'point_self'
-  | 'point_forward'
-  | 'drink'
-  | 'eat'
-  | 'heart'
-  | 'help'
-  | 'stop'
-  | 'yes_nod'
-  | 'no_shake'
-  | 'question'
-  | 'medical'
-  | 'number';
-
-export interface SignInterpretResult {
-  detectedSign: string;
-  spokenPhrase: string;
-  confidence: string;
-  gestureObserved: string;
-  alternatives: string[];
-}
-
-export interface SignGuideStep {
-  word: string;
-  handShape: string;
-  movement: string;
-  facialExpression: string;
-  instruction: string;
-  visualIconType: SignIconType;
-}
-
-export interface SignGuideResult {
-  originalSentence: string;
-  simplifiedGloss: string;
-  steps: SignGuideStep[];
-  cachedAt?: string;
 }
 
 export interface QuestionPaperResult {
@@ -335,48 +236,6 @@ export interface QuestionPaperResult {
     modelAnswer: string;
     markingPoints: string[];
   }>;
-}
-
-export interface PhotoSolverResult {
-  detectedProblem: string;
-  subject: string;
-  topic: string;
-  difficulty: string;
-  finalAnswer: string;
-  steps: Array<{
-    stepNumber: number;
-    title: string;
-    working: string;
-    explanation: string;
-  }>;
-  coreConceptTitle: string;
-  coreConceptExplanation: string;
-  dailyLifeExample: string;
-  commonMistakeTip: string;
-  spokenSummary: string;
-}
-
-export interface PdfStudyNotesResult {
-  title: string;
-  subject: string;
-  estimatedReadTime: string;
-  executiveSummary: string;
-  keyDefinitions: Array<{
-    term: string;
-    definition: string;
-    example: string;
-  }>;
-  structuredSections: Array<{
-    heading: string;
-    keyTakeaway: string;
-    bulletPoints: string[];
-  }>;
-  importantFormulasOrFacts: string[];
-  revisionQuestions: Array<{
-    question: string;
-    answer: string;
-  }>;
-  spokenSummary: string;
 }
 
 export type AttendanceStatus = 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED';
@@ -446,105 +305,6 @@ export interface AttendanceFollowUpNotification {
   triggeredDate: string;
   createdAt: string;
   updatedAt: string;
-}
-
-export type TrafficCongestionLevel = 'LOW' | 'MODERATE' | 'HIGH' | 'CRITICAL';
-
-export type TrafficDirection = 'NORTH' | 'EAST' | 'SOUTH' | 'WEST';
-
-export interface TrafficDensityAnalysis {
-  twoWheelers: number;
-  carsAndAutos: number;
-  busesAndTrucks: number;
-  emergencyVehicles: number;
-  totalVehicles: number;
-  emergencyType: 'NONE' | 'AMBULANCE' | 'FIRE_ENGINE' | 'POLICE';
-  congestionLevel: TrafficCongestionLevel;
-  recommendedGreenSeconds: number;
-  confidencePercent: number;
-  sceneSummary: string;
-  signalAdvisory: string;
-  spokenSummary: string;
-  sourceEngine: 'GEMINI_VISION' | 'LOCAL_SIMULATION';
-}
-
-export type TrafficHazardType = 'ACCIDENT' | 'ROADBLOCK' | 'WATERLOGGING' | 'FALLEN_TREE';
-
-export type TrafficSeverityLevel = 'LOW' | 'MODERATE' | 'HIGH' | 'CRITICAL';
-
-export type TrafficIncidentStatus = 'ACTIVE' | 'DISPATCHED' | 'RESOLVED';
-
-export interface TrafficIncident {
-  id: string;
-  hazardType: TrafficHazardType;
-  severity: TrafficSeverityLevel;
-  status: TrafficIncidentStatus;
-  locationLabel: string;
-  latitude?: number;
-  longitude?: number;
-  reporterRole: 'CITIZEN' | 'VOLUNTEER';
-  description: string;
-  reportedAt: string;
-  updatedAt: string;
-}
-
-export type TrafficBusType = 'PUBLIC_BUS' | 'SCHOOL_BUS';
-
-export type TrafficArrivalStatus = 'ON_TIME' | 'DELAYED' | 'CROWDED';
-
-export type TrafficCrowdLevel = 'LOW' | 'MEDIUM' | 'FULL';
-
-export interface TrafficBusRoute {
-  id: string;
-  routeCode: string;
-  routeName: string;
-  busType: TrafficBusType;
-  origin: string;
-  destination: string;
-  nextStop: string;
-  scheduledTime: string;
-  etaMinutes: number;
-  arrivalStatus: TrafficArrivalStatus;
-  crowdLevel: TrafficCrowdLevel;
-  seatsAvailable: number;
-  schoolZoneName?: string;
-  distanceToSchoolZoneM?: number;
-  updatedAt: string;
-}
-
-export interface TrafficSafetyAnalysis {
-  complianceStatus: 'SAFE' | 'CAUTION' | 'VIOLATION';
-  overallScore: number;
-  helmetCheck: {
-    detectedRiders: number;
-    withoutHelmetCount: number;
-    status: 'COMPLIANT' | 'VIOLATION' | 'NOT_APPLICABLE';
-    detailEn: string;
-    detailOr: string;
-  };
-  zebraCrossingCheck: {
-    status: 'CLEAR' | 'OBSTRUCTED' | 'NOT_VISIBLE';
-    detailEn: string;
-    detailOr: string;
-  };
-  roadSignage: Array<{
-    signName: string;
-    meaningEn: string;
-    meaningOr: string;
-  }>;
-  violationsFound: Array<{
-    titleEn: string;
-    titleOr: string;
-    severity: 'LOW' | 'MEDIUM' | 'HIGH';
-    ruleReference: string;
-  }>;
-  safetyTipsEn: string[];
-  safetyTipsOr: string[];
-  citizenAdvisoryEn: string;
-  citizenAdvisoryOr: string;
-  spokenSummaryEn: string;
-  spokenSummaryOr: string;
-  sourceEngine: 'GEMINI_VISION' | 'LOCAL_SIMULATION';
 }
 
 export type MultimediaOutputLanguage = 'or' | 'en' | 'bilingual';
@@ -644,7 +404,3 @@ export interface EnglishRoleplayResponse {
   suggestedReplies: EnglishRoleplaySuggestedReply[];
   conversationComplete: boolean;
 }
-
-
-
-

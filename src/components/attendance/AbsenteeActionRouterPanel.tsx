@@ -177,7 +177,7 @@ export function AbsenteeActionRouterPanel({
       try {
         const result = await run1030AbsenteeCheck({
           dateIso: todayIso,
-          schoolName: 'Sahayata Hub Model High School',
+          schoolName: 'School Sahayak',
           triggeredBy,
           registeredStudents: crossRefRoster,
           presentStudentIds: presentIds,

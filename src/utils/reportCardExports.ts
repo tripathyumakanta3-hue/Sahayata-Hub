@@ -405,5 +405,5 @@ export function downloadSchoolMarksheetTemplate(): void {
   styleRange(wsAtt, 1, attRows.length - 1, 1, 1, CELL_LEFT);
   XLSX.utils.book_append_sheet(wb, wsAtt, 'ATTENDANCE');
 
-  XLSX.writeFile(wb, 'Sahayata_Hub_School_Marksheet_Template.xlsx');
+  XLSX.writeFile(wb, 'School_Sahayak_Marksheet_Template.xlsx');
 }

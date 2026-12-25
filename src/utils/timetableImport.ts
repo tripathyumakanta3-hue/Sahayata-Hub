@@ -916,7 +916,7 @@ export function commitImportedTimetable(params: {
  * Downloads a clean 2-sheet Excel template (Bell_Timings + Timetable_Grid) that any school can
  * fill in and upload locally (or host on Google Sheets and link by URL).
  */
-export function downloadTimetableTemplateExcel(schoolName = 'Govt. Nodal High School'): string {
+export function downloadTimetableTemplateExcel(schoolName = 'School Sahayak'): string {
   const wb = XLSX.utils.book_new();
 
   const bellSheetData = [
@@ -977,7 +977,7 @@ export function downloadTimetableTemplateExcel(schoolName = 'Govt. Nodal High Sc
   return filename;
 }
 
-export function downloadTimetableTemplateCsv(schoolName = 'Govt. Nodal High School'): string {
+export function downloadTimetableTemplateCsv(schoolName = 'School Sahayak'): string {
   const rows = [
     ['School Name', 'Day', 'Period', 'Start Time', 'End Time', 'Class', 'Subject', 'Teacher'],
     [schoolName, 'Mon', '1', '09:45', '10:25', 'Class VIII', 'Mathematics', 'Rajesh Mohanty'],

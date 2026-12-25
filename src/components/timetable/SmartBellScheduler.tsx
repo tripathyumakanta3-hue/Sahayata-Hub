@@ -43,6 +43,11 @@ import {
   type SmartBellTrigger,
 } from '../../utils/smartBellEngine';
 import { TimetableImportPanel } from './TimetableImportPanel';
+import {
+  getCanonicalClasses1To10,
+  normalizeBellClassLabel,
+  subscribeEcosystemSync,
+} from '../../utils/schoolMasterSync';
 import { loadTimetableSource, type TimetableSourceInfo } from '../../utils/timetableImport';
 import {
   ClassroomSmartPanelMode,
@@ -150,12 +155,24 @@ export function SmartBellScheduler({
     loadTimetableSource()
   );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [unifiedClasses, setUnifiedClasses] = useState<string[]>(() =>
+    getCanonicalClasses1To10(timetableConfig.classes)
+  );
+
+  useEffect(() => {
+    setUnifiedClasses(getCanonicalClasses1To10(timetableConfig.classes));
+  }, [timetableConfig.classes]);
 
   useEffect(() => {
     const refreshSource = () => setSourceInfo(loadTimetableSource());
+    const unsubEcosystem = subscribeEcosystemSync(['roster', 'timetable'], () => {
+      setUnifiedClasses(getCanonicalClasses1To10(timetableConfig.classes));
+      refreshSource();
+    });
     window.addEventListener('sahayata-timetable-imported', refreshSource);
     window.addEventListener('sahayata-timetable-updated', refreshSource);
     return () => {
+      unsubEcosystem();
       window.removeEventListener('sahayata-timetable-imported', refreshSource);
       window.removeEventListener('sahayata-timetable-updated', refreshSource);
     };
@@ -308,9 +325,9 @@ export function SmartBellScheduler({
       titleEn: 'Audio System Check',
       titleOr: 'ଅଡିଓ ସିଷ୍ଟମ୍ ଯାଞ୍ଚ',
       chimeCount: 2,
-      textEn: 'Attention please. Sahayata Smart Bell audio system is connected and active.',
-      textOr: 'ଦୟାକରି ଧ୍ୟାନ ଦିଅନ୍ତୁ। ସହାୟତା ସ୍ମାର୍ଟ ବେଲ୍ ଅଡିଓ ସିଷ୍ଟମ୍ ସଫଳତାର ସହ ସଂଯୁକ୍ତ ହୋଇଛି।',
-      textHi: 'कृपया ध्यान दें। सहायता स्मार्ट बेल ऑडियो सिस्टम सफलतापूर्वक जुड़ा हुआ है।',
+      textEn: 'Attention please. School Sahayak Smart Bell audio system is connected and active.',
+      textOr: 'ଦୟାକରି ଧ୍ୟାନ ଦିଅନ୍ତୁ। ସ୍କୁଲ୍ ସହାୟକ ସ୍ମାର୍ଟ ବେଲ୍ ଅଡିଓ ସିଷ୍ଟମ୍ ସଫଳତାର ସହ ସଂଯୁକ୍ତ ହୋଇଛି।',
+      textHi: 'कृपया ध्यान दें। स्कूल सहायक स्मार्ट बेल ऑडियो सिस्टम सफलतापूर्वक जुड़ा हुआ है।',
     });
   };
 
@@ -327,9 +344,10 @@ export function SmartBellScheduler({
   };
 
   const chimeStyleOptions: Array<{ id: BellChimeStyle; labelEn: string; labelOr: string }> = [
-    { id: 'tubular', labelEn: 'Tubular Chime', labelOr: 'ଟ୍ୟୁବୁଲାର୍ ଚାଇମ୍' },
-    { id: 'electronic', labelEn: 'Electronic PA', labelOr: 'ଇଲେକ୍ଟ୍ରୋନିକ୍ PA' },
+    { id: 'gong', labelEn: 'School Gong', labelOr: 'ପିତ୍ତଳ ଘଣ୍ଟ (Gong)' },
     { id: 'brass', labelEn: 'Brass Bell', labelOr: 'ପିତ୍ତଳ ଘଣ୍ଟି' },
+    { id: 'tubular', labelEn: 'Tubular Chime', labelOr: 'ଟ୍ୟୁବୁଲାର୍ ଚାଇମ୍' },
+    { id: 'electronic', labelEn: 'Acoustic PA', labelOr: 'PA ଚାଇମ୍' },
   ];
 
   const announcementModeOptions: Array<{
@@ -368,7 +386,7 @@ export function SmartBellScheduler({
             id: 'panel' as const,
             icon: Monitor,
             label: isOr ? 'କ୍ଲାସରୁମ୍ ସ୍ମାର୍ଟ ପ୍ୟାନେଲ୍ (IFP)' : 'Classroom Smart Panel (IFP)',
-            sub: isOr ? 'ଅଣ-ବାଧାକାରୀ ଗ୍ରେସ୍ ଓ 5-Sec ଡେମୋ' : 'Grace Banner, Auto Slides & 5-Sec Demo',
+            sub: isOr ? 'ଅଣ-ବାଧାକାରୀ ଗ୍ରେସ୍ ଓ ସ୍ୱୟଂଚାଳିତ ସ୍ଲାଇଡ୍' : 'Grace Banner & Auto Study Slides',
           },
           {
             id: 'phone' as const,
@@ -423,7 +441,6 @@ export function SmartBellScheduler({
         <ClassroomSmartPanelMode
           lang={lang}
           chimeStyle={settings.chimeStyle}
-          onQuickAiLessonKit={onQuickAiLessonKit}
           onSwitchToPhoneCompanion={() => setOperatingMode('phone')}
         />
       )}
@@ -752,11 +769,43 @@ export function SmartBellScheduler({
             </p>
           </div>
 
+          {/* Smart TV / IFP Class Binding */}
+          <div className="space-y-1.5 pt-2 border-t border-slate-100">
+            <label
+              htmlFor="bell-bound-class"
+              className="block text-xs font-bold text-slate-700"
+            >
+              {isOr
+                ? 'ସ୍ମାର୍ଟ TV / ଡିଭାଇସ୍ ବନ୍ଧିତ ଶ୍ରେଣୀ (Class Binding)'
+                : 'Smart TV Device Class Binding'}
+            </label>
+            <select
+              id="bell-bound-class"
+              value={normalizeBellClassLabel(settings.boundClass) || settings.boundClass || ''}
+              onChange={(e) => updateSettings({ boundClass: e.target.value })}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700 min-h-[44px]"
+            >
+              <option value="">
+                {isOr ? 'ସମସ୍ତ ଶ୍ରେଣୀ (କେନ୍ଦ୍ରୀୟ PA ବେଲ୍)' : 'All Classes (Central School PA Bell)'}
+              </option>
+              {unifiedClasses.map((cls) => (
+                <option key={cls} value={cls}>
+                  {cls}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-slate-500">
+              {isOr
+                ? 'କୌଣସି ନିର୍ଦ୍ଦିଷ୍ଟ ଶ୍ରେଣୀ ବାଛିଲେ ଏହି ଡିଭାଇସ୍ କେବଳ ସେହି ଶ୍ରେଣୀର ପିରିଅଡ୍‌ରେ ବେଲ୍ ବଜାଇବ।'
+                : 'Bind this device to a single class (e.g., Classes 6–10) so automated bells trigger only for that class.'}
+            </p>
+          </div>
+
           <div className="space-y-2">
             <p className="text-xs font-bold text-slate-700">
-              {isOr ? 'ଇଲେକ୍ଟ୍ରୋନିକ୍ ଚାଇମ୍ ଟୋନ୍' : 'Sequential Chime Tone Style'}
+              {isOr ? 'ଆକୌଷ୍ଟିକ୍ ସ୍କୁଲ୍ ଘଣ୍ଟ / ଚାଇମ୍' : 'Acoustic School Gong & Bell Style'}
             </p>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {chimeStyleOptions.map((opt) => (
                 <button
                   key={opt.id}
@@ -897,8 +946,8 @@ export function SmartBellScheduler({
             </h3>
             <p className="text-xs sm:text-sm text-slate-600">
               {isOr
-                ? 'ପ୍ରତ୍ୟେକ ପିରିୟଡ୍ ସଂଖ୍ୟା ଅନୁଯାୟୀ କ୍ରମିକ ଚାଇମ୍ (Period 1 = 1×, Period 2 = 2×...) ଏବଂ ଦ୍ୱିଭାଷୀ ଘୋଷଣା ସ୍ୱୟଂଚାଳିତ ସେଟ୍ ହୋଇଛି।'
-                : 'Sequential chimes match each period number (Period 1 = 1×, Period 2 = 2×...) followed by bilingual announcements or custom uploaded audio.'}
+                ? 'ପ୍ରତ୍ୟେକ ପିରିୟଡ୍ ସଂଖ୍ୟା ଅନୁଯାୟୀ ପ୍ରକୃତ ପିତ୍ତଳ ଘଣ୍ଟ ବାଜେ (Period 1 = 1×, Period 2 = 2×...) ଏବଂ ତା’ପରେ ପ୍ରାକୃତିକ ମାନବ ସ୍ୱରରେ ଘୋଷଣା ଶୁଣାଯାଏ।'
+                : 'Real physical school gong strikes match each period number (Period 1 = 1×, Period 2 = 2×...) followed by warm human voice clips offline.'}
             </p>
           </div>
 

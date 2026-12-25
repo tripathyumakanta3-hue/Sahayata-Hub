@@ -37,17 +37,23 @@ export function getAiClient(apiVersion?: string): GoogleGenAI {
   });
 }
 
-export type AppLanguage = 'en' | 'or';
+export type AppLanguage = 'en' | 'hi' | 'or';
 
 export function getLanguageDirective(lang: AppLanguage): string {
   if (lang === 'or') {
     return (
-      'CRITICAL LANGUAGE REQUIREMENT: Respond strictly in clear, natural Odia script (ଓଡ଼ିଆ), keeping technical chemical names or medicine names in brackets in English for safety — e.g., ଟ୍ରାଇସାଇକ୍ଲାଜୋଲ୍ (Tricyclazole 75% WP), ପାରାସିଟାମଲ୍ (Paracetamol 500mg), ମ୍ୟାଗ୍ନାପୋର୍ଥେ ଓରିଜେ (Magnaporthe oryzae). ' +
-      'Every explanation, heading, symptom, remedy step, dosage instruction, advisory, and spoken summary MUST be written in everyday, readable Odia suitable for rural citizens, farmers, students, and elders in Odisha. Never fall back to English prose.'
+      'CRITICAL LANGUAGE REQUIREMENT: Respond strictly in clear, natural Odia script (ଓଡ଼ିଆ), keeping essential technical terms, formulas, chemical names, or medicine names in brackets in English when helpful — e.g., ଆଲୋକ ସଂଶ୍ଳେଷଣ (Photosynthesis), H₂O, ପାରାସିଟାମଲ୍ (Paracetamol 500mg). ' +
+      'Every explanation, heading, step, example, advisory, and summary MUST be written in everyday, readable Odia. Never fall back to English or Hindi prose.'
+    );
+  }
+  if (lang === 'hi') {
+    return (
+      'CRITICAL LANGUAGE REQUIREMENT: Respond strictly in clear, natural Hindi script (हिन्दी / Devanagari), keeping essential technical terms, formulas, chemical names, or medicine names in brackets in English when helpful — e.g., प्रकाश संश्लेषण (Photosynthesis), H₂O, पैरासिटामोल (Paracetamol 500mg). ' +
+      'Every explanation, heading, step, example, advisory, and summary MUST be written in everyday, readable Hindi. Never fall back to English or Odia prose.'
     );
   }
   return (
-    'CRITICAL LANGUAGE REQUIREMENT: Respond in clear, simple, accessible English suitable for rural users, students, farmers, and elderly citizens in India.'
+    'CRITICAL LANGUAGE REQUIREMENT: Respond strictly in clear, simple, accessible English suitable for students, teachers, and rural citizens in India.'
   );
 }
 
@@ -55,11 +61,24 @@ export function stripDataUrlPrefix(base64OrDataUrl: string): {
   mimeType: string;
   data: string;
 } {
-  const match = base64OrDataUrl.match(/^data:([^;]+);base64,(.+)$/s);
+  const trimmed = (base64OrDataUrl || '').trim();
+  const match = trimmed.match(/^data:([^;,]+)(?:;[^,]*)*;base64,(.+)$/is);
   if (match) {
-    return { mimeType: match[1], data: match[2] };
+    return {
+      mimeType: match[1].trim().toLowerCase(),
+      data: match[2].replace(/\s+/g, ''),
+    };
   }
-  return { mimeType: 'image/jpeg', data: base64OrDataUrl };
+  if (trimmed.startsWith('data:') && trimmed.includes(',')) {
+    const commaIdx = trimmed.indexOf(',');
+    const header = trimmed.slice(5, commaIdx);
+    const baseMime = header.split(';')[0]?.trim().toLowerCase() || 'application/octet-stream';
+    return {
+      mimeType: baseMime,
+      data: trimmed.slice(commaIdx + 1).replace(/\s+/g, ''),
+    };
+  }
+  return { mimeType: 'image/jpeg', data: trimmed.replace(/\s+/g, '') };
 }
 
 function getErrorStatus(err: unknown): number | undefined {
@@ -101,10 +120,16 @@ function buildModelConfig(
     return undefined;
   }
   const config = { ...(baseConfig ?? {}) };
-  // Only apply thinkingLevel to Gemini 4 models to keep Flash Lite / 2.5 models ultra-fast and compatible
+  // Gemini 4 models only accept thinkingLevel (never thinkingBudget)
   if (model.startsWith('gemini-4-')) {
     config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+  } else if (model.startsWith('gemini-2.5-')) {
+    // Preserve explicit thinkingBudget (e.g. { thinkingBudget: 0 }) for ultra-low-latency 2.5 Flash
+    if (config.thinkingConfig && 'thinkingLevel' in config.thinkingConfig) {
+      delete config.thinkingConfig;
+    }
   } else if ('thinkingConfig' in config) {
+    // Gemini 3.5 Flash Lite defaults to minimal thinking and does not take thinkingBudget
     delete config.thinkingConfig;
   }
   return config;
@@ -171,6 +196,47 @@ export async function generateContentWithFallback(
         // Non-retryable error (e.g., 400 invalid input or 403 auth error)
         throw err;
       }
+    }
+  }
+
+  throw lastError;
+}
+
+/**
+ * Low-latency streaming wrapper around ai.models.generateContentStream with
+ * model fallback for 503/429/404. Preserves thinkingBudget: 0 on gemini-2.5-*.
+ */
+export async function generateContentStreamWithFallback(
+  params: Omit<GenerateContentParameters, 'model'>,
+  preferredModels: readonly string[] = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite']
+): Promise<{
+  stream: AsyncGenerator<GenerateContentResponse, void, unknown>;
+  model: string;
+}> {
+  const ai = getAiClient();
+  let lastError: unknown;
+
+  for (const model of preferredModels) {
+    if (confirmedNotFoundModels.has(model)) continue;
+    const modelConfig = buildModelConfig(model, params.config);
+    try {
+      const stream = await ai.models.generateContentStream({
+        ...params,
+        model,
+        config: modelConfig,
+      });
+      return { stream, model };
+    } catch (err) {
+      lastError = err;
+      const status = getErrorStatus(err);
+      if (status === 404) {
+        confirmedNotFoundModels.add(model);
+        continue;
+      }
+      if (isFallbackEligibleError(err)) {
+        continue;
+      }
+      throw err;
     }
   }
 

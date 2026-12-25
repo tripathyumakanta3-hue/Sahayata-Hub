@@ -6,7 +6,13 @@ import {
   type DayId,
   type TimetableConfig,
 } from './timetableEngine';
-import { speakText, stopSpeaking } from './speech';
+import { stopSpeaking } from './speech';
+import { synthesizeMitraNeuralWavBase64 } from './assistantVoiceEngine';
+import {
+  getMitraVoiceProfile,
+  isBrowserOnline,
+  resolveMitraAnnouncementLang,
+} from './mitraVoiceProfile';
 
 export type SmartBellEventKind =
   | 'prayer'
@@ -16,7 +22,7 @@ export type SmartBellEventKind =
   | 'dismissal'
   | 'custom';
 
-export type BellChimeStyle = 'tubular' | 'electronic' | 'brass';
+export type BellChimeStyle = 'gong' | 'brass' | 'tubular' | 'electronic';
 
 export type BellAnnouncementMode = 'en_or' | 'en_hi' | 'or_only' | 'en_only';
 
@@ -80,6 +86,8 @@ export interface SmartBellSettings {
   volume: number; // 0.1 - 1.0
   speechRate: number; // 0.75 - 1.25
   audioSinkId: string; // '' = default system output (Aux / Bluetooth)
+  /** Optional class binding for Smart TV / Classroom IFP devices (e.g., "Class 6" .. "Class 10"). */
+  boundClass?: string;
   enableAudioKeepAlive: boolean;
   enableWakeLock: boolean;
   overrides: Record<string, SmartBellTriggerOverride>; // key = `${dayId}::${eventKey}` or `${eventKey}`
@@ -92,11 +100,12 @@ export const SMART_BELL_FIRED_KEY = 'sahayata_smart_bell_fired_v1';
 
 export const DEFAULT_SMART_BELL_SETTINGS: SmartBellSettings = {
   isActive: false,
-  chimeStyle: 'tubular',
+  chimeStyle: 'gong',
   announcementMode: 'en_or',
   volume: 0.9,
-  speechRate: 0.96,
+  speechRate: 0.98,
   audioSinkId: '',
+  boundClass: '',
   enableAudioKeepAlive: true,
   enableWakeLock: true,
   overrides: {},
@@ -344,9 +353,15 @@ export function loadSmartBellSettings(): SmartBellSettings {
     const raw = localStorage.getItem(SMART_BELL_SETTINGS_KEY);
     if (!raw) return DEFAULT_SMART_BELL_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<SmartBellSettings>;
+    const validStyles: BellChimeStyle[] = ['gong', 'brass', 'tubular', 'electronic'];
+    const chimeStyle: BellChimeStyle =
+      parsed.chimeStyle && validStyles.includes(parsed.chimeStyle)
+        ? parsed.chimeStyle
+        : 'gong';
     return {
       ...DEFAULT_SMART_BELL_SETTINGS,
       ...parsed,
+      chimeStyle,
       overrides: parsed.overrides && typeof parsed.overrides === 'object' ? parsed.overrides : {},
       customTriggers: Array.isArray(parsed.customTriggers) ? parsed.customTriggers : [],
     };
@@ -499,6 +514,98 @@ let keepAliveGain: GainNode | null = null;
 let activeBellPlaybackId = 0;
 let activeCustomAudioEl: HTMLAudioElement | null = null;
 let activeCustomAudioUrl: string | null = null;
+const activeBufferSources = new Set<AudioBufferSourceNode>();
+const decodedBellBuffers = new Map<BellChimeStyle, AudioBuffer>();
+const neuralClipUrlCache = new Map<string, string>();
+
+const BELL_STYLE_AUDIO_URLS: Record<
+  BellChimeStyle,
+  { url: string; strikeIntervalSec: number; finalTailSec: number }
+> = {
+  gong: {
+    url: '/sounds/school-gong-strike.wav',
+    strikeIntervalSec: 0.92,
+    finalTailSec: 2.35,
+  },
+  brass: {
+    url: '/sounds/school-brass-bell.wav',
+    strikeIntervalSec: 0.78,
+    finalTailSec: 1.8,
+  },
+  tubular: {
+    url: '/sounds/school-tubular-chime.wav',
+    strikeIntervalSec: 0.76,
+    finalTailSec: 1.65,
+  },
+  electronic: {
+    url: '/sounds/school-pa-chime.wav',
+    strikeIntervalSec: 0.88,
+    finalTailSec: 1.4,
+  },
+};
+
+const BUNDLED_ANNOUNCEMENT_KEYS = new Set([
+  'prayer',
+  'short_recess',
+  'lunch_break',
+  'dismissal',
+  'period-1',
+  'period-2',
+  'period-3',
+  'period-4',
+  'period-5',
+  'period-6',
+  'period-7',
+  'period-8',
+]);
+
+function resolveBundledAnnouncementClipUrl(
+  trigger: SmartBellTrigger,
+  lang: 'en' | 'or',
+  spokenText: string
+): string | null {
+  const defaultScripts = getDefaultScriptsForEvent(trigger.kind, trigger.periodNumber);
+  const expectedDefault = lang === 'en' ? defaultScripts.en : defaultScripts.or;
+  // If teacher customized the announcement script, synthesize the custom text instead of playing stale clip
+  if (spokenText.trim() !== expectedDefault.trim()) {
+    return null;
+  }
+
+  let clipKey: string | null = null;
+  if (trigger.kind === 'period' && trigger.periodNumber && trigger.periodNumber >= 1 && trigger.periodNumber <= 8) {
+    clipKey = `period-${trigger.periodNumber}`;
+  } else if (
+    trigger.kind === 'prayer' ||
+    trigger.kind === 'short_recess' ||
+    trigger.kind === 'lunch_break' ||
+    trigger.kind === 'dismissal'
+  ) {
+    clipKey = trigger.kind;
+  }
+
+  if (!clipKey || !BUNDLED_ANNOUNCEMENT_KEYS.has(clipKey)) return null;
+  return `/sounds/announcements/${lang}/${clipKey}.mp3`;
+}
+
+async function loadBellAudioBuffer(
+  ctx: AudioContext,
+  style: BellChimeStyle
+): Promise<AudioBuffer | null> {
+  const cached = decodedBellBuffers.get(style);
+  if (cached) return cached;
+
+  const meta = BELL_STYLE_AUDIO_URLS[style] ?? BELL_STYLE_AUDIO_URLS.gong;
+  try {
+    const res = await fetch(meta.url);
+    if (!res.ok) return null;
+    const arrayBuf = await res.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+    decodedBellBuffers.set(style, decoded);
+    return decoded;
+  } catch {
+    return null;
+  }
+}
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -610,6 +717,15 @@ export function stopAudioKeepAlive(): void {
 export function stopActiveBellPlayback(): void {
   activeBellPlaybackId += 1;
   stopSpeaking();
+  for (const src of Array.from(activeBufferSources)) {
+    try {
+      src.stop();
+      src.disconnect();
+    } catch {
+      // Ignore already stopped sources
+    }
+    activeBufferSources.delete(src);
+  }
   if (activeCustomAudioEl) {
     try {
       activeCustomAudioEl.pause();
@@ -620,91 +736,11 @@ export function stopActiveBellPlayback(): void {
     activeCustomAudioEl = null;
   }
   if (activeCustomAudioUrl) {
-    URL.revokeObjectURL(activeCustomAudioUrl);
+    if (!activeCustomAudioUrl.startsWith('/sounds/')) {
+      URL.revokeObjectURL(activeCustomAudioUrl);
+    }
     activeCustomAudioUrl = null;
   }
-}
-
-function scheduleSingleChime(
-  ctx: AudioContext,
-  startAt: number,
-  style: BellChimeStyle,
-  volume: number,
-  isFinalStrike: boolean
-): number {
-  const master = ctx.createGain();
-  master.gain.setValueAtTime(Math.max(0.05, Math.min(1, volume)), startAt);
-  master.connect(ctx.destination);
-
-  const duration = isFinalStrike ? 1.55 : 0.95;
-
-  if (style === 'tubular') {
-    // Rich school tubular chime (fundamental E5 = 659.25 Hz + resonant harmonics)
-    const partials: Array<{ freq: number; amp: number; decay: number }> = [
-      { freq: 659.25, amp: 0.55, decay: duration },
-      { freq: 1318.5, amp: 0.25, decay: duration * 0.72 },
-      { freq: 1975.5, amp: 0.14, decay: duration * 0.5 },
-      { freq: 2637.0, amp: 0.08, decay: duration * 0.35 },
-    ];
-    for (const p of partials) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(p.freq, startAt);
-      gain.gain.setValueAtTime(0.0001, startAt);
-      gain.gain.linearRampToValueAtTime(p.amp, startAt + 0.014);
-      gain.gain.exponentialRampToValueAtTime(0.0001, startAt + p.decay);
-      osc.connect(gain);
-      gain.connect(master);
-      osc.start(startAt);
-      osc.stop(startAt + p.decay + 0.04);
-    }
-    return isFinalStrike ? 1.15 : 0.68;
-  }
-
-  if (style === 'brass') {
-    // Classic school brass gong with warm metallic partials
-    const partials: Array<{ freq: number; amp: number; decay: number }> = [
-      { freq: 523.25, amp: 0.48, decay: duration * 1.05 },
-      { freq: 1046.5, amp: 0.26, decay: duration * 0.8 },
-      { freq: 1445.0, amp: 0.18, decay: duration * 0.6 },
-      { freq: 2180.0, amp: 0.1, decay: duration * 0.42 },
-    ];
-    for (const p of partials) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(p.freq, startAt);
-      gain.gain.setValueAtTime(0.0001, startAt);
-      gain.gain.linearRampToValueAtTime(p.amp, startAt + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.0001, startAt + p.decay);
-      osc.connect(gain);
-      gain.connect(master);
-      osc.start(startAt);
-      osc.stop(startAt + p.decay + 0.04);
-    }
-    return isFinalStrike ? 1.2 : 0.72;
-  }
-
-  // 'electronic': crisp PA two-note intercom ding-dong chime
-  const notes = [
-    { freq: 783.99, offset: 0, dur: 0.34, amp: 0.45 },
-    { freq: 659.25, offset: 0.16, dur: isFinalStrike ? 0.95 : 0.55, amp: 0.42 },
-  ];
-  for (const n of notes) {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(n.freq, startAt + n.offset);
-    gain.gain.setValueAtTime(0.0001, startAt + n.offset);
-    gain.gain.linearRampToValueAtTime(n.amp, startAt + n.offset + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + n.offset + n.dur);
-    osc.connect(gain);
-    gain.connect(master);
-    osc.start(startAt + n.offset);
-    osc.stop(startAt + n.offset + n.dur + 0.03);
-  }
-  return isFinalStrike ? 0.95 : 0.65;
 }
 
 function waitCancelable(ms: number, playbackId: number): Promise<boolean> {
@@ -716,8 +752,9 @@ function waitCancelable(ms: number, playbackId: number): Promise<boolean> {
 }
 
 /**
- * Emits sequential electronic chimes matching `count` (e.g., 1 chime for Period 1,
- * 2 chimes for Period 2, 3 chimes for Period 3, etc.).
+ * Plays realistic acoustic school gong / brass bell strikes matching `count`
+ * (e.g. 1 strike for Period 1, 2 strikes for Period 2, N strikes for Period N),
+ * with natural overlapping brass resonance and subtle human mallet strike variation.
  */
 export async function playSequentialChimes(
   count: number,
@@ -746,56 +783,69 @@ export async function playSequentialChimes(
     // Proceed on default output
   }
 
-  let cursor = ctx.currentTime + 0.06;
-  let totalSec = 0.06;
+  const styleMeta = BELL_STYLE_AUDIO_URLS[options.style] ?? BELL_STYLE_AUDIO_URLS.gong;
+  const buffer = await loadBellAudioBuffer(ctx, options.style);
+  if (playbackId !== activeBellPlaybackId) return false;
 
-  for (let i = 0; i < safeCount; i++) {
-    const isFinal = i === safeCount - 1;
-    const stepSec = scheduleSingleChime(ctx, cursor, options.style, options.volume, isFinal);
-    cursor += stepSec;
-    totalSec += stepSec;
+  if (buffer) {
+    const safeVol = Math.max(0.05, Math.min(1, options.volume));
+    let cursor = ctx.currentTime + 0.05;
+    let totalSec = 0.05;
+
+    for (let i = 0; i < safeCount; i++) {
+      const isFinal = i === safeCount - 1;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+
+      // Subtle human mallet variation so repeated gong strikes feel physical and alive
+      const rateJitter = isFinal ? 0.992 : 0.994 + (i % 3) * 0.007;
+      src.playbackRate.setValueAtTime(rateJitter, cursor);
+
+      const strikeGain = ctx.createGain();
+      const velocity = isFinal ? 1.0 : 0.88 + (i % 2) * 0.08;
+      strikeGain.gain.setValueAtTime(safeVol * velocity, cursor);
+
+      src.connect(strikeGain);
+      strikeGain.connect(ctx.destination);
+
+      activeBufferSources.add(src);
+      src.onended = () => {
+        activeBufferSources.delete(src);
+        try {
+          src.disconnect();
+          strikeGain.disconnect();
+        } catch {
+          // Ignore
+        }
+      };
+      src.start(cursor);
+
+      // Slight organic human cadence between strikes; full resonant tail on final strike
+      const intervalJitter = (i % 2 === 0 ? 1 : -1) * 0.025;
+      const stepSec = isFinal
+        ? styleMeta.finalTailSec
+        : Math.max(0.65, styleMeta.strikeIntervalSec + intervalJitter);
+      cursor += stepSec;
+      totalSec += stepSec;
+    }
+
+    return waitCancelable(Math.ceil(totalSec * 1000) + 120, playbackId);
   }
 
-  return waitCancelable(Math.ceil(totalSec * 1000) + 180, playbackId);
-}
-
-function speakSegmentPromise(
-  text: string,
-  lang: 'en' | 'or',
-  playbackRate: number,
-  playbackId: number
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (playbackId !== activeBellPlaybackId || !text.trim()) {
-      resolve(playbackId === activeBellPlaybackId);
-      return;
-    }
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve(playbackId === activeBellPlaybackId);
-    };
-
-    // Safety guard so a stalled browser TTS engine never locks the bell queue
-    const timeoutId = window.setTimeout(done, 16000);
-
-    const res = speakText(text, lang, {
-      playbackRate,
-      onEnd: () => {
-        window.clearTimeout(timeoutId);
-        done();
-      },
-      onError: () => {
-        window.clearTimeout(timeoutId);
-        done();
-      },
-    });
-    if (!res.started) {
-      window.clearTimeout(timeoutId);
-      done();
-    }
-  });
+  // Fallback via HTMLAudioElement playing the real WAV file sequentially if decodeAudioData fails
+  for (let i = 0; i < safeCount; i++) {
+    if (playbackId !== activeBellPlaybackId) return false;
+    const isFinal = i === safeCount - 1;
+    const el = new Audio(styleMeta.url);
+    el.volume = Math.max(0.05, Math.min(1, options.volume));
+    activeCustomAudioEl = el;
+    activeCustomAudioUrl = styleMeta.url;
+    el.play().catch(() => {});
+    const waitMs = Math.ceil((isFinal ? styleMeta.finalTailSec : styleMeta.strikeIntervalSec) * 1000);
+    const ok = await waitCancelable(waitMs, playbackId);
+    if (!ok) return false;
+  }
+  return true;
 }
 
 async function playCustomAudioBlob(
@@ -847,11 +897,223 @@ export function buildSpokenPreviewText(
   return `${trigger.announcementEn} ${trigger.announcementOr}`.trim();
 }
 
+function playAudioUrlPromise(
+  url: string,
+  options: {
+    volume: number;
+    playbackRate: number;
+    sinkId: string;
+    playbackId: number;
+    revokeOnEnd?: boolean;
+  }
+): Promise<boolean> {
+  if (options.playbackId !== activeBellPlaybackId) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const audio = new Audio(url);
+    audio.volume = Math.max(0.05, Math.min(1, options.volume));
+    audio.playbackRate = Math.max(0.75, Math.min(1.25, options.playbackRate));
+    activeCustomAudioEl = audio;
+    activeCustomAudioUrl = url;
+
+    let settled = false;
+    const cleanup = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(safetyTimer);
+      if (activeCustomAudioEl === audio) activeCustomAudioEl = null;
+      if (activeCustomAudioUrl === url) {
+        activeCustomAudioUrl = null;
+      }
+      if (options.revokeOnEnd) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore
+        }
+      }
+      resolve(ok && options.playbackId === activeBellPlaybackId);
+    };
+
+    const safetyTimer = window.setTimeout(() => cleanup(false), 18000);
+    audio.onended = () => cleanup(true);
+    audio.onerror = () => cleanup(false);
+
+    const sinkable = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+    const startPlay = () => {
+      audio.play().catch(() => cleanup(false));
+    };
+
+    if (options.sinkId && typeof sinkable.setSinkId === 'function') {
+      sinkable.setSinkId(options.sinkId).then(startPlay).catch(startPlay);
+    } else {
+      startPlay();
+    }
+  });
+}
+
+async function fetchNeuralAnnouncementUrl(
+  text: string,
+  lang: 'en' | 'or' | 'hi'
+): Promise<string | null> {
+  if (!isBrowserOnline()) return null;
+  const profile = getMitraVoiceProfile();
+  const resolvedLang = resolveMitraAnnouncementLang(text, lang, profile);
+  const cacheKey = `${profile.voicePersona}:${resolvedLang}:${profile.prosodyMode}:${text.trim().slice(0, 500)}`;
+  const cached = neuralClipUrlCache.get(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const result = await synthesizeMitraNeuralWavBase64({
+      text: text.trim(),
+      lang,
+      languageOverride: resolvedLang,
+      voiceNameOverride: profile.voicePersona,
+      timeoutMs: 9000,
+    });
+    if (!result?.audioBase64) return null;
+
+    const binary = window.atob(result.audioBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const url = URL.createObjectURL(
+      new Blob([bytes], { type: result.mimeType || 'audio/wav' })
+    );
+    neuralClipUrlCache.set(cacheKey, url);
+    if (neuralClipUrlCache.size > 24) {
+      const oldestKey = neuralClipUrlCache.keys().next().value;
+      if (oldestKey) {
+        const oldUrl = neuralClipUrlCache.get(oldestKey);
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+        neuralClipUrlCache.delete(oldestKey);
+      }
+    }
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+async function speakAnnouncementSegment(params: {
+  trigger: SmartBellTrigger;
+  text: string;
+  lang: 'en' | 'or' | 'hi';
+  settings: Pick<SmartBellSettings, 'volume' | 'speechRate' | 'audioSinkId'>;
+  playbackId: number;
+}): Promise<boolean> {
+  const { trigger, text, lang, settings, playbackId } = params;
+  if (playbackId !== activeBellPlaybackId || !text.trim()) {
+    return playbackId === activeBellPlaybackId;
+  }
+
+  // Tier 1: Bundled natural human voice clip for standard transitions (0ms, offline-ready)
+  if (lang === 'en' || lang === 'or') {
+    const bundledUrl = resolveBundledAnnouncementClipUrl(trigger, lang, text);
+    if (bundledUrl) {
+      const playedBundled = await playAudioUrlPromise(bundledUrl, {
+        volume: settings.volume,
+        playbackRate: settings.speechRate,
+        sinkId: settings.audioSinkId,
+        playbackId,
+      });
+      if (playedBundled || playbackId !== activeBellPlaybackId) {
+        return playbackId === activeBellPlaybackId;
+      }
+    }
+  }
+
+  // Tier 2: Sahayak AI natural human-like neural voice (uses active Sahayak AI voice profile when online)
+  if (isBrowserOnline()) {
+    const neuralUrl = await fetchNeuralAnnouncementUrl(text, lang);
+    if (neuralUrl && playbackId === activeBellPlaybackId) {
+      const playedNeural = await playAudioUrlPromise(neuralUrl, {
+        volume: settings.volume,
+        playbackRate: settings.speechRate,
+        sinkId: settings.audioSinkId,
+        playbackId,
+      });
+      if (playedNeural || playbackId !== activeBellPlaybackId) {
+        return playbackId === activeBellPlaybackId;
+      }
+    }
+  }
+
+  // Tier 3: Standard device/OS TTS engine fallback (offline-ready & reliable for bell announcements)
+  if (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window &&
+    typeof SpeechSynthesisUtterance !== 'undefined'
+  ) {
+    const spoken = await new Promise<boolean>((resolve) => {
+      if (playbackId !== activeBellPlaybackId) {
+        resolve(false);
+        return;
+      }
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+      const utterance = new SpeechSynthesisUtterance(text.trim());
+      utterance.lang = lang === 'or' ? 'or-IN' : lang === 'hi' ? 'hi-IN' : 'en-IN';
+      utterance.volume = Math.max(0, Math.min(1, settings.volume));
+      utterance.rate = Math.max(0.75, Math.min(1.45, settings.speechRate));
+
+      try {
+        const voices = window.speechSynthesis.getVoices() || [];
+        const prefix = lang === 'or' ? 'or' : lang === 'hi' ? 'hi' : 'en-in';
+        const match =
+          voices.find((v) => v.lang.toLowerCase().replace('_', '-').startsWith(prefix)) ||
+          (lang === 'en' ? voices.find((v) => v.lang.toLowerCase().startsWith('en')) : undefined);
+        if (match) utterance.voice = match;
+      } catch {
+        // Continue with browser default voice
+      }
+
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      utterance.onend = () => done(true);
+      utterance.onerror = () => done(false);
+
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        done(false);
+      }
+    });
+    if (spoken || playbackId !== activeBellPlaybackId) {
+      return playbackId === activeBellPlaybackId;
+    }
+  }
+
+  // Tier 3 (fallback when browser speechSynthesis is unavailable): Sahayak AI neural clip
+  if (isBrowserOnline()) {
+    const neuralUrl = await fetchNeuralAnnouncementUrl(text, lang);
+    if (playbackId !== activeBellPlaybackId) return false;
+    if (neuralUrl) {
+      await playAudioUrlPromise(neuralUrl, {
+        volume: settings.volume,
+        playbackRate: settings.speechRate,
+        sinkId: settings.audioSinkId,
+        playbackId,
+      });
+    }
+  }
+
+  return playbackId === activeBellPlaybackId;
+}
+
 /**
- * Full Smart Bell audio pipeline:
- * 1. Emits sequential chimes matching the event's chimeCount (e.g. N chimes for Period N).
- * 2. Brief acoustic settle pause.
- * 3. Plays pre-recorded custom audio clip (if uploaded) OR speaks bilingual voice announcement.
+ * Full Smart Bell acoustic pipeline:
+ * 1. Emits realistic physical school gong / brass bell strikes matching `chimeCount` (N strikes for Period N).
+ * 2. Natural acoustic settle pause while the final gong shimmer fades.
+ * 3. Plays teacher-uploaded audio clip (if any), bundled natural human voice clip (standard transitions),
+ *    or expressive Gemini 3.8 neural human voice (custom scripts & PA broadcasts).
  */
 export async function executeSmartBellAnnouncement(
   trigger: SmartBellTrigger,
@@ -863,7 +1125,7 @@ export async function executeSmartBellAnnouncement(
   stopActiveBellPlayback();
   const playbackId = activeBellPlaybackId;
 
-  // Step 1: Sequential electronic chimes
+  // Step 1: Realistic acoustic school gong / bell strikes (N strikes per period)
   if (trigger.chimeCount > 0) {
     const ok = await playSequentialChimes(trigger.chimeCount, {
       style: settings.chimeStyle,
@@ -875,10 +1137,10 @@ export async function executeSmartBellAnnouncement(
   }
 
   // Step 2: Acoustic settle pause before voice starts
-  const settled = await waitCancelable(320, playbackId);
+  const settled = await waitCancelable(240, playbackId);
   if (!settled) return;
 
-  // Step 3: Pre-recorded audio clip if uploaded for this event
+  // Step 3: Teacher-uploaded custom audio clip if assigned to this event
   if (trigger.customAudioId) {
     const blob = await loadCustomBellAudio(trigger.customAudioId);
     if (blob && playbackId === activeBellPlaybackId) {
@@ -887,41 +1149,67 @@ export async function executeSmartBellAnnouncement(
     }
   }
 
-  // Step 4: Bilingual TTS announcement (English -> Odia / Hindi)
+  // Step 4: Natural human voice announcements
   const mode = settings.announcementMode;
   if (mode === 'en_only') {
-    await speakSegmentPromise(trigger.announcementEn, 'en', settings.speechRate, playbackId);
+    await speakAnnouncementSegment({
+      trigger,
+      text: trigger.announcementEn,
+      lang: 'en',
+      settings,
+      playbackId,
+    });
     return;
   }
   if (mode === 'or_only') {
-    await speakSegmentPromise(trigger.announcementOr, 'or', settings.speechRate, playbackId);
+    await speakAnnouncementSegment({
+      trigger,
+      text: trigger.announcementOr,
+      lang: 'or',
+      settings,
+      playbackId,
+    });
     return;
   }
   if (mode === 'en_hi') {
-    const firstOk = await speakSegmentPromise(
-      trigger.announcementEn,
-      'en',
-      settings.speechRate,
-      playbackId
-    );
+    const firstOk = await speakAnnouncementSegment({
+      trigger,
+      text: trigger.announcementEn,
+      lang: 'en',
+      settings,
+      playbackId,
+    });
     if (!firstOk) return;
-    const paused = await waitCancelable(280, playbackId);
+    const paused = await waitCancelable(260, playbackId);
     if (!paused) return;
-    await speakSegmentPromise(trigger.announcementHi, 'en', settings.speechRate, playbackId);
+    await speakAnnouncementSegment({
+      trigger,
+      text: trigger.announcementHi,
+      lang: 'hi',
+      settings,
+      playbackId,
+    });
     return;
   }
 
-  // Default: English + Odia seamlessly back-to-back
-  const firstOk = await speakSegmentPromise(
-    trigger.announcementEn,
-    'en',
-    settings.speechRate,
-    playbackId
-  );
+  // Default: English + Odia natural human voice clips back-to-back
+  const firstOk = await speakAnnouncementSegment({
+    trigger,
+    text: trigger.announcementEn,
+    lang: 'en',
+    settings,
+    playbackId,
+  });
   if (!firstOk) return;
-  const paused = await waitCancelable(280, playbackId);
+  const paused = await waitCancelable(260, playbackId);
   if (!paused) return;
-  await speakSegmentPromise(trigger.announcementOr, 'or', settings.speechRate, playbackId);
+  await speakAnnouncementSegment({
+    trigger,
+    text: trigger.announcementOr,
+    lang: 'or',
+    settings,
+    playbackId,
+  });
 }
 
 /**

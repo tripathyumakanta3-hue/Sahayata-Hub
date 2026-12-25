@@ -14,6 +14,7 @@ import {
   type TimetableConfig,
 } from './timetableEngine';
 import { getTodayDayId } from './smartBellEngine';
+import { canonicalClassMatches } from './schoolMasterSync';
 
 /* -------------------------------------------------------------------------- */
 /* STORAGE KEYS & CROSS-TAB / CROSS-DEVICE CHANNEL                            */
@@ -121,207 +122,7 @@ export interface ScheduledStudyKit {
   kitType: 'studykit' | 'attachment';
   studyKit?: StudyKitResult;
   attachment?: ScheduledStudyKitAttachment;
-  isDemoSample?: boolean;
   createdAt: string;
-}
-
-export function buildDemoClassXScienceStudyKit(isOr: boolean): StudyKitResult {
-  if (isOr) {
-    return {
-      kitTitle: 'ଦଶମ ଶ୍ରେଣୀ ବିଜ୍ଞାନ: ଆଲୋକ — ପ୍ରତିଫଳନ ଓ ପ୍ରତିସରଣ (Class X Science)',
-      summary:
-        'ଗୋଲକୀୟ ଦର୍ପଣ, ପ୍ରତିବିମ୍ବ ଗଠନ, ଦର୍ପଣ ସୂତ୍ର (1/v + 1/u = 1/f) ଏବଂ ଆଲୋକର ପ୍ରତିସରଣର ସହଜ ଶ୍ରେଣୀଗୃହ ପାଠ୍ୟକ୍ରମ।',
-      slides: [
-        {
-          slideNumber: 1,
-          title: 'ଆଲୋକର ପ୍ରତିଫଳନର ନିୟମ (Laws of Reflection)',
-          bullets: [
-            'ଆପତନ କୋଣ (∠i) ସର୍ବଦା ପ୍ରତିଫଳନ କୋଣ (∠r) ସହ ସମାନ ଅଟେ।',
-            'ଆପତିତ ରଶ୍ମି, ପ୍ରତିଫଳିତ ରଶ୍ମି ଓ ଅଭିଲମ୍ବ ଗୋଟିଏ ସମତଳରେ ଅବସ୍ଥିତ।',
-            'ସମତଳ ଦର୍ପଣରେ ସର୍ବଦା ଆଭାସୀ, ସିଧା ଓ ସମାନ ଆକାରର ପ୍ରତିବିମ୍ବ ଗଠିତ ହୁଏ।',
-          ],
-          speakerNotes:
-            'ଶ୍ରେଣୀଗୃହରେ ଏକ ଛୋଟ ଷ୍ଟିଲ୍ ଚାମଚ କିମ୍ବା ଦର୍ପଣ ଦେଖାଇ ଆପତନ ଓ ପ୍ରତିଫଳନ କୋଣ ବୁଝାନ୍ତୁ।',
-        },
-        {
-          slideNumber: 2,
-          title: 'ଅବତଳ ଓ ଉତ୍ତଳ ଦର୍ପଣ (Concave & Convex Mirrors)',
-          bullets: [
-            'ଅବତଳ ଦର୍ପଣ (Concave): ଟର୍ଚ୍ଚ, ଗାଡ଼ି ହେଡ୍‌ଲାଇଟ୍, ସୋଲାର କୁକର୍ ଓ ଦନ୍ତ ଚିକିତ୍ସକ ବ୍ୟବହାର କରନ୍ତି।',
-            'ଉତ୍ତଳ ଦର୍ପଣ (Convex): ଗାଡ଼ିର ପଛ ଦେଖିବା ଦର୍ପଣ (Rear-view mirror) ଭାବେ ବ୍ୟବହୃତ ହୁଏ।',
-            'ଉତ୍ତଳ ଦର୍ପଣ ସର୍ବଦା କ୍ଷୁଦ୍ର, ସିଧା ଓ ବିସ୍ତୃତ ଦୃଶ୍ୟ କ୍ଷେତ୍ର ପ୍ରଦାନ କରେ।',
-          ],
-          speakerNotes:
-            'ଛାତ୍ରମାନଙ୍କୁ ପଚାରନ୍ତୁ: ବାଇକ୍ କିମ୍ବା ବସ୍ ସାଇଡ୍ ମିରର୍‌ରେ କେଉଁ ଦର୍ପଣ ଲାଗିଥାଏ ଏବଂ କାହିଁକି?',
-        },
-        {
-          slideNumber: 3,
-          title: 'ଦର୍ପଣ ସୂତ୍ର ଓ ବିବର୍ଦ୍ଧନ (Mirror Formula & Magnification)',
-          bullets: [
-            'ଦର୍ପଣ ସୂତ୍ର: 1/v + 1/u = 1/f (u = ବସ୍ତୁ ଦୂରତା, v = ପ୍ରତିବିମ୍ବ ଦୂରତା, f = ଫୋକସ୍ ଦୂରତା)',
-            'ବିବର୍ଦ୍ଧନ (m) = h′ / h = −v / u',
-            'm ଋଣାତ୍ମକ ହେଲେ ବାସ୍ତବ ଓ ଓଲଟା ପ୍ରତିବିମ୍ବ; ଧନାତ୍ମକ ହେଲେ ଆଭାସୀ ଓ ସିଧା ପ୍ରତିବିମ୍ବ।',
-          ],
-          speakerNotes:
-            'ବୋର୍ଡରେ ଏକ ସହଜ ସଂଖ୍ୟାତ୍ମକ ଉଦାହରଣ (u = −20 cm, f = −10 cm) ସମାଧାନ କରି ଦେଖାନ୍ତୁ।',
-        },
-        {
-          slideNumber: 4,
-          title: 'ଆଲୋକର ପ୍ରତିସରଣ ଓ ସ୍ନେଲ୍‌ଙ୍କ ନିୟମ (Refraction & Snell’s Law)',
-          bullets: [
-            'ଆଲୋକ ଗୋଟିଏ ସ୍ୱଚ୍ଛ ମାଧ୍ୟମରୁ ଅନ୍ୟ ମାଧ୍ୟମକୁ ଗଲେ ତାହାର ଦିଗ ପରିବର୍ତ୍ତନ ହୁଏ।',
-            'ସ୍ନେଲ୍‌ଙ୍କ ନିୟମ: sin(i) / sin(r) = ସ୍ଥିରାଙ୍କ (ପ୍ରତିସରଣାଙ୍କ n)।',
-            'ପାଣି ଗ୍ଲାସ୍ ଭିତରେ ପେନ୍‌ସିଲ୍ ବଙ୍କା ଦେଖାଯିବା ପ୍ରତିସରଣର ଦୈନନ୍ଦିନ ଉଦାହରଣ।',
-          ],
-          speakerNotes:
-            'ସ୍ୱଚ୍ଛ ପାଣି ଗ୍ଲାସ୍‌ରେ ପେନ୍‌ସିଲ୍ ବୁଡ଼ାଇ ପିଲାମାନଙ୍କୁ ପ୍ରତିସରଣର ସିଧା ପ୍ରଦର୍ଶନ ଦେଖାନ୍ତୁ।',
-        },
-      ],
-      quiz: [
-        {
-          question: 'ଗାଡ଼ିର ପଛ ଦେଖିବା ଦର୍ପଣ (Rear-view mirror) ରେ କେଉଁ ଦର୍ପଣ ବ୍ୟବହୃତ ହୁଏ?',
-          options: ['ସମତଳ ଦର୍ପଣ', 'ଅବତଳ ଦର୍ପଣ', 'ଉତ୍ତଳ ଦର୍ପଣ', 'ଦ୍ୱି-ଅବତଳ ଲେନ୍ସ'],
-          correctIndex: 2,
-          explanation:
-            'ଉତ୍ତଳ ଦର୍ପଣ ସର୍ବଦା ସିଧା, କ୍ଷୁଦ୍ର ପ୍ରତିବିମ୍ବ ଗଠନ କରେ ଏବଂ ବିସ୍ତୃତ ଦୃଶ୍ୟ କ୍ଷେତ୍ର ଦିଏ।',
-        },
-        {
-          question: 'ଗୋଲକୀୟ ଦର୍ପଣର ସୂତ୍ର କେଉଁଟି?',
-          options: [
-            '1/v − 1/u = 1/f',
-            '1/v + 1/u = 1/f',
-            'v + u = f',
-            '1/f = u × v',
-          ],
-          correctIndex: 1,
-          explanation: 'ଦର୍ପଣ ସୂତ୍ର ହେଉଛି 1/v + 1/u = 1/f।',
-        },
-        {
-          question: 'ଦନ୍ତ ଚିକିତ୍ସକ ଦାନ୍ତର ବଡ଼ ପ୍ରତିବିମ୍ବ ଦେଖିବା ପାଇଁ କେଉଁ ଦର୍ପଣ ବ୍ୟବହାର କରନ୍ତି?',
-          options: ['ଉତ୍ତଳ ଦର୍ପଣ', 'ସମତଳ ଦର୍ପଣ', 'ଅବତଳ ଦର୍ପଣ', 'କାଚ ପ୍ଲେଟ୍'],
-          correctIndex: 2,
-          explanation:
-            'ବସ୍ତୁ ଫୋକସ୍ ଓ ପୋଲ୍ ମଧ୍ୟରେ ଥିଲେ ଅବତଳ ଦର୍ପଣ ବଡ଼ ଓ ସିଧା ଆଭାସୀ ପ୍ରତିବିମ୍ବ ଗଠନ କରେ।',
-        },
-      ],
-      audioScript: {
-        title: 'ଶ୍ରେଣୀଗୃହ ସଂକ୍ଷିପ୍ତ ଅଡିଓ ସାରାଂଶ — ଆଲୋକ',
-        durationEstimate: '2 min',
-        dialogue: [
-          {
-            speaker: 'ଶିକ୍ଷକ',
-            line: 'ଆଜି ଆମେ ଦଶମ ଶ୍ରେଣୀ ବିଜ୍ଞାନର ଆଲୋକ — ପ୍ରତିଫଳନ ଓ ପ୍ରତିସରଣ ଅଧ୍ୟାୟର ମୁଖ୍ୟ ସୂତ୍ରଗୁଡ଼ିକୁ ଶିଖିବା।',
-          },
-          {
-            speaker: 'ଛାତ୍ର',
-            line: 'ସାର୍, ଅବତଳ ଓ ଉତ୍ତଳ ଦର୍ପଣର ବ୍ୟବହାର କିପରି ସହଜରେ ମନେ ରଖିବା?',
-          },
-          {
-            speaker: 'ଶିକ୍ଷକ',
-            line: 'ମନେରଖ: ହେଡ୍‌ଲାଇଟ୍ ଓ ସୋଲାର କୁକର୍‌ରେ ଅବତଳ ଦର୍ପଣ, ଏବଂ ଗାଡ଼ିର ସାଇଡ୍ ମିରର୍‌ରେ ଉତ୍ତଳ ଦର୍ପଣ ବ୍ୟବହୃତ ହୁଏ।',
-          },
-        ],
-      },
-    };
-  }
-
-  return {
-    kitTitle: 'Class X Science: Light — Reflection & Refraction',
-    summary:
-      'Complete interactive classroom deck covering Laws of Reflection, Concave & Convex Mirrors, Mirror Formula (1/v + 1/u = 1/f), and Refraction with Speaker Notes & Practice Quiz.',
-    slides: [
-      {
-        slideNumber: 1,
-        title: 'Laws of Reflection & Plane Mirrors',
-        bullets: [
-          'Angle of incidence (∠i) is always equal to the angle of reflection (∠r).',
-          'The incident ray, reflected ray, and normal at the point of incidence all lie in the same plane.',
-          'Plane mirrors always form virtual, erect, laterally inverted images of the same size.',
-        ],
-        speakerNotes:
-          'Start with a 30-second live demo using a steel spoon or small pocket mirror to contrast flat vs curved reflection.',
-      },
-      {
-        slideNumber: 2,
-        title: 'Spherical Mirrors: Concave vs Convex',
-        bullets: [
-          'Concave Mirror (Converging): Used in torches, vehicle headlights, solar furnaces, and dentist mirrors.',
-          'Convex Mirror (Diverging): Used as rear-view mirrors in vehicles because it gives an erect, wider field of view.',
-          'Principal Focus (F) lies halfway between Pole (P) and Centre of Curvature (C): R = 2f.',
-        ],
-        speakerNotes:
-          'Ask students why ambulances have laterally inverted lettering and why vehicle side mirrors warn "Objects in mirror are closer than they appear".',
-      },
-      {
-        slideNumber: 3,
-        title: 'Mirror Formula & Linear Magnification',
-        bullets: [
-          'Mirror Formula: 1/v + 1/u = 1/f  (u = object distance, v = image distance, f = focal length).',
-          'Magnification: m = h′ / h = −v / u.',
-          'Sign Convention: Negative m indicates a real & inverted image; positive m indicates a virtual & erect image.',
-        ],
-        speakerNotes:
-          'Walk through a quick board problem: Concave mirror with f = −10 cm and object at u = −20 cm (image forms at C, v = −20 cm, same size).',
-      },
-      {
-        slideNumber: 4,
-        title: 'Refraction of Light & Snell’s Law',
-        bullets: [
-          'Bending of light when passing obliquely from one transparent medium to another due to speed change.',
-          'Snell’s Law: sin(i) / sin(r) = constant = refractive index (n₂₁).',
-          'Everyday examples: Bent pencil in a glass of water, apparent raised bottom of a pond, twinkling stars.',
-        ],
-        speakerNotes:
-          'Demonstrate with a pencil in a clear glass of water, then switch to the Practice Quiz toggle for a 2-minute formative check.',
-      },
-    ],
-    quiz: [
-      {
-        question: 'Which mirror is preferred as a rear-view mirror in vehicles?',
-        options: ['Plane mirror', 'Concave mirror', 'Convex mirror', 'Double concave lens'],
-        correctIndex: 2,
-        explanation:
-          'A convex mirror always produces an erect, diminished image and provides a much wider field of view.',
-      },
-      {
-        question: 'What is the correct Mirror Formula relating u, v, and f?',
-        options: ['1/v − 1/u = 1/f', '1/v + 1/u = 1/f', 'v + u = f', '1/f = u × v'],
-        correctIndex: 1,
-        explanation:
-          'For spherical mirrors, 1/v + 1/u = 1/f (whereas 1/v − 1/u = 1/f is the Lens Formula).',
-      },
-      {
-        question: 'A dentist uses a concave mirror to examine teeth because it forms:',
-        options: [
-          'A real and diminished image',
-          'A virtual, erect, and magnified image when held close',
-          'An inverted image of the same size',
-          'No lateral inversion',
-        ],
-        correctIndex: 1,
-        explanation:
-          'When an object is placed between the pole (P) and focus (F) of a concave mirror, it forms an enlarged virtual erect image.',
-      },
-    ],
-    audioScript: {
-      title: '2-Minute Classroom Recap — Light: Reflection & Refraction',
-      durationEstimate: '2 min',
-      dialogue: [
-        {
-          speaker: 'Teacher',
-          line: 'Today we mastered spherical mirrors, the mirror formula 1/v + 1/u = 1/f, and Snell’s law of refraction.',
-        },
-        {
-          speaker: 'Student',
-          line: 'How can we remember the difference between concave and convex mirror uses?',
-        },
-        {
-          speaker: 'Teacher',
-          line: 'Remember: Concave converges light for headlights and solar cookers; Convex widens the view for vehicle rear-view mirrors!',
-        },
-      ],
-    },
-  };
 }
 
 export function loadScheduledStudyKits(): ScheduledStudyKit[] {
@@ -475,7 +276,10 @@ export function resolveClassScheduleForDay(params: {
   const savedAdj = params.adjustments !== undefined ? params.adjustments : loadSavedDailyAdjustments();
 
   const teacherMap = new Map(config.teachers.map((t) => [t.id, t]));
-  const classRow = timetable.classGrid[className]?.[day] ?? [];
+  const matchingGridKey =
+    Object.keys(timetable.classGrid).find((k) => canonicalClassMatches(k, className)) ??
+    className;
+  const classRow = timetable.classGrid[matchingGridKey]?.[day] ?? [];
   const profile = getProfileForDay(config, day);
   const periodEvents = profile.events.filter((e) => e.type === 'period');
 
@@ -504,7 +308,10 @@ export function resolveClassScheduleForDay(params: {
 
     // Check if an active Daily Adjustment overrides this class & period
     const adj = dayAdjustments.find(
-      (a) => a.periodIndex === pIdx && normalizeKey(a.className) === normalizeKey(className)
+      (a) =>
+        a.periodIndex === pIdx &&
+        (normalizeKey(a.className) === normalizeKey(className) ||
+          canonicalClassMatches(a.className, className))
     );
 
     let teacherId = baseSlot?.teacherId ?? '';

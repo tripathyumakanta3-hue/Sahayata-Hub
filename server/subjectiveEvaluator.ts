@@ -192,7 +192,7 @@ export function registerSubjectiveEvaluatorRoutes(app: Express): void {
 
       const schoolName =
         (typeof body.schoolName === 'string' ? body.schoolName.trim().slice(0, 120) : '') ||
-        'Ichhapur High School';
+        'School Sahayak';
       const examTitle =
         (typeof body.examTitle === 'string' ? body.examTitle.trim().slice(0, 140) : '') ||
         'Subjective Unit Test';

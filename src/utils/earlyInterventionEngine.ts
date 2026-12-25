@@ -1201,14 +1201,14 @@ export function buildBilingualInterventionMessage(
       `ନମସ୍କାର ଅଭିଭାବକ, ${profile.studentName} (${profile.classLabel}, ରୋଲ୍ ${profile.rollNumber}) ଙ୍କ ବିଦ୍ୟାଳୟ ପ୍ରଗତି ସୂଚନା:\n` +
       `• ଉପସ୍ଥାନ: ${attStr} | ପରୀକ୍ଷା ହାରାହାରି: ${scoreStr} | ଗୃହକାର୍ଯ୍ୟ: ${hwStr}\n` +
       `• ପରାମର୍ଶ: ${profile.recommendedActionsOr[0]}\n` +
-      `ଦୟାକରି ଶ୍ରେଣୀ ଶିକ୍ଷକଙ୍କ ସହ ଯୋଗାଯୋଗ କରନ୍ତୁ। — ସହାୟତା ହବ୍`
+      `ଦୟାକରି ଶ୍ରେଣୀ ଶିକ୍ଷକଙ୍କ ସହ ଯୋଗାଯୋଗ କରନ୍ତୁ। — ସ୍କୁଲ୍ ସହାୟକ`
     );
   }
   return (
     `Dear Parent/Guardian, Early Support Update for ${profile.studentName} (${profile.classLabel}, Roll ${profile.rollNumber}):\n` +
     `• Attendance: ${attStr} | Test Avg: ${scoreStr} | Homework: ${hwStr}${topicNote}\n` +
     `• Next Step: ${profile.recommendedActionsEn[0]}\n` +
-    `Please connect with the class teacher this week so we can support your child together. — Sahayata Hub`
+    `Please connect with the class teacher this week so we can support your child together. — School Sahayak`
   );
 }
 
@@ -1386,7 +1386,7 @@ export function printEarlyInterventionReport(params: {
   </style>
 </head>
 <body>
-  <h1>Sahayata Hub · Early Intervention & AI Learning Gap Report</h1>
+  <h1>School Sahayak · Early Intervention & AI Learning Gap Report</h1>
   <div class="meta">Scope: ${classLabelFilter} · Generated: ${new Date().toLocaleDateString('en-IN')} · Synced: Attendance, OMR, Subjective, Periodic/Annual Tests & Homework Checklists</div>
   ${aiSummaryHtml}
   <div class="kpis">
